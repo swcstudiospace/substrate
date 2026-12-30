@@ -1,0 +1,43 @@
+[Unit]
+Description=Agent Substrate zk proof of anchored hourly ledger roots (SP1, verified on Solana devnet)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target substrate-mcp.service
+Wants=network-online.target
+ConditionPathExists=/opt/agent-substrate/current/packages/mcp-server/src/zk-proof-run.ts
+
+[Service]
+# Separate from substrate-anchor, which has a 1G ceiling and must stay fast: a
+# proof takes hours of CPU. One hour per run; the timer restarts it only after
+# it has ended, so runs never overlap.
+Type=oneshot
+# EnvironmentFile is the drop-in substrate-zk.service.d/10-environment.conf
+# (Greptime credentials, SOLANA_* and SUBSTRATE_ZK_*). See infra/vps/README.md.
+WorkingDirectory=/opt/agent-substrate/current
+ExecStart=/root/.local/share/reflex/bun/bin/bun packages/mcp-server/src/zk-proof-run.ts
+
+# The prover's circuit artefacts (about 6 GB) and scratch files live on /data,
+# not under /root or the tmpfs /tmp. Create /data/substrate-zk before enabling.
+Environment=HOME=/data/substrate-zk
+Environment=TMPDIR=/data/substrate-zk/tmp
+Environment=SP1_PROVER=cpu
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=substrate-zk
+
+Slice=substrate.slice
+Nice=10
+CPUQuota=1600%
+MemoryMax=64G
+TimeoutStartSec=6h
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=false
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

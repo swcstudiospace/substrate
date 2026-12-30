@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { RECALL_GENERATION_KEY } from "./cache.ts";
 import { loadConfig } from "./config.ts";
+import type { ToolCallReceipt } from "./dataplane/contracts.ts";
 import type { DeadLetter } from "./event-buffer.ts";
 import { Substrate, type EmitResult } from "./service.ts";
 import type { EventInput, SubstrateEvent } from "./types.ts";
@@ -60,6 +62,17 @@ async function close(substrate: Substrate): Promise<void> {
 	await substrate.drainPendingEvents(0, { abandon: true });
 }
 
+/** A captured call as a harness reports it: the event that earns a `tool_call_receipts` row. */
+function receiptInput(surface: EventInput["surface"]): EventInput {
+	return {
+		surface,
+		kind: "tool.call",
+		session_id: "sess-1",
+		summary: "read ok",
+		payload: { action: "tool.receipt", call_id: "call-1", tool: "read", outcome: "ok", started_at: new Date().toISOString(), duration_ms: 3, args_digest: "0".repeat(64), args_keys: [] },
+	};
+}
+
 function deadLetterRecords(path: string): DeadLetter[] {
 	return readFileSync(path, "utf8")
 		.trim()
@@ -99,6 +112,70 @@ describe("a failed ledger write is parked, not dropped", () => {
 		const health = await substrate.health();
 		expect(health.eventBuffer.pending).toBe(0);
 		expect(health.eventBuffer.deadLetters.depth).toBe(0);
+		await close(substrate);
+	});
+
+	test("an event that lands from the buffer reaches the data plane's observers", async () => {
+		const { greptime } = ledger((call) => (call === 1 ? "greptime unreachable: ETIMEDOUT" : null));
+		const substrate = substrateWith({ SUBSTRATE_DATAPLANE: "1" }, greptime);
+		if (substrate.dataplane === null) throw new Error("the data plane is on");
+		const observe = spyOn(substrate.dataplane, "observe");
+		const result = await substrate.emit(input);
+		expect(observe).not.toHaveBeenCalled();
+
+		await substrate.drainEventBuffer({ all: true });
+		expect(observe.mock.calls.map(([event]) => event.id)).toEqual([result.event.id]);
+		await close(substrate);
+	});
+
+	test("a tool receipt that lands from the buffer gets its receipt row, once", async () => {
+		const { written, greptime } = ledger((call) => (call === 1 ? "greptime unreachable: ETIMEDOUT" : null));
+		const rows: ToolCallReceipt[] = [];
+		const index = { toolReceiptStore: () => ({ insert: async (row: ToolCallReceipt) => rows.push(row) > 0 }) };
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_TOOL_RECEIPTS: "on" }), { index: index as never, greptime: greptime as never, steering: { history: null, liveSessions: null } });
+		opened.push(substrate);
+		const result = await substrate.emit(receiptInput("omp"));
+		expect(result.buffered).toBe(true);
+		await substrate.dataPlaneIdle();
+		expect(rows).toEqual([]);
+
+		await substrate.drainEventBuffer({ all: true });
+		await substrate.drainEventBuffer({ all: true });
+		await substrate.dataPlaneIdle();
+		expect(written.map((event) => event.id)).toEqual([result.event.id]);
+		expect(rows).toHaveLength(1);
+		await close(substrate);
+	});
+
+	test("a recall-changing event that lands from the buffer drops the cached recall answers", async () => {
+		const { greptime } = ledger((call) => (call === 1 ? "greptime unreachable: ETIMEDOUT" : null));
+		const substrate = substrateWith({ SUBSTRATE_DATAPLANE: "1" }, greptime);
+		const bump = spyOn(substrate["cache"], "bump");
+		const result = await substrate.emit({ surface: "substrate", kind: "note", summary: "entry quarantined", payload: { action: "collectors.sensitive.quarantined" } }, { writer: "server" });
+		expect(result.buffered).toBe(true);
+		expect(bump).not.toHaveBeenCalled();
+
+		await substrate.drainEventBuffer({ all: true });
+		expect(bump.mock.calls.map(([key]) => key)).toContain(RECALL_GENERATION_KEY);
+		await close(substrate);
+	});
+
+	test("a guest's event that lands from the buffer sets nothing going", async () => {
+		const { written, greptime } = ledger((call) => (call === 1 ? "greptime unreachable: ETIMEDOUT" : null));
+		const rows: ToolCallReceipt[] = [];
+		const hints: unknown[] = [];
+		const index = { toolReceiptStore: () => ({ insert: async (row: ToolCallReceipt) => rows.push(row) > 0 }) };
+		const bus = { publish: async (hint: unknown) => hints.push(hint) > 0 };
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_TOOL_RECEIPTS: "on" }), { index: index as never, greptime: greptime as never, steering: { history: null, liveSessions: null }, eventBus: () => bus as never });
+		opened.push(substrate);
+		const result = await substrate.emit(receiptInput("guest-01"));
+		expect(result.buffered).toBe(true);
+
+		await substrate.drainEventBuffer({ all: true });
+		await substrate.dataPlaneIdle();
+		expect(written.map((event) => event.id)).toEqual([result.event.id]);
+		expect(rows).toEqual([]);
+		expect(hints).toEqual([]);
 		await close(substrate);
 	});
 

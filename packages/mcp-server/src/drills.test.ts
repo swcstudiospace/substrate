@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { auditPosition, diffNodeStates, DivergenceThrottle, drillsFromEnv, notApplicable, signatureOf, windowSeqGaps, type DrillResult } from "./drills.ts";
 
 describe("settings", () => {
-	test("off unless exactly on; the interval defaults to 15 minutes and is clamped to a minute..a day", () => {
+	test("on for 1/true/yes/on, off otherwise; the interval defaults to 15 minutes and is clamped to a minute..a day", () => {
 		expect(drillsFromEnv({})).toEqual({ enabled: false, intervalS: 900 });
-		expect(drillsFromEnv({ SUBSTRATE_DRILLS: " ON " }).enabled).toBe(true);
-		expect(drillsFromEnv({ SUBSTRATE_DRILLS: "true" }).enabled).toBe(false);
+		for (const spelling of [" ON ", "1", "true", "yes"]) expect(drillsFromEnv({ SUBSTRATE_DRILLS: spelling }).enabled).toBe(true);
+		for (const other of ["onn", "enabled", "2", "", "off", "0"]) expect(drillsFromEnv({ SUBSTRATE_DRILLS: other }).enabled).toBe(false);
 		expect(drillsFromEnv({ SUBSTRATE_DRILLS_INTERVAL_S: "5" }).intervalS).toBe(60);
 		expect(drillsFromEnv({ SUBSTRATE_DRILLS_INTERVAL_S: "999999" }).intervalS).toBe(86_400);
 		expect(drillsFromEnv({ SUBSTRATE_DRILLS_INTERVAL_S: "x" }).intervalS).toBe(900);

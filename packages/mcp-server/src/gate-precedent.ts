@@ -11,6 +11,7 @@
  *
  * Pure: the rows in, the matches out.
  */
+import { envFlag } from "./env-flag.ts";
 import { htilShapeFingerprint } from "./loop-htil-bus.ts";
 
 export const PRECEDENT_APPLIED_ACTION = "gate.precedent.applied";
@@ -20,9 +21,9 @@ export const PRECEDENT_MAX_AGE_DAYS = 180;
 export const PRECEDENT_MAX_MATCHES = 5;
 export const PRECEDENT_MAX_RULINGS = 5;
 
-/** `SUBSTRATE_GATE_PRECEDENT`: off unless exactly `on`. */
+/** `SUBSTRATE_GATE_PRECEDENT`: off unless an on spelling (`envFlag`). */
 export function gatePrecedentFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 /** One answered question, as the bus stores it. */

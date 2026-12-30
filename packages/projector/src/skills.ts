@@ -63,6 +63,7 @@ import {
 	skillsGovernanceConfigWarnings,
 } from "./skills-governance.ts";
 import type { EventInput, Surface } from "../../mcp-server/src/types.ts";
+import { fleetFromEnv, type FleetOptions, type Order, reportFleet, withdrawalOrders, withhold } from "./skills-fleet.ts";
 
 export interface Root {
 	id: string;
@@ -441,6 +442,8 @@ export interface ProjectOptions {
 	 * run is byte-identical to the ungoverned projector. `defaultOptions()` reads it from the env.
 	 */
 	governance?: GovernanceOptions;
+	/** Withdrawal and rollout reporting (skills-fleet.ts); absent while `SUBSTRATE_DATAPLANE` is off. */
+	fleet?: FleetOptions | undefined;
 }
 
 export function defaultOptions(): ProjectOptions {
@@ -453,6 +456,7 @@ export function defaultOptions(): ProjectOptions {
 		stdout: (line) => process.stdout.write(`${line}\n`),
 		emitWarning: postWarning,
 		governance: governanceFromEnv(),
+		fleet: fleetFromEnv(),
 	};
 }
 
@@ -461,23 +465,26 @@ export function defaultOptions(): ProjectOptions {
  * bounded, fail-open fetch) and in `enforce` the new links for unapproved skills are held back;
  * `persist` lets the real run refresh the approved cache while `--check` writes nothing.
  */
-async function planFor(opts: ProjectOptions, persist: boolean): Promise<{ actions: Action[]; governance: GovernanceRun | null; libraryCount: number }> {
+async function planFor(opts: ProjectOptions, persist: boolean): Promise<{ actions: Action[]; governance: GovernanceRun | null; libraryCount: number; orders: Order[] }> {
 	const names = libraryNames(opts.libraryDir);
 	if (names.length === 0) throw new Error(`no library skills under ${opts.libraryDir}; refusing to project`);
-	const actions = plan(activeRoots(opts.roots).map(inventory), names, opts);
+	const inventories = activeRoots(opts.roots).map(inventory);
+	const standing = opts.fleet === undefined ? { orders: [], fresh: false } : await withdrawalOrders(opts.fleet, `${opts.stateFile}.withdrawn`);
+	const actions = withhold(plan(inventories, names, opts), inventories, standing, opts.libraryDir);
+	const { orders } = standing;
 	const gov = opts.governance;
 	if (gov === undefined || gov.mode === "off") {
 		// A rejected flag value is named once per run; a valid or unset one prints nothing.
 		if (gov !== undefined) for (const line of skillsGovernanceConfigWarnings(gov)) opts.stdout(`[projector] ${line}`);
-		return { actions, governance: null, libraryCount: names.length };
+		return { actions, governance: null, libraryCount: names.length, orders };
 	}
 	const governance = await evaluateGovernance(gov, names, actions, { cache: governancePaths(opts.stateFile).cache, persist });
-	return { actions: governance?.actions ?? actions, governance, libraryCount: names.length };
+	return { actions: governance?.actions ?? actions, governance, libraryCount: names.length, orders };
 }
 
 /** One projector run: plan, apply, print the totals. Used by the CLI and by skills-sync. */
 export async function project(opts: ProjectOptions): Promise<ApplyResult> {
-	const { actions, governance, libraryCount } = await planFor(opts, true);
+	const { actions, governance, libraryCount, orders } = await planFor(opts, true);
 	if (governance !== null && opts.governance !== undefined) {
 		await reportGovernance(governance, libraryCount, {
 			warnedFile: governancePaths(opts.stateFile).warned,
@@ -494,6 +501,7 @@ export async function project(opts: ProjectOptions): Promise<ApplyResult> {
 		log: opts.stdout,
 		emitWarning: opts.emitWarning,
 	});
+	if (opts.fleet !== undefined) await reportFleet(opts.fleet, activeRoots(opts.roots).map(inventory), libraryNames(opts.libraryDir), orders, opts.libraryDir, `${opts.stateFile}.receipts`);
 	opts.stdout(`[projector] actions=${result.actions} warnings=${result.warnings}`);
 	if (result.actions === 0) opts.stdout(`[projector] already current (${activeRoots(opts.roots).map((r) => r.id).join(", ")})`);
 	return result;

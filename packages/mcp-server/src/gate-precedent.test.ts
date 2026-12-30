@@ -68,8 +68,10 @@ describe("findPrecedents", () => {
 });
 
 describe("settings", () => {
-	test("off unless exactly on", () => {
+	test("on for 1, true, yes or on; anything else is off", () => {
 		expect(gatePrecedentFromEnv(" ON ")).toBe(true);
-		expect(gatePrecedentFromEnv("true")).toBe(false);
+		expect(gatePrecedentFromEnv("true")).toBe(true);
+		expect(gatePrecedentFromEnv("onn")).toBe(false);
+		expect(gatePrecedentFromEnv("2")).toBe(false);
 	});
 });

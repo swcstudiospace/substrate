@@ -13,8 +13,9 @@
  *
  * Omp's tool_call budget is 30 s and fail-closed, so the request aborts at 25 s. A timeout,
  * transport error, 5xx, 401 or missing bearer queues the exact propose body under
- * ~/.omp/agent/substrate-pending/<name>-<UTC ts>.json (0600; the 22-02 bridge drains it)
- * and still blocks/strips. 400 and 413 are final: block with the reason, queue nothing.
+ * ~/.omp/agent/substrate-pending/<name>-<UTC ts>-<random>.json (0600; the 22-02 bridge drains it)
+ * and still blocks/strips. A queue already holding MAX_PENDING_PROPOSALS files refuses the new
+ * proposal and keeps the old ones. 400 and 413 are final: block with the reason, queue nothing.
  * The handler never throws.
  *
  * Provenance: Omp passes every tool_call handler a ctx whose sessionManager.getSessionId() is the
@@ -28,7 +29,8 @@
  * No import from the Omp package or the repo's module graph: the types below are structural copies of
  * pi-coding-agent's extensibility/shared-events.ts ToolCallEventResult.
  */
-import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface ToolCallEvent {
@@ -93,6 +95,8 @@ export interface HandlerOptions {
  */
 const SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SURFACE = "omp";
+/** Most proposals the pending dir holds while the substrate is unreachable. */
+export const MAX_PENDING_PROPOSALS = 100;
 const DEFAULT_TOKENS_DIR = "/etc/substrate/tokens";
 /** A token file holds one short value; anything larger is not one. */
 const MAX_TOKEN_FILE_BYTES = 4096;
@@ -143,7 +147,8 @@ function firstLine(path: string): string | null {
 /**
  * The bearer for surface omp, or null when none is configured. Same order as
  * packages/cli/src/token.ts: SUBSTRATE_TOKEN, then SUBSTRATE_TOKEN_FILE, then
- * the per-surface file in the tokens dir. Read per call and sent only as the
+ * the per-surface file in SUBSTRATE_TOKENS_DIR, or with that unset the built-in
+ * dir and then ~/.config/substrate/omp.token. Read per call and sent only as the
  * Authorization header: never logged, never queued, never in a reason.
  */
 export function resolveBearer(
@@ -159,8 +164,12 @@ export function resolveBearer(
 		if (viaFile) return viaFile;
 	}
 	if (!SKILL_NAME_RE.test(SURFACE)) return null;
-	const dir = (tokensDir ?? (env.SUBSTRATE_TOKENS_DIR ?? "").trim()) || DEFAULT_TOKENS_DIR;
-	return read(join(dir, SURFACE));
+	const configured = tokensDir ?? (env.SUBSTRATE_TOKENS_DIR ?? "").trim();
+	if (configured) return read(join(configured, SURFACE));
+	const shared = read(join(DEFAULT_TOKENS_DIR, SURFACE));
+	if (shared) return shared;
+	const home = (env.HOME ?? "").trim();
+	return home ? read(join(home, ".config", "substrate", `${SURFACE}.token`)) : null;
 }
 
 /** The calling Omp session's id, trimmed and capped, or undefined when unknown; never throws. */
@@ -206,9 +215,16 @@ export function createHandler(opts: HandlerOptions): (event: ToolCallEvent, ctx?
 
 	function queue(body: ProposeBody): Outcome {
 		mkdirSync(opts.pendingDir, { recursive: true, mode: 0o700 });
+		const pending = readdirSync(opts.pendingDir).filter((file) => file.endsWith(".json")).length;
+		if (pending >= MAX_PENDING_PROPOSALS) {
+			return {
+				kind: "final",
+				text: `The substrate could not take the skill ${body.name} and the queue at ${opts.pendingDir} is full (${pending} pending, limit ${MAX_PENDING_PROPOSALS}); it was not queued and nothing was written locally. Propose it again once the queue has drained.`,
+			};
+		}
 		const at = now().toISOString().replace(/\.\d{3}Z$/, "Z").replace(/[-:]/g, ""); // yyyymmddThhmmssZ
-		const path = join(opts.pendingDir, `${body.name}-${at}.json`);
-		writeFileSync(path, `${JSON.stringify(body)}\n`, { mode: 0o600 });
+		const path = join(opts.pendingDir, `${body.name}-${at}-${randomBytes(4).toString("hex")}.json`);
+		writeFileSync(path, `${JSON.stringify(body)}\n`, { mode: 0o600, flag: "wx" });
 		chmodSync(path, 0o600);
 		return { kind: "queued", path };
 	}

@@ -11,6 +11,7 @@ Everything is off by default. The server never opens the catalog; one operator c
 | --- | --- |
 | `health` | asks the catalog and the bucket whether they answer |
 | `write-period DAY` | re-verifies one archived UTC day, then adds it to `ledger_events` and `ledger_periods` |
+| `write-hours START END` | adds the anchored hours that start in `[START, END)` to `ledger_periods` as `hour` rows; whole UTC hours, for example `2026-01-31T05:00Z` |
 | `export-recall DAY` | copies one closed UTC day of recall telemetry from ClickHouse to `recall_events` |
 | `attribution DAY` | the recall attribution report, read by ClickHouse from the Iceberg copy |
 | `chain-parity DAY` | `wh_v_ledger_chain` over `wh_events` and over `ledger_events`, both in Databend, with row counts and hashes |
@@ -23,6 +24,10 @@ writes commit. Exit codes: 0 done, 1 refused or mismatched, 2 configuration, 3 a
 
 A write is safe to repeat: a day already there is `already there`. If a day is refused with `batch`, the table holds other content for it (for
 instance the period was exported again, with a new `created_at`). Compare the two before doing anything; the archive is the record.
+
+`write-hours` needs `GREPTIME_URL`, and refuses a non-devnet `SOLANA_RPC_URL` before it reads. It copies what the ledger's `anchors` rows say;
+it does not read the chain again. A repeat is recognised by the first and last hour it wrote, so do not overlap windows: an hour in two different
+windows gets two rows.
 
 ## Turn it on (OPERATOR ONLY; needs the Cloudflare account)
 
@@ -41,6 +46,29 @@ With the endpoint set, `SUBSTRATE_LEDGER_ARCHIVE_GATE=on` also needs the lock: `
 blob, `retention_unreadable` that the rules could not be read. Both refuse the TTL.
 
 Rollback: `SUBSTRATE_ICEBERG=off`. To leave R2 as the archive bucket, unset `SUBSTRATE_R2_ENDPOINT`; Bun's S3 environment applies again.
+
+## Turn it on against Polaris (the estate plane, D6)
+
+The estate's own catalog plane replaces the R2 wiring without touching it: while `SUBSTRATE_ICEBERG_CLIENT_ID` is set, the opener
+mints the catalog bearer from that credential and reads the bucket from the warehouse's own S3 endpoint; unset it and the R2 wiring
+above applies again, unchanged.
+
+1. In Polaris, mint a dedicated principal for the lakehouse (never the archive writer's, never root), a principal role for it, and a
+   catalog role on the warehouse catalog holding only what the lakehouse needs on its own namespace: read properties, create, list,
+   read and write its tables. The runs ask for that role by scope (`SUBSTRATE_ICEBERG_OAUTH_SCOPE=PRINCIPAL_ROLE:<role>`).
+2. Make an S3 user for the warehouse bucket with read/write on the lakehouse's table prefix and the archive prefix
+   (`ledger-archive/`), nothing else.
+3. In the shared environment file set `SUBSTRATE_ICEBERG_CLIENT_ID`, `SUBSTRATE_ICEBERG_CLIENT_SECRET`,
+   `SUBSTRATE_ICEBERG_OAUTH_SCOPE`, `SUBSTRATE_ICEBERG_S3_ENDPOINT`, `SUBSTRATE_ICEBERG_S3_ACCESS_KEY_ID`,
+   `SUBSTRATE_ICEBERG_S3_SECRET_ACCESS_KEY` and `SUBSTRATE_ICEBERG_S3_REGION`, plus `SUBSTRATE_LEDGER_ARCHIVE_BUCKET` naming the
+   warehouse bucket, `SUBSTRATE_ICEBERG_CATALOG_URL` (the catalog's base URL; the token endpoint hangs below it) and
+   `SUBSTRATE_ICEBERG_WAREHOUSE`. No bearer token is ever set: the opener mints one per run and refreshes it as it ages. Never
+   print the file.
+4. `SUBSTRATE_ICEBERG=shadow`: run `health`, then `write-period` for one archived day. It must say `would commit`.
+5. `SUBSTRATE_ICEBERG=enforce`: run the same day, then `drill`, then `chain-parity <day>`.
+
+The runs stay manual: no unit schedules them. Rollback: `SUBSTRATE_ICEBERG=off`, or unset `SUBSTRATE_ICEBERG_CLIENT_ID` to fall
+back to the R2 wiring.
 
 ## Reading it from the engines (OPERATOR ONLY, once each)
 

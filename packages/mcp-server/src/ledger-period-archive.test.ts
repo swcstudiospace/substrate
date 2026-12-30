@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { S3Like } from "./blob-store-s3.ts";
 import { LocalBlobStore, sha256Digest } from "./blob-store.ts";
-import { type GreptimeConfig, loadLedgerSettings } from "./config.ts";
+import type { GreptimeConfig } from "./config.ts";
+import { loadLedgerSettings } from "./ledger-settings.ts";
 import { canonicalJson, eventHash } from "./event.ts";
 import { type ExportPage, type ExportWindowQuery, GreptimeClient } from "./greptime.ts";
 import { greptimePeriodReader } from "./ledger-period-archive-greptime.ts";
@@ -603,5 +604,118 @@ describe("period archive export and verify", () => {
 		expect(outcome.ok).toBe(false);
 		if (outcome.ok) throw new Error("unreachable");
 		expect(outcome.refusal.code).toBe("blob_unreadable");
+	});
+});
+
+describe("computed chain verification (D7)", () => {
+	/** `n` events in one session with every stored prev absent, as Greptime rows mostly are; each hashed over its body. */
+	function unchained(n: number, session: string, firstSecond: number): SubstrateEvent[] {
+		const events: SubstrateEvent[] = [];
+		for (let i = 0; i < n; i++) {
+			const body = {
+				id: `evt-${session}-${i}`,
+				ts: `${PERIOD}T00:00:${String(firstSecond + i * 2).padStart(2, "0")}.000Z`,
+				surface: "substrate" as const,
+				session_id: session,
+				graph_id: "g-1",
+				node_id: null,
+				linear_identifier: null,
+				step: null,
+				repo: null,
+				branch: null,
+				actor: "agent" as const,
+				kind: "note" as const,
+				summary: `event ${session} ${i}`,
+				payload: { i },
+				prev: null,
+			};
+			events.push({ ...body, hash: eventHash(body) });
+		}
+		return events;
+	}
+
+	test("a period whose stored prevs are absent verifies against the computed chain", async () => {
+		// Two sessions interleaved in (ts, id) order, no stored prev anywhere: the estate's real shape,
+		// which the stored-prev check refused outright (D6-F1).
+		const first = unchained(2, "s-1", 0);
+		const second = unchained(2, "s-2", 1);
+		const events = [first[0] as SubstrateEvent, second[0] as SubstrateEvent, first[1] as SubstrateEvent, second[1] as SubstrateEvent];
+		const { ports } = harness(events);
+		expect((await exportPeriod(ports, PERIOD)).ok).toBe(true);
+		expect((await verifyPeriod(ports, PERIOD)).ok).toBe(true);
+		expect((await verifyPeriod(ports, PERIOD, { liveHead: true })).ok).toBe(true);
+		const restored = await restorePeriod(ports, PERIOD);
+		expect(restored.ok).toBe(true);
+		if (!restored.ok) throw new Error("unreachable");
+		expect(restored.value).toEqual(events);
+	});
+
+	test("a stored prev that disagrees with the computed chain refuses", async () => {
+		const honest = chain(3);
+		// Event 1 claims a prev that is not event 0's hash; its own hash is recomputed over the lying body,
+		// and event 2 is re-pointed at event 1's new hash, so the disagreement is the only defect.
+		const lyingBody = { ...honest[1] as SubstrateEvent, prev: "0".repeat(64) };
+		const { hash: _oldHash, ...lyingRest } = lyingBody;
+		const lying = { ...lyingBody, hash: eventHash(lyingRest) };
+		const tailBody = { ...honest[2] as SubstrateEvent, prev: lying.hash };
+		const { hash: _tailHash, ...tailRest } = tailBody;
+		const tail = { ...tailBody, hash: eventHash(tailRest) };
+		const { ports } = harness([honest[0] as SubstrateEvent, lying, tail]);
+		expect((await exportPeriod(ports, PERIOD)).ok).toBe(true);
+
+		const outcome = await verifyPeriod(ports, PERIOD);
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error("unreachable");
+		expect(outcome.refusal.code).toBe("event_hash_mismatch");
+		expect(outcome.refusal.message).toContain("breaks the hash chain");
+		expect(outcome.refusal.message).toContain(lying.id);
+	});
+
+	test("a tampered event breaks the computed chain and refuses, though its own hash recomputes", async () => {
+		const honest = chain(3);
+		const { ports, objects } = harness(honest);
+		// Rewrite event 1's content and recompute its hash, so the per-event hash check passes; event 2
+		// still names event 1's old hash, so the computed chain no longer agrees with the stored prev.
+		const tamperedBody = { ...honest[1] as SubstrateEvent, summary: "event X" };
+		const { hash: _oldHash, ...tamperedRest } = tamperedBody;
+		const tampered = { ...tamperedBody, hash: eventHash(tamperedRest) };
+		const forged = [honest[0] as SubstrateEvent, tampered, honest[2] as SubstrateEvent];
+		const digest = await ports.blobs.put(enc.encode(forged.map((event) => canonicalJson(event)).join("\n") + "\n"));
+		const manifest = { period: PERIOD, count: 3, first_seq: 1, last_seq: 3, sha256: digest, chain_head: (honest[2] as SubstrateEvent).hash, created_at: CLOCK.toISOString() };
+		await objects.write(manifestKey(PERIOD), enc.encode(canonicalJson(manifest)));
+
+		const outcome = await restorePeriod(ports, PERIOD);
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error("unreachable");
+		expect(outcome.refusal.code).toBe("event_hash_mismatch");
+		expect(outcome.refusal.message).toContain("breaks the hash chain");
+	});
+
+	test("a rewritten null-prev event is bound only by the live anchor: the ruled limitation, and its catch", async () => {
+		// The D7 trade-off, asserted rather than smoothed: with no stored prevs, a mid-period rewrite that
+		// recomputes the event's hash and re-seals the manifest is indistinguishable from the honest
+		// archive to verifyPeriod alone. The live full-set anchor is what binds it; restorePeriod
+		// deliberately has no live ledger to ask (the module header's design), so the catch lives there.
+		const first = unchained(2, "s-1", 0);
+		const second = unchained(2, "s-2", 1);
+		const honest = [first[0] as SubstrateEvent, second[0] as SubstrateEvent, first[1] as SubstrateEvent, second[1] as SubstrateEvent];
+		const { ports, objects } = harness(honest);
+		expect((await exportPeriod(ports, PERIOD)).ok).toBe(true);
+
+		const target = first[1] as SubstrateEvent;
+		const { hash: _oldHash, ...rewrittenRest } = { ...target, summary: "rewritten" };
+		const rewritten = { ...target, summary: "rewritten", hash: eventHash(rewrittenRest) };
+		const forged = honest.map((event) => (event.id === target.id ? rewritten : event));
+		const digest = await ports.blobs.put(enc.encode(forged.map((event) => canonicalJson(event)).join("\n") + "\n"));
+		const manifest = await readManifest(objects);
+		manifest.sha256 = digest;
+		// chain_head is left as exported: the rewritten event is not the period's last and no stored prev names it.
+		await objects.write(manifestKey(PERIOD), enc.encode(canonicalJson(manifest)));
+
+		expect((await verifyPeriod(ports, PERIOD)).ok).toBe(true);
+		const anchored = await verifyPeriod(ports, PERIOD, { liveHead: true });
+		expect(anchored.ok).toBe(false);
+		if (anchored.ok) throw new Error("unreachable");
+		expect(anchored.refusal.code).toBe("live_mismatch");
 	});
 });

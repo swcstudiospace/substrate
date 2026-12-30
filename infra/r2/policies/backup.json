@@ -1,0 +1,18 @@
+{
+	"Version": "2012-10-17",
+	"Statement": [
+		{
+			"Sid": "BackupObjects",
+			"Effect": "Allow",
+			"Action": ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"],
+			"Resource": ["arn:aws:s3:::<bucket>/backup/*"]
+		},
+		{
+			"Sid": "BackupMissingKeyAnswers404",
+			"Effect": "Allow",
+			"Action": ["s3:ListBucket"],
+			"Resource": ["arn:aws:s3:::<bucket>"],
+			"Condition": { "StringLike": { "s3:prefix": ["backup/*"] } }
+		}
+	]
+}

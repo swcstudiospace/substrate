@@ -58,9 +58,12 @@ describe("loopHealthCard", () => {
 });
 
 describe("uiCardsFromEnv", () => {
-	test("only on enables", () => {
+	test("only 1/true/yes/on enable", () => {
 		expect(uiCardsFromEnv(" On ")).toBe(true);
-		expect(uiCardsFromEnv("1")).toBe(false);
+		expect(uiCardsFromEnv("1")).toBe(true);
+		expect(uiCardsFromEnv("true")).toBe(true);
+		expect(uiCardsFromEnv("enabled")).toBe(false);
+		expect(uiCardsFromEnv("2")).toBe(false);
 		expect(uiCardsFromEnv(undefined)).toBe(false);
 	});
 });

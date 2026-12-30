@@ -909,10 +909,10 @@ describe("spoolConfig", () => {
 		expect(spoolConfig({})).toEqual({ mode: "off", max: 5000, maxBytes: 8_388_608, ttlMs: 48 * 3_600_000, maxAttempts: 12, warnings: [] });
 	});
 
-	test("on is exact and case-insensitive; anything else is off, with a warning for a non-empty unknown value", () => {
-		expect(spoolConfig({ SUBSTRATE_EVENT_SPOOL: " ON " }).mode).toBe("on");
+	test("1/true/yes/on are on, case-insensitive; anything else is off, with a warning for a non-empty unknown value", () => {
+		for (const spelling of [" ON ", "1", "true", "YES"]) expect(spoolConfig({ SUBSTRATE_EVENT_SPOOL: spelling }).mode).toBe("on");
 		expect(spoolConfig({ SUBSTRATE_EVENT_SPOOL: "off" })).toMatchObject({ mode: "off", warnings: [] });
-		const typo = spoolConfig({ SUBSTRATE_EVENT_SPOOL: "yes" });
+		const typo = spoolConfig({ SUBSTRATE_EVENT_SPOOL: "enabled" });
 		expect(typo.mode).toBe("off");
 		expect(typo.warnings).toEqual(["SUBSTRATE_EVENT_SPOOL must be off or on; using off"]);
 	});

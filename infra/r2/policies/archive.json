@@ -1,0 +1,18 @@
+{
+	"Version": "2012-10-17",
+	"Statement": [
+		{
+			"Sid": "ArchiveObjects",
+			"Effect": "Allow",
+			"Action": ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"],
+			"Resource": ["arn:aws:s3:::<bucket>/ledger-archive/*"]
+		},
+		{
+			"Sid": "ArchiveMissingKeyAnswers404",
+			"Effect": "Allow",
+			"Action": ["s3:ListBucket"],
+			"Resource": ["arn:aws:s3:::<bucket>"],
+			"Condition": { "StringLike": { "s3:prefix": ["ledger-archive/*"] } }
+		}
+	]
+}

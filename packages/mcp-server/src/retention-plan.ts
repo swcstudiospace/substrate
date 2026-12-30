@@ -6,6 +6,7 @@
  *
  * The policy is a hot window in days per kind: events older than it are candidates to leave the hot tier. A default for every kind, overridable per kind.
  */
+import { envFlag } from "./env-flag.ts";
 import { EVENT_KINDS } from "./types.ts";
 
 export const RETENTION_DEFAULT_DAYS = 90;
@@ -30,7 +31,7 @@ const clampDays = (value: number): number => Math.min(RETENTION_MAX_DAYS, Math.m
  */
 export function retentionFromEnv(env: Record<string, string | undefined> = process.env): RetentionPolicy {
 	const problems: string[] = [];
-	const enabled = (env.SUBSTRATE_RETENTION_PLAN?.trim().toLowerCase() ?? "") === "on";
+	const enabled = envFlag(env.SUBSTRATE_RETENTION_PLAN);
 	let defaultDays = RETENTION_DEFAULT_DAYS;
 	const rawDays = env.SUBSTRATE_RETENTION_PLAN_DAYS?.trim() ?? "";
 	if (rawDays !== "") {

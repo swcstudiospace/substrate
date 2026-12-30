@@ -34,7 +34,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { refuseSmokeUrl } from "./rehearsal.ts";
+import { isRecord } from "../packages/corpus/src/guards.ts";
+import { readGhFixtureState, refuseSmokeUrl } from "./rehearsal.ts";
 
 // ── pure helpers (unit-tested in skills-propose-smoke.test.ts) ──────────────
 
@@ -72,9 +73,12 @@ export function toolReply(body: string): { isError: boolean; value: Record<strin
 		: [body];
 	for (const frame of frames.reverse()) {
 		try {
-			const result = (JSON.parse(frame) as { result?: { isError?: boolean; content?: Array<{ text?: string }> } }).result;
-			const text = result?.content?.[0]?.text;
-			if (text !== undefined) return { isError: result?.isError === true, value: JSON.parse(text) as Record<string, unknown> };
+			const message: unknown = JSON.parse(frame);
+			if (!isRecord(message) || !isRecord(message.result) || !Array.isArray(message.result.content)) continue;
+			const first: unknown = message.result.content[0];
+			if (!isRecord(first) || typeof first.text !== "string") continue;
+			const value: unknown = JSON.parse(first.text);
+			if (isRecord(value)) return { isError: message.result.isError === true, value };
 		} catch {
 			// A frame that is not JSON (or not a tool reply) is skipped; the next one is tried.
 		}
@@ -141,7 +145,7 @@ async function main(): Promise<number> {
 			env: { PATH: env.PATH ?? "", HOME: runDir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
 		});
 	const branches = (): string[] => git("for-each-ref", "--format=%(refname:short)", "refs/heads/skill/").split("\n").filter(Boolean).sort();
-	const ghState = () => JSON.parse(readFileSync(ghStatePath, "utf8")) as { prs: Array<{ number: number; url: string; head: string; state: string }>; calls: string[][] };
+	const ghState = () => readGhFixtureState(ghStatePath);
 	const creates = (): number => ghState().calls.filter((argv) => argv[0] === "pr" && argv[1] === "create").length;
 	const snapshot = () => ({ branches: branches(), creates: creates(), calls: ghState().calls.length, prs: ghState().prs.length });
 
@@ -155,7 +159,8 @@ async function main(): Promise<number> {
 		const text = await response.text();
 		let json: Record<string, unknown> = {};
 		try {
-			json = JSON.parse(text) as Record<string, unknown>;
+			const parsed: unknown = JSON.parse(text);
+			if (isRecord(parsed)) json = parsed;
 		} catch {
 			// Not JSON: the text is kept for the check.
 		}
@@ -329,7 +334,7 @@ async function main(): Promise<number> {
 
 		const auditPath = join(runDir, "mcp-audit.jsonl");
 		const audit = existsSync(auditPath) ? readFileSync(auditPath, "utf8") : "";
-		const auditRecords = audit.split("\n").filter(Boolean).map((line) => JSON.parse(line) as { tool?: string; transport?: string });
+		const auditRecords = audit.split("\n").filter(Boolean).map((line): unknown => JSON.parse(line)).filter(isRecord);
 		const proposed = auditRecords.filter((record) => record.tool === "skills_propose");
 		check(proposed.length >= 10 && proposed.some((record) => record.transport === "rest") && proposed.some((record) => record.transport === "mcp"), "the audit file holds skills_propose records for both transports", `${proposed.length} records`);
 

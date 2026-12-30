@@ -20,7 +20,8 @@
  */
 import { connect, type NatsConnection } from "@nats-io/transport-node";
 import type { DrainReport, FabricOutbox, Publish } from "../fabric-outbox.ts";
-import type { PlaneCallObserver } from "./plane-kit.ts";
+import { bounded, type PlaneCallObserver, PLANE_DEFAULT_MAX_IN_FLIGHT, PlaneInFlight } from "./plane-kit.ts";
+import { redact } from "../redact.ts";
 import { type ConsumerConfig, jetstream, jetstreamManager, type JetStreamManager } from "@nats-io/jetstream";
 import { type EnsureStreamResult, ensureFabricStreamTemplate, jetStreamStreamAdmin } from "./nats-stream.ts";
 import type { OutboxShedGate } from "../fabric/outbox-shed.ts";
@@ -68,8 +69,8 @@ export class NatsArgumentError extends Error {
 	}
 }
 
-/** Why a call that reached the port did not succeed. `breaker-open` means the port was not called at all. */
-export type NatsFailure = "timeout" | "error" | "breaker-open";
+/** Why a call that reached the port did not succeed. `breaker-open` and `overloaded` mean the port was not called at all. */
+export type NatsFailure = "timeout" | "error" | "breaker-open" | "overloaded";
 
 /** One message handed back by a pull. The caller acknowledges it; the plane never does. */
 export interface NatsDelivery {
@@ -93,7 +94,7 @@ export interface NatsPort {
 	/** Publishes one message. `msgId` is the Nats-Msg-Id used for JetStream duplicate detection. */
 	publish(message: { subject: string; payload: string; msgId: string }): Promise<void>;
 	/** Fetches up to `batch` messages from the durable pull consumer, waiting at most `expiresMs` on the server. */
-	pull(consumer: string, batch: number, expiresMs: number): Promise<NatsDelivery[]>;
+	pull(consumer: string, batch: number, expiresMs: number, signal?: AbortSignal): Promise<NatsDelivery[]>;
 	/** The newest stored message on a literal subject, or null when the stream holds none. */
 	lastOnSubject(subject: string): Promise<string | null>;
 	/** Creates the durable pull consumer on FABRIC, or confirms it. Optional: the live adapter and consumer fakes implement it. */
@@ -131,6 +132,12 @@ export interface NatsSnapshot {
 	published: number;
 	failed: number;
 	skipped: number;
+	/** Succeeded calls other than publishes (pull, last); absent while there were none. */
+	otherSucceeded?: number;
+	/** Publish body bytes the broker took. Absent until one was. */
+	bytesIn?: number;
+	/** Pulled message bytes. Absent until a pull answered. */
+	bytesOut?: number;
 }
 
 export interface NatsPlaneOptions {
@@ -140,6 +147,8 @@ export interface NatsPlaneOptions {
 	deadlineMs?: number;
 	/** Consecutive failures that open the breaker, and how long it stays open. */
 	breaker?: { failureThreshold?: number; openMs?: number };
+	/** Port calls that may run at once; {@link PLANE_DEFAULT_MAX_IN_FLIGHT} when absent. */
+	maxInFlight?: number;
 	now?: () => number;
 	observe?: PlaneCallObserver | undefined;
 }
@@ -159,28 +168,6 @@ export function assertFabricSubject(subject: string): void {
 	if (tokens.length < 2) throw new NatsSubjectError();
 	for (const token of tokens) {
 		if (token === "" || /[\s*>]/.test(token)) throw new NatsSubjectError();
-	}
-}
-
-type Settled<T> = { ok: true; value: T } | { ok: false; reason: "timeout" | "error" };
-
-/**
- * Runs `work` and settles within `ms`. A synchronous throw, a rejection and a hang all resolve; the late result of a hung
- * call is dropped, and its own rejection is absorbed so it never surfaces as an unhandled rejection.
- */
-async function bounded<T>(work: () => Promise<T>, ms: number): Promise<Settled<T>> {
-	const { promise: deadline, resolve: expire } = Promise.withResolvers<Settled<T>>();
-	const timer = setTimeout(() => expire({ ok: false, reason: "timeout" }), ms);
-	const attempt = Promise.resolve()
-		.then(work)
-		.then(
-			(value): Settled<T> => ({ ok: true, value }),
-			(): Settled<T> => ({ ok: false, reason: "error" }),
-		);
-	try {
-		return await Promise.race([attempt, deadline]);
-	} finally {
-		clearTimeout(timer);
 	}
 }
 
@@ -231,11 +218,15 @@ export class NatsPlane {
 	private readonly port: NatsPort;
 	private readonly deadlineMs: number;
 	private readonly breaker: NatsBreaker;
+	private readonly inFlight: PlaneInFlight;
 	private probeOutcome: "ok" | "failed" | null = null;
 	private lastCall: "ok" | "failed" | null = null;
 	private published = 0;
 	private failed = 0;
 	private skipped = 0;
+	private otherSucceeded = 0;
+	private bytesIn: number | null = null;
+	private bytesOut: number | null = null;
 
 	private readonly observe: PlaneCallObserver | null;
 
@@ -246,6 +237,9 @@ export class NatsPlane {
 		this.deadlineMs = options.deadlineMs ?? NATS_DEFAULT_DEADLINE_MS;
 		if (!(this.deadlineMs > 0)) throw new NatsArgumentError("NATS deadline must be a positive number of milliseconds");
 		this.breaker = new NatsBreaker(options.breaker ?? {}, options.now ?? Date.now);
+		const maxInFlight = options.maxInFlight ?? PLANE_DEFAULT_MAX_IN_FLIGHT;
+		if (!(Number.isInteger(maxInFlight) && maxInFlight > 0)) throw new NatsArgumentError("NATS in-flight cap must be a positive whole number");
+		this.inFlight = new PlaneInFlight(maxInFlight);
 	}
 
 	/**
@@ -267,6 +261,7 @@ export class NatsPlane {
 		);
 		if (result.ok) {
 			this.published += 1;
+			this.bytesIn = (this.bytesIn ?? 0) + Buffer.byteLength(body);
 			return { ok: true, outcome: "published" };
 		}
 		return { ok: false, outcome: "failed", reason: result.reason };
@@ -286,8 +281,11 @@ export class NatsPlane {
 		// server-side wait to hand back a partial batch; without the grace a short batch always lost the race and read as a timeout.
 		// `call` is bounded by the explicit `ms` argument it is given (timeoutMs + grace here), never by the plane's
 		// publish/probe `deadlineMs`, so the grace is a race guard on the broker's own wait, not a second deadline stack.
-		const result = await this.call("pull", () => this.port.pull(consumer, batch, timeoutMs), timeoutMs + NATS_PULL_GRACE_MS);
-		if (result.ok) return { ok: true, outcome: "pulled", messages: result.value };
+		const result = await this.call("pull", (signal) => this.port.pull(consumer, batch, timeoutMs, signal), timeoutMs + NATS_PULL_GRACE_MS);
+		if (result.ok) {
+			for (const message of result.value) this.bytesOut = (this.bytesOut ?? 0) + Buffer.byteLength(message.payload);
+			return { ok: true, outcome: "pulled", messages: result.value };
+		}
 		return { ok: false, outcome: "failed", reason: result.reason };
 	}
 
@@ -311,13 +309,18 @@ export class NatsPlane {
 	/** Probes the broker. Off never touches the port. */
 	async probe(): Promise<ProbeResult> {
 		if (this.mode === "off") return { ok: false, outcome: "skipped", reason: "off" };
+		if (this.inFlight.full) {
+			this.failed += 1;
+			this.observe?.({ plane: "nats", op: "probe", outcome: "open", durationMs: 0 });
+			return { ok: false, outcome: "failed", reason: "overloaded" };
+		}
 		if (!this.breaker.allow()) {
 			this.failed += 1;
 			this.observe?.({ plane: "nats", op: "probe", outcome: "open", durationMs: 0 });
 			return { ok: false, outcome: "failed", reason: "breaker-open" };
 		}
 		const started = performance.now();
-		const settled = await bounded(() => this.port.probe(), this.deadlineMs);
+		const settled = await bounded(this.inFlight.hold(() => this.port.probe()), this.deadlineMs);
 		this.observe?.({ plane: "nats", op: "probe", outcome: settled.ok ? "ok" : settled.reason, durationMs: performance.now() - started });
 		if (settled.ok) {
 			this.breaker.onSuccess();
@@ -347,22 +350,31 @@ export class NatsPlane {
 			published: this.published,
 			failed: this.failed,
 			skipped: this.skipped,
+			...(this.otherSucceeded === 0 ? {} : { otherSucceeded: this.otherSucceeded }),
+			...(this.bytesIn === null ? {} : { bytesIn: this.bytesIn }),
+			...(this.bytesOut === null ? {} : { bytesOut: this.bytesOut }),
 		};
 	}
 
-	/** Runs one port call under the breaker and the deadline, and records its outcome. */
-	private async call<T>(op: "publish" | "pull" | "last", work: () => Promise<T>, ms: number): Promise<{ ok: true; value: T } | { ok: false; reason: NatsFailure }> {
+	/** Runs one port call under the in-flight cap, the breaker and the deadline, and records its outcome. */
+	private async call<T>(op: "publish" | "pull" | "last", work: (signal: AbortSignal) => Promise<T>, ms: number): Promise<{ ok: true; value: T } | { ok: false; reason: NatsFailure }> {
+		if (this.inFlight.full) {
+			this.failed += 1;
+			this.observe?.({ plane: "nats", op, outcome: "open", durationMs: 0 });
+			return { ok: false, reason: "overloaded" };
+		}
 		if (!this.breaker.allow()) {
 			this.failed += 1;
 			this.observe?.({ plane: "nats", op, outcome: "open", durationMs: 0 });
 			return { ok: false, reason: "breaker-open" };
 		}
 		const started = performance.now();
-		const settled = await bounded(work, ms);
+		const settled = await bounded(this.inFlight.hold(work), ms);
 		this.observe?.({ plane: "nats", op, outcome: settled.ok ? "ok" : settled.reason, durationMs: performance.now() - started });
 		if (settled.ok) {
 			this.breaker.onSuccess();
 			this.lastCall = "ok";
+			if (op !== "publish") this.otherSucceeded += 1;
 			return settled;
 		}
 		this.breaker.onFailure();
@@ -483,9 +495,13 @@ export async function connectNatsPort(options: {
 		publish: async ({ subject, payload, msgId }) => {
 			await js.publish(subject, payload, { msgID: msgId });
 		},
-		pull: async (consumer, batch, expiresMs) => {
+		pull: async (consumer, batch, expiresMs, signal) => {
 			const pullConsumer = await js.consumers.get(streamName, consumer);
+			// Past the deadline nobody reads the batch: do not start a fetch, and end one that is running.
+			signal?.throwIfAborted();
 			const messages = await pullConsumer.fetch({ max_messages: batch, expires: expiresMs });
+			if (signal?.aborted === true) void messages.close();
+			else signal?.addEventListener("abort", () => void messages.close(), { once: true });
 			const deliveries: NatsDelivery[] = [];
 			for await (const message of messages) {
 				const messageId = message.headers?.get("Nats-Msg-Id");
@@ -589,7 +605,7 @@ export interface FabricRelayOptions {
 	intervalMs: number;
 	/** The whole drain's budget in milliseconds. */
 	deadlineMs: number;
-	/** Receives a drain that rejected (its mark failed and the batch rolled back). The rows publish again on the next drain. */
+	/** Receives a drain that rejected (its mark failed and the batch rolled back). The rows publish again on the next drain. Logged to stderr when absent. */
 	onError?: (cause: unknown) => void;
 	/**
 	 * XFD-07: outbox-depth shedding. When set, the relay reads the outbox backlog before every `everyTicks`-th drain, feeds the
@@ -597,6 +613,10 @@ export interface FabricRelayOptions {
 	 * while the backlog is past its SLO or the breaker is not closed. Unset: the relay behaves exactly as before.
 	 */
 	shed?: { gate: OutboxShedGate; breaker?: () => BreakerState | undefined; everyTicks?: number };
+}
+
+function logDrainFailure(cause: unknown): void {
+	process.stderr.write(`[substrate] fabric relay drain failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
 }
 
 /**
@@ -702,7 +722,7 @@ export class FabricRelay {
 			})
 			.catch((cause: unknown) => {
 				this.lastPassOk = false;
-				this.options.onError?.(cause);
+				(this.options.onError ?? logDrainFailure)(cause);
 				return null;
 			})
 			.finally(() => {

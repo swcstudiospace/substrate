@@ -10,7 +10,8 @@
 # identical edits in every caller repo.
 #
 # Mechanics follow the W1 reference workflow in ultrathink (the CI driver
-# src/ship/muse-ci.ts: review, cap-10 fix loop, verdict check run, GitHub
+# src/ship/muse-ci.ts: review, fix loop (hard round cap, cumulative per pull request:
+# ULTRATHINK_REVIEW_MAX_ROUNDS, default 10), verdict check run, GitHub
 # auto-merge), which supersedes the pre-W1 blueprint step list in two named
 # ways: the driver's write grants (contents: write for fix pushes, checks:
 # write for the verdict, pull-requests: write for merge arming) sit at job
@@ -48,10 +49,12 @@ permissions:
   checks: read
   pull-requests: read
 
-# A newer push to a pull request cancels its superseded run.
+# One review per pull request at a time.
 concurrency:
   group: muse-review-${{ github.event.pull_request.number || inputs.pr_number }}
-  cancel-in-progress: true
+  # A run that pushes a fix must finish and post its verdict; cancelling it stops the verdict
+  # (owner decision H-A, 2026-12-16; same as swcstudiospace/.github). Newer runs queue.
+  cancel-in-progress: false
 
 jobs:
   muse-review:
@@ -68,7 +71,7 @@ jobs:
     env:
       # Pinned reviewer source: a 40-hex commit of swcstudiospace/ultrathink
       # whose src/ship/muse-ci.ts grades this repository. Never a branch.
-      REVIEWER_REF: "4a62074d14a5822a172cb0db327a977a82c6218f"
+      REVIEWER_REF: "aa65293ccc1069cd371b7158a594ee31d0d3ed46"
       # Three-bot hierarchy driver (ultrathink PRs #499+#500, merged 2026-12-10,
       # live-proven on PR #500): Muse > Qwen > OpenRouter on any failure.
     steps:
@@ -130,7 +133,7 @@ jobs:
         with:
           python-version: "3.10"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.x"
 
@@ -319,7 +322,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.pr.outputs.number }}
-          HEAD_REF: ${{ steps.pr.outputs.ref }}
+          # A run started by the reviewer's own fix push only grades that head: the
+          # run that pushed it owns the fix loop, and each extra loop pushes again.
+          # With no head branch the driver cannot fix or push.
+          HEAD_REF: ${{ github.actor != 'muse-code-review[bot]' && steps.pr.outputs.ref || '' }}
           PR_AUTHOR_LOGIN: ${{ steps.pr.outputs.author }}
           # Muse Code Review App identity (identity cutover): when the org
           # secrets exist, the driver posts the verdict check run, the verdict
@@ -347,9 +353,14 @@ jobs:
           SUBSTRATE_URL: ${{ secrets.SUBSTRATE_URL }}
           SUBSTRATE_TOKEN: ${{ secrets.SUBSTRATE_TOKEN }}
           ULTRATHINK_CI_UPLIFT: "on"
+          # Gate on the reviewer's own score. The driver score counts every open
+          # finding in the PR's ledger while the fixer only gets the latest round's,
+          # so a backlog held it below the gate for good. It is still logged.
+          MUSE_DRIVER_SCORE_SHADOW: "on"
           MUSE_PANEL_SECRET: ${{ secrets.MUSE_PANEL_SECRET }}
         run: |
           set -euo pipefail
+          [ -n "${HEAD_REF:-}" ] || echo "Grading only: the reviewer's own fix push started this run." >&2
           # cwd is the PR tree. Without these flags Bun takes that tree's config into this step:
           # bunfig.toml (a `preload` entry would run with every secret above), .env files and
           # tsconfig.json (whose `paths` could redirect the driver's imports).

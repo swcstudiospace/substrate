@@ -4,8 +4,8 @@ D-10: a tick polls Linear for unstarted issues carrying a ``dispatch:*`` label a
 dispatchable candidate through substrate-mcp ``graph_find`` before any launch decision.
 D-11 / D-06: ``dispatch:hermes`` launches a Hermes chat; ``dispatch:claude-code`` opens a VM task
 on substrate-host (host.HostClient) and is watched through the same registry contract.
-D-14: at most 2 dispatched sessions, one per issue; an issue the registry gave up on is never
-relaunched (sessions.SessionRegistry).
+D-14: at most 2 dispatched sessions, one per issue; a held issue is never launched until an
+operator resumes it (sessions.SessionRegistry).
 D-15: ``SUBSTRATE_DISPATCH_DISABLED=1`` in the live env file stops every tick before any call.
 U4 / SPE-10477: before any launch, one ``/slo`` burn read (quota.py) storm-breaks the tick —
 a breaching quota SLO posts the once-only ``[quota-burn]`` marker, emits one
@@ -18,9 +18,12 @@ launch; the packet, not the prompt, is the replayable record of what was dispatc
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping
+from typing import Any, Literal, cast
 
 from . import launcher, sessions, worktree
 from .host import HostRefused
@@ -33,6 +36,8 @@ EVENT_RETRYABLE_MARKERS = frozenset({"host-unreachable", "at-capacity", "graph-b
 # Rows registered for this phase (Phase 17, event-sources.ts): a launch lands on
 # ``dispatch.outcome`` (kind note), each terminal non-dispatch and give-up on
 # ``dispatch.failed`` (kind warning). Transient states emit nothing.
+# A hold and its resume also go on the node as ``loop.transition`` events (emit_transition).
+TRANSITION_READ_LIMIT = 500
 
 DISPATCHABLE_SURFACES = frozenset({"hermes", "claude-code"})
 COMMENT_PREFIX = "substrate-dispatcher:"
@@ -46,22 +51,23 @@ MARKERS: dict[str, str] = {
     "no-node": "no registered substrate graph node for this issue; register it with graph_register first",
     "already-claimed": "node already claimed by {holder}; not dispatching",
     "invalid-graph-id": "the graph id is not a safe worktree name; not dispatching",
-    "invalid-ids": "the issue identifier, node id, graph id or repo is not a safe prompt value; not dispatching, not retrying",
+    "invalid-ids": "the issue identifier, node id, graph id or repo is not a safe prompt value; not dispatching — held until an operator resumes it",
     "no-checkout": "no verified checkout of the graph's repo on this host; not dispatching",
     "low-disk": "under {gb} GB free on {path}; no worktree created, not dispatching",
     "path-conflict": "the worktree path is taken by something git does not track as this graph's worktree; not dispatching",
     "git-failed": "git could not prepare the worktree; not dispatching",
     "host-refused": "substrate-host refused the task; not dispatching",
     "host-unreachable": "substrate-host is not reachable; will retry on a later tick",
-    "exited-unclaimed": "hermes session exited (code {code}) without claiming the node — removed the dispatch label; not retrying",
-    "claim-timeout": "no claim within 15 minutes — removed the dispatch label; not retrying",
+    "exited-unclaimed": "hermes session exited (code {code}) without claiming the node — removed the dispatch label; held until an operator resumes it",
+    "claim-timeout": "no claim within 15 minutes — removed the dispatch label; held until an operator resumes it",
+    "host-restart": "the dispatcher restarted before the hermes session finished the node — removed the dispatch label; held until an operator resumes it",
     "quota-burn": "quota burn SLO {slo} breached its rolling hour; dispatch storm-breaker tripped — not dispatching",
     "at-capacity": "every dispatch slot is busy; queued, will launch on a later tick",
     "graph-busy": "this graph already has a running session; queued, will launch once it ends",
     "already-running": "a session for this issue is already running; not launching a second one",
 }
 
-LaunchFn = Callable[[Candidate, dict], Launched]
+LaunchFn = Callable[[Candidate, dict[str, Any]], Launched]
 # U3: the injected pre-launch step (handoff.make_prelaunch); None launches as before.
 PrelaunchFn = Callable[..., None]
 Log = Callable[[str], None]
@@ -77,7 +83,7 @@ class Decision:
     candidate: Candidate
     reason: str
     marker: str | None = None
-    found: dict | None = None
+    found: dict[str, Any] | None = None
 
 
 def _env_switch(env_file: Path, environ: Mapping[str, str], key: str) -> bool:
@@ -194,8 +200,97 @@ def emit_failed(
     _emit(mcp, arguments, log)
 
 
+def emit_transition(
+    mcp: Any, *, graph_id: str, node_id: str, identifier: str, held: bool, reason: str, log: Log
+) -> None:
+    """Record a hold (``PHASE_BLOCKED``) or its resume (``PHASE_QUEUED``) on the node, fail-open.
+
+    ``from_state`` and ``seq`` continue the graph's stored transitions; a ledger that cannot be
+    read, or a truncated read without the node's last transition, gets no transition, never a
+    guessed ``seq``. A node the ledger does not show as held is
+    not resumed, and a held or audited one is not held again.
+    """
+    call = getattr(mcp, "call", None)
+    if call is None or not _safe_node(graph_id, node_id):
+        return
+    try:
+        reply = call(
+            "events_query",
+            {"graph_id": graph_id, "order": "desc", "limit": TRANSITION_READ_LIMIT, "include_payload": True},
+        )
+    except Exception as exc:  # noqa: BLE001 - the held record is the authority, this mirrors it
+        log(f"events_query failed: {type(exc).__name__}: {exc}")
+        return
+    events = reply.get("events") if isinstance(reply, dict) else None
+    if not isinstance(events, list):
+        return
+    last_seq, node_seq, from_state = -1, -1, None
+    for event in events:
+        payload = event.get("payload") if isinstance(event, dict) else None
+        if not isinstance(payload, dict) or payload.get("action") != "loop.transition":
+            continue
+        seq = payload.get("seq")
+        if not isinstance(seq, int):
+            continue
+        last_seq = max(last_seq, seq)
+        if payload.get("node_id") == node_id and seq > node_seq:
+            node_seq, from_state = seq, payload.get("to_state")
+    if node_seq < 0 and reply.get("truncated"):
+        log(f"{identifier}: no transition recorded; node {node_id} is older than the events read")
+        return
+    if held:
+        if from_state in ("PHASE_BLOCKED", "PHASE_AUDITED"):
+            return
+        from_state, to_state = from_state or "PHASE_QUEUED", "PHASE_BLOCKED"
+    else:
+        if from_state != "PHASE_BLOCKED":
+            return
+        to_state = "PHASE_QUEUED"
+    _emit(
+        mcp,
+        {
+            "kind": "note",
+            "summary": f"dispatch {'held' if held else 'resumed'} {graph_id}/{node_id}: {reason}",
+            "surface": "substrate",
+            "session_id": f"dispatch:{graph_id}:{node_id}",
+            "graph_id": graph_id,
+            "node_id": node_id,
+            "linear_identifier": identifier,
+            "payload": {
+                "action": "loop.transition",
+                "source": "emitted",
+                "graph_id": graph_id,
+                "node_id": node_id,
+                "phase": "execute",
+                "from_state": from_state,
+                "to_state": to_state,
+                "correlation_id": f"dispatch:{graph_id}:{node_id}",
+                "actor": "substrate-dispatcher",
+                "evidence_refs": [],
+                "idempotency_key": f"dispatch:{graph_id}:{node_id}:{time.time_ns()}"[-128:],
+                "wall_ts": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                "seq": last_seq + 1,
+                "schema_version": "1",
+                "hold_reason": reason,
+            },
+        },
+        log,
+    )
+
+
+def _safe_node(graph_id: str, node_id: str) -> bool:
+    """True when the ids are the ones a registered node carries (launcher's own patterns)."""
+    if not launcher.NODE_ID_RE.fullmatch(node_id or ""):
+        return False
+    try:
+        worktree.validate_graph_id(graph_id)
+    except WorktreeRefused:
+        return False
+    return True
+
+
 def emit_stormbreak(
-    mcp: Any, *, breached: list[str], identifier: str, found: dict | None, log: Log
+    mcp: Any, *, breached: list[str], identifier: str, found: dict[str, Any] | None, log: Log
 ) -> None:
     """The storm-breaker tripped: one warning naming the breached burn SLOs (U4).
 
@@ -227,7 +322,7 @@ def emit_stormbreak(
     _emit(mcp, arguments, log)
 
 
-def _lease_is_held(found: dict) -> bool:
+def _lease_is_held(found: dict[str, Any]) -> bool:
     """True when graph_find's public lease view says the node is currently held.
 
     A stored ``claimed_by`` outlives its lease when no reaper clears it, so a
@@ -238,16 +333,16 @@ def _lease_is_held(found: dict) -> bool:
     lease = found.get("lease")
     if not isinstance(lease, dict):
         return True
-    return lease.get("state", "held") == "held"
+    return bool(lease.get("state", "held") == "held")
 
 
 def decide(
     candidate: Candidate,
     *,
-    found: dict | None,
+    found: dict[str, Any] | None,
     active_issue_ids: set[str],
     capacity_left: int,
-    given_up: set[str] | frozenset[str] = frozenset(),
+    held: Mapping[str, Any] | set[str] | frozenset[str] = frozenset(),
     active_graph_ids: set[str] | frozenset[str] = frozenset(),
 ) -> Decision:
     if candidate.surface not in DISPATCHABLE_SURFACES:
@@ -255,8 +350,10 @@ def decide(
             "comment", candidate, f"surface {candidate.surface} not dispatchable",
             marker="not-dispatchable",
         )
-    if candidate.issue_id in given_up:
-        return Decision("skip", candidate, "gave up on this issue (no claim); not relaunching")
+    if candidate.issue_id in held:
+        return Decision(
+            "skip", candidate, f"held; resume with `substrate_dispatcher resume {candidate.identifier}`"
+        )
     if candidate.issue_id in active_issue_ids:
         return Decision("comment", candidate, "session already running for this issue", marker="already-running")
     if not found or not found.get("found"):
@@ -357,18 +454,20 @@ def tick(
             if (
                 candidate.surface in DISPATCHABLE_SURFACES
                 and candidate.issue_id not in active
-                and candidate.issue_id not in registry.given_up
+                and candidate.issue_id not in registry.held
             ):
                 found = mcp.graph_find(linear_issue_id=candidate.issue_id)
             decision = decide(
                 candidate, found=found, active_issue_ids=active,
-                capacity_left=registry.capacity_left(), given_up=registry.given_up,
+                capacity_left=registry.capacity_left(), held=registry.held,
                 active_graph_ids=registry.active_graph_ids(),
             )
             decisions.append(decision)
             if dry_run:
                 log(f"{candidate.identifier} {candidate.dispatch_label} → {decision.action}: {decision.reason}")
                 continue
+            if decision.action == "skip":
+                registry.name_held(candidate.issue_id, candidate.identifier)
             if decision.action == "comment" and decision.marker:
                 holder = ((decision.found or {}).get("node") or {}).get("claimed_by") or ""
                 if _comment_once(linear, candidate, decision.marker, holder=str(holder)):
@@ -409,10 +508,14 @@ def tick(
                     launched = _launch_recorded(registry, launch_fn, candidate, found, prior_claims)
                 except InvalidIds as invalid:
                     # Ids never change for a registered node, so a retry could only fail again.
-                    log(f"{candidate.identifier}: {tag('invalid-ids')} {invalid}; giving up on this issue")
+                    log(f"{candidate.identifier}: {tag('invalid-ids')} {invalid}; holding this issue")
                     if _comment_once(linear, candidate, "invalid-ids"):
                         _maybe_emit_failed(mcp, candidate, found, "invalid-ids", log)
-                    registry.give_up(candidate.issue_id)
+                    registry.hold(
+                        candidate.issue_id, identifier=candidate.identifier,
+                        graph_id=str(found.get("graph_id") or ""), node_id=str(found.get("node_id") or ""),
+                        reason="invalid-ids", origin="proposed", mcp=mcp,
+                    )
                     continue
                 except WorktreeRefused as refused:
                     log(f"{candidate.identifier}: worktree refused {tag(refused.marker)}: {refused.reason}")
@@ -459,7 +562,7 @@ def _comment_once(linear: Any, candidate: Candidate, marker: str, **fields: str)
 
 
 def _maybe_emit_failed(
-    mcp: Any, candidate: Candidate, found: dict | None, marker: str, log: Log
+    mcp: Any, candidate: Candidate, found: dict[str, Any] | None, marker: str, log: Log
 ) -> None:
     """A freshly posted marker comment earns its ``dispatch.failed`` event — except retries."""
     if marker in EVENT_RETRYABLE_MARKERS:
@@ -471,7 +574,7 @@ def _maybe_emit_failed(
     )
 
 
-def validate_ids(candidate: Candidate, found: dict) -> None:
+def validate_ids(candidate: Candidate, found: dict[str, Any]) -> None:
     """Raise InvalidIds for any id launcher.render_prompt would refuse, using its own patterns."""
     identifier, node_id = candidate.identifier, found.get("node_id")
     graph_id, repo = found.get("graph_id"), found.get("repo")
@@ -480,7 +583,8 @@ def validate_ids(candidate: Candidate, found: dict) -> None:
     if not isinstance(node_id, str) or not launcher.NODE_ID_RE.fullmatch(node_id):
         raise InvalidIds(f"invalid node id {node_id!r}")
     try:
-        worktree.validate_graph_id(graph_id)
+        # cast only: validate_graph_id itself refuses a missing or non-string id.
+        worktree.validate_graph_id(cast("str", graph_id))
     except WorktreeRefused as refused:
         raise InvalidIds(refused.reason) from None
     if not isinstance(repo, str) or not worktree.REPO_SLUG_RE.fullmatch(repo):
@@ -488,29 +592,34 @@ def validate_ids(candidate: Candidate, found: dict) -> None:
 
 
 def _launch_recorded(
-    registry: sessions.SessionRegistry, launch_fn: LaunchFn, candidate: Candidate, found: dict,
+    registry: sessions.SessionRegistry, launch_fn: LaunchFn, candidate: Candidate, found: dict[str, Any],
     prior_claims: frozenset[str],
 ) -> Launched:
-    """Launch with a VM task's record on disk first, so a dispatcher that dies inside the launch
-    re-adopts the task on its next start. A launch that raises drops the record again."""
-    if candidate.surface != sessions.VM_SURFACE:
-        return launch_fn(candidate, found)
+    """Launch with the record on disk first, so a dispatcher that dies inside the launch still
+    knows of it on its next start. A launch that raises drops the record again, except where
+    substrate-host may hold the task."""
     validate_ids(candidate, found)
-    registry.note_vm_launch(
+    registry.note_launch(
         issue_id=candidate.issue_id, identifier=candidate.identifier, graph_id=found["graph_id"],
-        node_id=found["node_id"], dispatch_label_id=candidate.dispatch_label_id,
-        repo=found["repo"], prior_claim_sessions=prior_claims,
+        node_id=found["node_id"], surface=candidate.surface,
+        dispatch_label_id=candidate.dispatch_label_id, repo=found["repo"],
+        launch_state=(found.get("node") or {}).get("state"), prior_claim_sessions=prior_claims,
     )
     try:
         return launch_fn(candidate, found)
     except WorktreeRefused:
         # Refused before any host request: no task was opened, so the record goes.
-        registry.forget_vm_launch(candidate.issue_id)
+        registry.forget_launch(candidate.issue_id)
         raise
     except HostRefused as refused:
         # Only a refusal that proves no task was opened drops the record; anything the host may have accepted stays for readopt().
         if not refused.may_be_open:
-            registry.forget_vm_launch(candidate.issue_id)
+            registry.forget_launch(candidate.issue_id)
+        raise
+    except Exception:
+        # A hermes launch that raised started no process; a VM task may be open.
+        if candidate.surface != sessions.VM_SURFACE:
+            registry.forget_launch(candidate.issue_id)
         raise
 
 
@@ -535,7 +644,7 @@ def make_launch_fn(
     launch.
     """
 
-    def launch_fn(candidate: Candidate, found: dict) -> Launched:
+    def launch_fn(candidate: Candidate, found: dict[str, Any]) -> Launched:
         validate_ids(candidate, found)
         repo_path = checkout(found["repo"])
         path = ensure(repo_path, found["graph_id"], found["branch"])

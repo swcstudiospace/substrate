@@ -157,8 +157,8 @@ const HEX_64 = /^[0-9a-f]{64}$/;
 const GIT_HEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** Opaque ids: no slash, backslash, space or `~`, so a path can never pass as one. */
 const OPAQUE_ID = /^[A-Za-z0-9._:-]+$/;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: detects C0/DEL control characters in untrusted ids
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+/** C0/DEL control characters (Cc without C1), refused in untrusted ids. */
+const CONTROL_CHARS = /[^\P{Cc}\u0080-\u009f]/u;
 const SURFACE_SET: ReadonlySet<string> = new Set(SURFACES);
 
 /** Key names that look like content. Exact, after lower-casing and snake-casing. */
@@ -446,13 +446,13 @@ export function parseRefusedPayload(value: unknown): RefusedPayload {
 
 /**
  * Validate any of the three payloads by its `action`. A payload read back from the ledger carries the
- * reserved `_ik` as its last key when it was written under an idempotency mode; pass `stored: true` to
- * drop it. A writer's payload never carries it (the ledger strips it), so it stays refused by default.
+ * reserved `_ik` when it was written under an idempotency mode, and `substrate_writer` when the server
+ * stamped its writer; pass `stored: true` to drop them. A writer's payload never carries it (the ledger strips it), so it stays refused by default.
  */
 export function parseSessionEventPayload(value: unknown, options: { stored?: boolean } = {}): SessionEventPayload {
 	let rec = asRecord(value, "payload");
-	if (options.stored && Object.hasOwn(rec, "_ik")) {
-		const { _ik: _dropped, ...rest } = rec;
+	if (options.stored) {
+		const { _ik: _key, substrate_writer: _writer, ...rest } = rec;
 		rec = rest;
 	}
 	switch (rec["action"]) {

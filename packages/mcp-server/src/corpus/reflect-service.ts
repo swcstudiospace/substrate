@@ -100,7 +100,7 @@ const MESSAGES: Readonly<Record<ReflectRefusalReason, string>> = {
 	unauthenticated: "this door needs an authenticated surface; nothing was read or changed",
 	"vm-guest": "this door is not served to a VM guest; nothing was read or changed",
 	"corpus.disabled": "the corpus is switched off (SUBSTRATE_CORPUS is not on); nothing was read or changed",
-	"corpus.backend-unavailable": "the digest ingest needs the LightRAG docs backend, which is not configured; nothing was sent",
+	"corpus.backend-unavailable": "the digest ingest needs a configured docs backend (LightRAG, or the document index with SUBSTRATE_PG_URL), and there is none; nothing was sent",
 	"corpus.index-unavailable": "the corpus manifest or its learning tables are not reachable (no index, or it did not answer); nothing was changed",
 	"bad-request": "the request body is not valid",
 	"bad-protocol": "the request names a corpus protocol version this server does not speak",

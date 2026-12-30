@@ -7,7 +7,8 @@ import { callPlane } from "@substrate/observability";
 import type { SQL } from "bun";
 import { afterEach, describe, expect, test } from "bun:test";
 import { type CacheRedis, ReadThroughCache, bunRedis } from "../cache.ts";
-import { ConfigError, loadConfig } from "../config.ts";
+import { loadConfig } from "../config.ts";
+import { ConfigError } from "../config-error.ts";
 import { placeRoute } from "../dataplane-router.ts";
 import { buildFabricCompliance } from "../fabric/compliance.ts";
 import { buildFabricSuggestions } from "../fabric/optimize.ts";
@@ -239,6 +240,21 @@ describe("XFD-23: the hosted index copy is read-only", () => {
 	test("an empty copy is not up, so it cannot hide the local rows", async () => {
 		const plane = new TimescaleCloudPlane({ port: fakePort([]), endpointClass: "loopback" });
 		expect((await plane.probe()).ok).toBe(false);
+	});
+
+	test("a probe or read past its deadline aborts the signal its transaction was given", async () => {
+		const signals: (AbortSignal | undefined)[] = [];
+		const port: ReadCopyPort = {
+			transaction: <T>(_work: (sql: SQL) => Promise<T>, signal?: AbortSignal): Promise<T> => {
+				signals.push(signal);
+				return never();
+			},
+			close: async () => {},
+		};
+		const plane = new TimescaleCloudPlane({ port, endpointClass: "loopback", deadlineMs: 10 });
+		await plane.probe();
+		await plane.readIndex((copy) => copy.recentGraphs(0, 5));
+		expect(signals.map((signal) => signal?.aborted)).toEqual([true, true]);
 	});
 });
 

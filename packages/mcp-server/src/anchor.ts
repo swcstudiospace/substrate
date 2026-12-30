@@ -52,8 +52,11 @@ import {
 } from "@substrate/ledger";
 import { isAbsolute as isAbsPath } from "node:path";
 import { chainLeafCommitment, InvalidEventError, inChainOrder } from "./event.ts";
-import { GreptimeError, INGEST_LAG_MS, type GraphChainLeafRow, type GreptimeClient, type NewAnchor } from "./greptime.ts";
+import { INGEST_LAG_MS, type GraphChainLeafRow, type GreptimeClient, type NewAnchor } from "./greptime.ts";
+import { GreptimeError } from "./greptime-errors.ts";
 import { redact } from "./redact.ts";
+import type { FabricDataplaneSettings } from "./config.ts";
+import type { startNatsPlane } from "./planes/nats.ts";
 import type { HourDigest, Substrate } from "./service.ts";
 
 export const DEVNET_GENESIS_HASH = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
@@ -101,6 +104,69 @@ export type AnchorFabricPayload = {
 
 /** Publishes one envelope. The entry point backs it with the NATS plane; absent (SUBSTRATE_NATS off) the job publishes nothing. */
 export type AnchorPublish = (subject: string, payload: AnchorFabricPayload, dedupeKey: string) => Promise<{ ok: boolean }>;
+
+/** What `startNatsPlane` takes. `stream` and `streamMaxBytes` are typed from it, so a plane start that drops either no longer compiles. */
+type NatsPlaneStart = Parameters<typeof startNatsPlane>[0];
+
+/** The options `anchor-run.ts` hands `startNatsPlane`. */
+export interface AnchorPlaneOptions {
+	mode: FabricDataplaneSettings["nats"];
+	servers: string | null;
+	stream?: NatsPlaneStart["stream"];
+	streamMaxBytes?: NatsPlaneStart["streamMaxBytes"];
+}
+
+/**
+ * FR-17: the options `anchor-run.ts` hands `startNatsPlane`, built from the fabric dataplane settings.
+ *
+ * The anchor job must ride the SAME stream the server plane uses. Production names an operator stream
+ * (`SUBSTRATE_NATS_STREAM=CONTINUUM_MACHINES`); omitting it defaulted the job's plane to the FABRIC
+ * template stream, the connect failed, and every hourly run anchored without its fabric events
+ * ("NATS unreachable: anchoring without fabric events").
+ */
+export function anchorPlaneOptions(settings: FabricDataplaneSettings): AnchorPlaneOptions {
+	return {
+		mode: settings.nats,
+		servers: settings.natsUrl,
+		stream: settings.natsStream ?? undefined,
+		streamMaxBytes: settings.natsStreamMaxBytes ?? undefined,
+	};
+}
+
+/**
+ * Starts the job's plane through `start` (`startNatsPlane` in `anchor-run.ts`) with `anchorPlaneOptions(settings)`. A dry run
+ * starts nothing, and a start that rejects or throws resolves null: an unreachable broker never stops an anchor.
+ */
+export async function startAnchorPlane<P>(
+	settings: FabricDataplaneSettings,
+	dryRun: boolean,
+	start: (options: AnchorPlaneOptions) => Promise<P | null>,
+): Promise<P | null> {
+	if (dryRun) return null;
+	try {
+		return await start(anchorPlaneOptions(settings));
+	} catch {
+		return null;
+	}
+}
+
+/** The plane `anchor-run.ts` publishes through: `NatsPlane` there. */
+export interface AnchorPlane {
+	publish(subject: string, payload: AnchorFabricPayload, options: { dedupeKey: string }): Promise<{ ok: boolean }>;
+	close(): Promise<void>;
+}
+
+/**
+ * Runs `job` with the plane's publish (undefined with no plane), then closes the plane whether the job resolved or threw. A
+ * rejected close is swallowed, so closing never replaces the job's result or its error and never masks the job's exit code.
+ */
+export async function runOnAnchorPlane<R>(plane: AnchorPlane | null, job: (publish: AnchorPublish | undefined) => Promise<R>): Promise<R> {
+	try {
+		return await job(plane === null ? undefined : (subject, payload, dedupeKey) => plane.publish(subject, payload, { dedupeKey }));
+	} finally {
+		await plane?.close().catch(() => undefined);
+	}
+}
 
 /**
  * The dedupe key is the hour root. A failure carries a `failed:` prefix because consumers apply a key once, for good: with the bare
@@ -213,7 +279,7 @@ async function emitWritten(
 			cluster: "devnet",
 			adopted,
 		},
-	});
+	}, { writer: "server" });
 }
 
 /**
@@ -241,7 +307,7 @@ async function emitFailed(
 		summary: `anchor failed for hour ${periodStartIso.slice(0, 13)}: ${reason}`,
 		session_id: anchorSession(periodStartIso),
 		payload: { action: "anchor", runtime: "anchor", period_start: periodStartIso, reason },
-	});
+	}, { writer: "server" });
 	return note?.stored === true;
 }
 

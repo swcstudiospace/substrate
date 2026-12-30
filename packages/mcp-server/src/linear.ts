@@ -17,6 +17,8 @@
  * A leaf module: imports nothing from service.ts, index-store.ts or lease.ts.
  */
 
+import { z } from "zod";
+
 const DEFAULT_TIMEOUT_MS = 5000;
 export const LINEAR_API_URL = "https://api.linear.app/graphql";
 
@@ -67,24 +69,56 @@ export function inReviewStateId(ctx: IssueContext): string {
 	return state.id;
 }
 
-interface GraphqlResponse<T> {
-	data?: T;
-	errors?: Array<{ message?: string }>;
-}
+/** The GraphQL envelope; `data` is checked against the query's own schema. */
+const GRAPHQL_RESPONSE = z.object({
+	data: z.unknown().optional(),
+	errors: z.array(z.object({ message: z.unknown().optional() })).nullish(),
+});
 
-interface IssueQueryResult {
-	issue: {
-		id: string;
-		identifier: string;
-		team: { id: string; key: string; states: { nodes: Array<{ id: string; name: string; type: string; position: number }> } };
-		labels: { nodes: Array<{ id: string; name: string }> };
-		comments: { nodes: Array<{ body: string }> };
-	} | null;
-}
+// What each query reads of its answer. Unlisted fields are ignored.
+const NODE_ID = z.object({ id: z.string() });
+const NAMED_NODE = z.object({ id: z.string(), name: z.string() });
+const SUCCESS = z.object({ success: z.boolean() });
 
-interface LabelQueryResult {
-	issueLabels: { nodes: Array<{ id: string; name: string; team: { id: string } | null }> };
-}
+const ISSUE_CONTEXT = z.object({
+	issue: z
+		.object({
+			id: z.string(),
+			identifier: z.string(),
+			team: z.object({
+				id: z.string(),
+				key: z.string(),
+				states: z.object({ nodes: z.array(z.object({ id: z.string(), name: z.string(), type: z.string(), position: z.number() })) }),
+			}),
+			labels: z.object({ nodes: z.array(NAMED_NODE) }),
+			comments: z.object({ nodes: z.array(z.object({ body: z.string() })) }),
+		})
+		.nullable(),
+});
+const ISSUE_STATE = z.object({ issue: z.object({ state: z.object({ name: z.string(), type: z.string() }) }).nullable() });
+const ISSUE_TEXT = z.object({ issue: z.object({ identifier: z.string(), title: z.string(), description: z.string().nullable() }).nullable() });
+const LABEL_CREATE = z.object({ issueLabelCreate: z.object({ success: z.boolean(), issueLabel: NODE_ID.nullish() }) });
+const LABELS = z.object({ issueLabels: z.object({ nodes: z.array(z.object({ id: z.string(), name: z.string(), team: NODE_ID.nullable() })) }) });
+const ISSUE_UPDATE = z.object({ issueUpdate: SUCCESS });
+const COMMENT_CREATE = z.object({ commentCreate: SUCCESS });
+const ISSUE_CREATE = z.object({
+	issueCreate: z.object({ success: z.boolean(), issue: z.object({ id: z.string(), identifier: z.string() }).nullish() }),
+});
+/** One page of an issue's relations as the `IssueRelations` query reads it. */
+const ISSUE_RELATIONS = z.object({
+	issue: z
+		.object({
+			id: z.string(),
+			identifier: z.string(),
+			relations: z.object({
+				nodes: z.array(z.object({ id: z.string(), type: z.string(), relatedIssue: NODE_ID.nullable() })),
+				pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
+			}),
+		})
+		.nullable(),
+});
+const RELATION_CREATE = z.object({ issueRelationCreate: SUCCESS });
+const RELATION_DELETE = z.object({ issueRelationDelete: SUCCESS });
 
 /** An issue as `issueRelations` reads it: its UUID, identifier, and every relation it is the source of. */
 export interface IssueRelation {
@@ -97,16 +131,6 @@ export interface IssueRelations {
 	id: string;
 	identifier: string;
 	relations: IssueRelation[];
-}
-
-/** One page of an issue's relations as the `IssueRelations` query reads it. */
-interface IssueRelationsPage {
-	id: string;
-	identifier: string;
-	relations: {
-		nodes: Array<{ id: string; type: string; relatedIssue: { id: string } | null }>;
-		pageInfo: { hasNextPage: boolean; endCursor: string | null };
-	};
 }
 
 export class LinearClient {
@@ -126,7 +150,7 @@ export class LinearClient {
 	}
 
 	/** One GraphQL POST. Error messages carry status and response text, never the key or request headers. */
-	async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+	async graphql<T>(query: string, variables: Record<string, unknown>, schema: z.ZodType<T>): Promise<T> {
 		let response: Response;
 		try {
 			response = await this.fetchImpl(this.endpoint, {
@@ -143,23 +167,28 @@ export class LinearClient {
 		const text = await response.text();
 		if (!response.ok) throw new LinearError(`linear ${response.status}: ${text.slice(0, 200)}`);
 
-		let body: GraphqlResponse<T>;
+		let json: unknown;
 		try {
-			body = JSON.parse(text) as GraphqlResponse<T>;
+			json = JSON.parse(text);
 		} catch {
 			throw new LinearError(`linear returned non-JSON: ${text.slice(0, 200)}`);
 		}
+		const envelope = GRAPHQL_RESPONSE.safeParse(json);
+		if (!envelope.success) throw new LinearError(`linear returned an unexpected body: ${text.slice(0, 200)}`);
+		const body = envelope.data;
 		if (body.errors?.length) {
 			const messages = body.errors.map((e) => e.message ?? "unknown error").join("; ");
 			throw new LinearError(`linear: ${messages.slice(0, 200)}`);
 		}
 		if (!body.data) throw new LinearError("linear returned no data");
-		return body.data;
+		const data = schema.safeParse(body.data);
+		if (!data.success) throw new LinearError(`linear returned an unexpected shape: ${text.slice(0, 200)}`);
+		return data.data;
 	}
 
 	/** Everything one transition needs, in one query. `ref` may be a UUID or an identifier like SWC-12. */
 	async issueContext(ref: string): Promise<IssueContext> {
-		const data = await this.graphql<IssueQueryResult>(
+		const data = await this.graphql(
 			`query IssueContext($id: String!) {
 				issue(id: $id) {
 					id identifier
@@ -169,6 +198,7 @@ export class LinearClient {
 				}
 			}`,
 			{ id: ref },
+			ISSUE_CONTEXT,
 		);
 		const issue = data.issue;
 		if (!issue) throw new LinearError(`issue ${ref} not found`);
@@ -183,11 +213,12 @@ export class LinearClient {
 
 	/** The issue's current workflow state. `ref` may be a UUID or an identifier like SWC-12. */
 	async issueState(ref: string): Promise<{ name: string; type: string }> {
-		const data = await this.graphql<{ issue: { state: { name: string; type: string } } | null }>(
+		const data = await this.graphql(
 			`query IssueState($id: String!) {
 				issue(id: $id) { state { name type } }
 			}`,
 			{ id: ref },
+			ISSUE_STATE,
 		);
 		if (!data.issue) throw new LinearError(`issue ${ref} not found`);
 		return data.issue.state;
@@ -195,11 +226,12 @@ export class LinearClient {
 
 	/** The issue's identifier, title and description. `ref` may be a UUID or an identifier like SWC-12. */
 	async issueText(ref: string): Promise<{ identifier: string; title: string; description: string | null }> {
-		const data = await this.graphql<{ issue: { identifier: string; title: string; description: string | null } | null }>(
+		const data = await this.graphql(
 			`query IssueText($id: String!) {
 				issue(id: $id) { identifier title description }
 			}`,
 			{ id: ref },
+			ISSUE_TEXT,
 		);
 		if (!data.issue) throw new LinearError(`issue ${ref} not found`);
 		return data.issue;
@@ -222,11 +254,12 @@ export class LinearClient {
 
 		let created: string | undefined;
 		try {
-			const data = await this.graphql<{ issueLabelCreate: { success: boolean; issueLabel: { id: string } | null } }>(
+			const data = await this.graphql(
 				`mutation LabelCreate($input: IssueLabelCreateInput!) {
 					issueLabelCreate(input: $input) { success issueLabel { id } }
 				}`,
 				{ input: { name, teamId } },
+				LABEL_CREATE,
 			);
 			created = data.issueLabelCreate.success ? data.issueLabelCreate.issueLabel?.id : undefined;
 			if (!created) throw new LinearError(`issueLabelCreate for "${name}" did not succeed`);
@@ -242,11 +275,12 @@ export class LinearClient {
 	}
 
 	private async findLabel(teamId: string, name: string): Promise<string | undefined> {
-		const data = await this.graphql<LabelQueryResult>(
+		const data = await this.graphql(
 			`query Labels($name: String!) {
 				issueLabels(filter: { name: { eq: $name } }) { nodes { id name team { id } } }
 			}`,
 			{ name },
+			LABELS,
 		);
 		const exact = data.issueLabels.nodes.filter((l) => l.name === name);
 		return (exact.find((l) => l.team?.id === teamId) ?? exact.find((l) => l.team === null))?.id;
@@ -261,21 +295,23 @@ export class LinearClient {
 		if (input.stateId) payload.stateId = input.stateId;
 		if (input.addedLabelIds?.length) payload.addedLabelIds = input.addedLabelIds;
 		if (input.removedLabelIds?.length) payload.removedLabelIds = input.removedLabelIds;
-		const data = await this.graphql<{ issueUpdate: { success: boolean } }>(
+		const data = await this.graphql(
 			`mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) {
 				issueUpdate(id: $id, input: $input) { success }
 			}`,
 			{ id, input: payload },
+			ISSUE_UPDATE,
 		);
 		if (!data.issueUpdate.success) throw new LinearError(`issueUpdate on ${id} did not succeed`);
 	}
 
 	async createComment(issueId: string, body: string): Promise<void> {
-		const data = await this.graphql<{ commentCreate: { success: boolean } }>(
+		const data = await this.graphql(
 			`mutation CommentCreate($input: CommentCreateInput!) {
 				commentCreate(input: $input) { success }
 			}`,
 			{ input: { issueId, body } },
+			COMMENT_CREATE,
 		);
 		if (!data.commentCreate.success) throw new LinearError(`commentCreate on ${issueId} did not succeed`);
 	}
@@ -286,11 +322,12 @@ export class LinearClient {
 	 * mutation pattern (success check, LinearError, no secrets in messages).
 	 */
 	async createIssue(input: { teamId: string; title: string; description?: string }): Promise<{ id: string; identifier: string }> {
-		const data = await this.graphql<{ issueCreate: { success: boolean; issue: { id: string; identifier: string } | null } }>(
+		const data = await this.graphql(
 			`mutation IssueCreate($input: IssueCreateInput!) {
 				issueCreate(input: $input) { success issue { id identifier } }
 			}`,
 			{ input: { teamId: input.teamId, title: input.title, ...(input.description !== undefined ? { description: input.description } : {}) } },
+			ISSUE_CREATE,
 		);
 		const issue = data.issueCreate.success ? data.issueCreate.issue : null;
 		if (!issue) throw new LinearError(`issueCreate "${input.title.slice(0, 80)}" did not succeed`);
@@ -308,7 +345,7 @@ export class LinearClient {
 		const cursors = new Set<string>();
 		let after: string | null = null;
 		for (;;) {
-			const data: { issue: IssueRelationsPage | null } = await this.graphql<{ issue: IssueRelationsPage | null }>(
+			const data: z.infer<typeof ISSUE_RELATIONS> = await this.graphql(
 				`query IssueRelations($id: String!, $after: String) {
 					issue(id: $id) {
 						id identifier
@@ -319,6 +356,7 @@ export class LinearClient {
 					}
 				}`,
 				{ id: ref, after },
+				ISSUE_RELATIONS,
 			);
 			const page = data.issue;
 			if (!page) throw new LinearError(`no issue ${ref}`);
@@ -340,11 +378,12 @@ export class LinearClient {
 
 	/** Create a relation from `issueId` to `relatedIssueId`. For `blocks`, `issueId` is the blocking issue. */
 	async createIssueRelation(issueId: string, relatedIssueId: string, type: "blocks"): Promise<void> {
-		const data = await this.graphql<{ issueRelationCreate: { success: boolean } }>(
+		const data = await this.graphql(
 			`mutation IssueRelationCreate($input: IssueRelationCreateInput!) {
 				issueRelationCreate(input: $input) { success }
 			}`,
 			{ input: { issueId, relatedIssueId, type } },
+			RELATION_CREATE,
 		);
 		if (!data.issueRelationCreate.success) {
 			throw new LinearError(`issueRelationCreate ${type} from ${issueId} to ${relatedIssueId} did not succeed`);
@@ -353,11 +392,12 @@ export class LinearClient {
 
 	/** Delete one relation by the id `issueRelations` read for it. */
 	async deleteIssueRelation(id: string): Promise<void> {
-		const data = await this.graphql<{ issueRelationDelete: { success: boolean } }>(
+		const data = await this.graphql(
 			`mutation IssueRelationDelete($id: String!) {
 				issueRelationDelete(id: $id) { success }
 			}`,
 			{ id },
+			RELATION_DELETE,
 		);
 		if (!data.issueRelationDelete.success) throw new LinearError(`issueRelationDelete ${id} did not succeed`);
 	}

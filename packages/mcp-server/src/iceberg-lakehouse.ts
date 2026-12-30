@@ -47,14 +47,15 @@ export async function writePeriod(ports: PeriodArchivePorts, lake: Lakehouse, da
 	return { ok: true, events, period };
 }
 
-/** XFD-68's port on the live table: anchored hours as `hour` rows, one batch per window. */
-export function ledgerPeriodsPort(lake: Lakehouse, options: { readonly commit: boolean }): IcebergTablePort {
+/** XFD-68's port on the live table: anchored hours as `hour` rows, one batch per window. `onAppend` hears what became of the batch. */
+export function ledgerPeriodsPort(lake: Lakehouse, options: { readonly commit: boolean; readonly onAppend?: (outcome: AppendOutcome) => void }): IcebergTablePort {
 	return {
 		async append(table, rows) {
 			const first = rows[0];
 			const last = rows.at(-1);
 			if (table !== LEDGER_PERIODS.name || first === undefined || last === undefined) return;
-			await lake.append(LEDGER_PERIODS, `hours.${first.period_start}.${last.period_end}`, rows.map((row) => ({ ...row, grain: "hour", archive_sha256: null, archived_at: null })), options);
+			const outcome = await lake.append(LEDGER_PERIODS, `hours.${first.period_start}.${last.period_end}`, rows.map((row) => ({ ...row, grain: "hour", archive_sha256: null, archived_at: null })), options);
+			options.onAppend?.(outcome);
 		},
 	};
 }

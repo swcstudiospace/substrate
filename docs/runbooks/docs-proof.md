@@ -16,7 +16,7 @@ echoing it:
 set -a; . /etc/substrate/substrate.env; set +a
 ```
 
-An unset `LIGHTRAG_URL` means the plane is unconfigured: search degrades and ingest refuses. Do not point a probe at another docs backend.
+With `SUBSTRATE_DOCS_BACKEND=lightrag`, an unset `LIGHTRAG_URL` means the plane is unconfigured: search degrades and ingest refuses. Do not point a probe at another docs backend.
 
 ## G1 — first live reachability probe (OPERATOR-GATED)
 

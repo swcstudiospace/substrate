@@ -288,6 +288,13 @@ export type RedactionRuleName = (typeof RULES)[number]["name"];
 /** Read-only view for tests and docs. `redact()` is the only thing that applies it. */
 export const REDACTION_RULES: ReadonlyArray<{ readonly name: RedactionRuleName; readonly pattern: RegExp; readonly replacement: string }> = RULES;
 
+/** A further pass the server adds (CF-IDENTITY-15's runtime rules). It runs after the built-ins and only adds redaction. */
+let extraPass: ((text: string) => string) | null = null;
+
+export function setExtraRedaction(pass: ((text: string) => string) | null): void {
+	extraPass = pass;
+}
+
 /** Redact a single string. Returns it unchanged when nothing matches. */
 export function redact(text: string): string {
 	let out = redactStructural(text);
@@ -296,7 +303,12 @@ export function redact(text: string): string {
 		if (rule.name === "private-tag" || rule.name === "pem") continue;
 		out = "apply" in rule ? rule.apply(out) : out.replace(rule.pattern, rule.replacement);
 	}
-	return out;
+	return extraPass === null ? out : extraPass(out);
+}
+
+/** Replace every match of a caller-supplied pattern, a rule added after the built-in table, with the marker. */
+export function redactPattern(text: string, pattern: string): string {
+	return text.replace(new RegExp(pattern, "g"), REDACTED);
 }
 
 /**

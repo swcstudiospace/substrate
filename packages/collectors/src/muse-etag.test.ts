@@ -165,7 +165,7 @@ describe("muse writer and the brief ETag", () => {
 		process.env.SUBSTRATE_URL = "http://127.0.0.1:9";
 		globalThis.fetch = (async (_input: Parameters<typeof fetch>[0]) => new Response(null, { status: 304 })) as typeof fetch;
 		expect(await fetchBrief("acme/widgets", "main")).toEqual({ ok: false, reason: "http_304" });
-		expect(await fetchBrief("acme/widgets", "main", 'W/"dddd"')).toEqual({ ok: true, unchanged: true, etag: 'W/"dddd"' });
+		expect(await fetchBrief("acme/widgets", "main", 'W/"dddd"')).toEqual({ ok: true, unchanged: true, etag: 'W/"dddd"', quality: "live" });
 
 		const path = join(mkdtempSync(join(tmpdir(), "muse-etag-state-")), "muse-offsets.json");
 		made.push(join(path, ".."));

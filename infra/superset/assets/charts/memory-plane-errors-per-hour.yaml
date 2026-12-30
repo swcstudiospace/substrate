@@ -1,0 +1,22 @@
+slice_name: "Plane errors per hour"
+viz_type: echarts_timeseries_line
+params:
+  viz_type: echarts_timeseries_line
+  x_axis: start_time
+  time_grain_sqla: PT1H
+  metrics:
+    - errors
+  groupby:
+    - plane
+  adhoc_filters:
+    - clause: WHERE
+      expressionType: SIMPLE
+      subject: start_time
+      operator: TEMPORAL_RANGE
+      comparator: "Last 24 hours"
+  row_limit: 1000
+  show_legend: true
+  rich_tooltip: true
+uuid: 029f3be3-bdea-4509-b3be-79a3abd739eb
+dataset_uuid: b782dbbc-9846-41f9-90bb-fdcd37509b0c
+version: "1.0.0"

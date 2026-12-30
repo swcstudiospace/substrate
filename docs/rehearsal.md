@@ -203,7 +203,7 @@ The isolated proof (`rehearsal up`, `bun scripts/docs-smoke.ts --name <owned>`, 
 tests) covers every refusal and error path against fakes. The five steps
 below touch the live docs plane or the host, so each waits for an explicit
 operator approval window. None has run; none is implied to have run.
-An unset `LIGHTRAG_URL` leaves search degraded and ingest refused; do not
+With `SUBSTRATE_DOCS_BACKEND=lightrag`, an unset `LIGHTRAG_URL` leaves search degraded and ingest refused; do not
 point these steps at another docs backend.
 Until the product slugs confirm (25-CONTEXT.md open question 3), the live
 DOCS-03 proof covers `agent-substrate`, `agent-skills` and

@@ -389,6 +389,12 @@ describe("refreshTarget", () => {
 		expect(refreshTarget({ SUBSTRATE_TOKEN: "tok-generic" })).toEqual({ url: "http://127.0.0.1:7410", token: "tok-generic" });
 	});
 
+	test("a comma-list variable is reduced to its first entry, never sent whole", () => {
+		expect(refreshTarget({ SUBSTRATE_TOKEN_SUBSTRATE: " ,tok-a,tok-b", SUBSTRATE_TOKEN: "tok-generic" })?.token).toBe("tok-a");
+		expect(refreshTarget({ SUBSTRATE_TOKEN: "tok-x,tok-y" })?.token).toBe("tok-x");
+		expect(refreshTarget({ SUBSTRATE_TOKEN_SUBSTRATE: " , ", SUBSTRATE_TOKEN: "tok-generic" })?.token).toBe("tok-generic");
+	});
+
 	test("defaults to the loopback substrate and reads both at call time", () => {
 		expect(refreshTarget({ SUBSTRATE_TOKEN: "tok" })).toEqual({ url: "http://127.0.0.1:7410", token: "tok" });
 		expect(refreshTarget({ SUBSTRATE_TOKEN: "tok", SUBSTRATE_URL: "http://127.0.0.1:17410/" })).toEqual({

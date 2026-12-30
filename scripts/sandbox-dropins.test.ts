@@ -273,6 +273,7 @@ const WRITES: ReadonlyArray<{ unit: string; path: string; source: string }> = [
 	{ unit: "substrate-host.service", path: "/root/.claude/x", source: "packages/host/src/mcp-proxy.ts:219-225 (HOME=/root OAuth store refresh)" },
 	{ unit: "substrate-index-archive.service", path: "/mnt/index-archive/snapshot", source: "packages/mcp-server/src/index-archive.ts:422" },
 	{ unit: "substrate-ledger-archive.service", path: "/mnt/ledger-archive/day", source: "packages/mcp-server/src/ledger-archive.ts:434" },
+	{ unit: "substrate-zk.service", path: "/data/substrate-zk/tmp/hour.json", source: "packages/mcp-server/src/zk-proof-run.ts runProver (TMPDIR), HOME for the prover" },
 	// anchor, index-sweep and alert@ write no file of their own; anchor and sweep still declare the state directory.
 ];
 

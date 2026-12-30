@@ -4,6 +4,7 @@
  *
  *   bun scripts/iceberg-lakehouse.ts health                 the catalog and the bucket answer (XFD-12)
  *   bun scripts/iceberg-lakehouse.ts write-period DAY       one archived UTC day into ledger_events and ledger_periods (XFD-13)
+ *   bun scripts/iceberg-lakehouse.ts write-hours START END  the anchored hours of [START, END) into ledger_periods, devnet only (XFD-68)
  *   bun scripts/iceberg-lakehouse.ts export-recall DAY      one closed UTC day of recall telemetry from ClickHouse (XFD-17)
  *   bun scripts/iceberg-lakehouse.ts attribution DAY        recall attribution read by ClickHouse over the Iceberg copy (XFD-17)
  *   bun scripts/iceberg-lakehouse.ts chain-parity DAY       wh_v_ledger_chain over the warehouse and over Iceberg, in Databend (XFD-16)
@@ -11,30 +12,29 @@
  *   bun scripts/iceberg-lakehouse.ts drill [--record FILE]  rebuild and verify the manifest index from bucket and catalog (XFD-20)
  *
  * `SUBSTRATE_ICEBERG` off: nothing is opened, and each command says so and exits 0. `shadow`: every command reads and checks, and the
- * two writes report what they would commit. `enforce`: they commit. No output names a URL, a bucket or a key.
+ * writes report what they would commit. `enforce`: they commit. No output names a URL, a bucket or a key.
  *
  * Exit codes: 0 done or off, 1 a refusal, a mismatch or a failed drill, 2 usage or configuration, 3 a service did not answer.
  */
 import { writeFileSync } from "node:fs";
-import type { S3Like } from "../packages/mcp-server/src/blob-store-s3.ts";
-import { ConfigError, databendFromEnv, loadFabricDataplaneSettings } from "../packages/mcp-server/src/config.ts";
-import { chainParity, type DrillReport, exportRecallDay, restoreDrill, writePeriod } from "../packages/mcp-server/src/iceberg-lakehouse.ts";
-import { dayStartMs, PeriodReadError } from "../packages/mcp-server/src/ledger-period-archive.ts";
-import { S3ArchiveObjectStore } from "../packages/mcp-server/src/ledger-period-archive-s3.ts";
-import { S3BlobStore, normalizePrefix } from "../packages/mcp-server/src/blob-store-s3.ts";
+import { databendFromEnv } from "../packages/mcp-server/src/config.ts";
+import { ConfigError } from "../packages/mcp-server/src/config-error.ts";
+import { chainParity, type DrillReport, exportRecallDay, ledgerPeriodsPort, restoreDrill, writePeriod } from "../packages/mcp-server/src/iceberg-lakehouse.ts";
+import { type LakehouseSeams, openHours, openLakehouse } from "../packages/mcp-server/src/iceberg-lakehouse-open.ts";
+import { dayStartMs } from "../packages/mcp-server/src/ledger-period-archive.ts";
 import { startClickHousePlane } from "../packages/mcp-server/src/planes/clickhouse.ts";
 import { createDatabendClient } from "../packages/mcp-server/src/planes/databend.ts";
 import { IcebergFormatError } from "../packages/mcp-server/src/planes/iceberg-format.ts";
+import { NonDevnetAnchorError, writeLedgerPeriods } from "../packages/mcp-server/src/planes/iceberg-ledger-periods.ts";
 import { ICEBERG_TABLES } from "../packages/mcp-server/src/planes/iceberg-schema.ts";
-import { createRestCatalog, type IcebergCatalog, IcebergError, Lakehouse, loadIcebergSettings } from "../packages/mcp-server/src/planes/iceberg.ts";
+import { type AppendOutcome, IcebergError } from "../packages/mcp-server/src/planes/iceberg.ts";
 import { PlaneConfigError } from "../packages/mcp-server/src/planes/plane-kit.ts";
 import { loadExtraPlaneSettings } from "../packages/mcp-server/src/planes/plane-settings.ts";
-import { createR2Client } from "../packages/mcp-server/src/r2.ts";
 import { ICEBERG_ATTRIBUTION_SQL, recallAttribution } from "../packages/mcp-server/src/recall-telemetry.ts";
 
-const COMMANDS = ["health", "write-period", "export-recall", "attribution", "chain-parity", "maintain", "drill"] as const;
+const COMMANDS = ["health", "write-period", "write-hours", "export-recall", "attribution", "chain-parity", "maintain", "drill"] as const;
 type Command = (typeof COMMANDS)[number];
-const USAGE = "usage: iceberg-lakehouse.ts health | write-period DAY | export-recall DAY | attribution DAY | chain-parity DAY | maintain --dry-run|--apply | drill [--record FILE]\n";
+const USAGE = "usage: iceberg-lakehouse.ts health | write-period DAY | write-hours START END | export-recall DAY | attribution DAY | chain-parity DAY | maintain --dry-run|--apply | drill [--record FILE]\nSTART and END are whole UTC hours, such as 2026-01-31T05:00Z; END is excluded.\n";
 
 export interface LakehouseRun {
 	readonly code: 0 | 1 | 2 | 3;
@@ -42,26 +42,35 @@ export interface LakehouseRun {
 	readonly stderr: string;
 }
 
-/** Test seams. Production uses the live clients. */
-export interface LakehouseDeps {
-	readonly catalog?: IcebergCatalog;
-	readonly store?: S3Like;
-	readonly fetchImpl?: typeof fetch;
-	readonly now?: () => number;
-}
+export type LakehouseDeps = LakehouseSeams;
 
 interface Parsed {
 	readonly command: Command;
 	readonly day: string;
 	readonly apply: boolean;
 	readonly record: string | null;
+	/** The `write-hours` window in epoch ms, end excluded; 0 for every other command. */
+	readonly startMs: number;
+	readonly endMs: number;
+}
+
+const HOUR = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):00(?::00(?:\.000)?)?Z$/;
+
+/** A whole UTC hour in epoch ms, or NaN. */
+function hourMs(value: string): number {
+	const [, day, hour] = HOUR.exec(value) ?? [];
+	return day === undefined ? Number.NaN : dayStartMs(day) + Number(hour) * 3_600_000;
 }
 
 export function parseArgs(argv: readonly string[]): Parsed | null {
 	const command = COMMANDS.find((known) => known === argv[0]);
 	const rest = argv.slice(1);
-	const parsed = { day: "", apply: false, record: null };
+	const parsed = { day: "", apply: false, record: null, startMs: 0, endMs: 0 };
 	if (command === undefined) return null;
+	if (command === "write-hours") {
+		const [startMs, endMs] = [hourMs(rest[0] ?? ""), hourMs(rest[1] ?? "")];
+		return rest.length === 2 && startMs < endMs ? { command, ...parsed, startMs, endMs } : null;
+	}
 	if (command === "health") return rest.length === 0 ? { command, ...parsed } : null;
 	if (command === "maintain") return rest.length === 1 && (rest[0] === "--dry-run" || rest[0] === "--apply") ? { command, ...parsed, apply: rest[0] === "--apply" } : null;
 	if (command === "drill") {
@@ -96,25 +105,11 @@ export async function main(argv: readonly string[], env: Record<string, string |
 	const args = parseArgs(argv);
 	if (args === null) return done(2, "", USAGE);
 	try {
-		const settings = loadIcebergSettings(env);
-		if (settings.mode === "off" || settings.catalogUrl === null) return done(0, "SUBSTRATE_ICEBERG is off: nothing was opened\n");
-		const commit = settings.mode === "enforce";
-		const { r2, ledgerArchiveBucket: bucket, ledgerArchivePrefix } = loadFabricDataplaneSettings(env);
-		if (bucket === null) return done(2, "", "SUBSTRATE_LEDGER_ARCHIVE_BUCKET is unset; the lakehouse shares the archive's bucket\n");
-		if (r2 === null && deps.store === undefined) return done(2, "", "SUBSTRATE_R2_ENDPOINT is unset; the lakehouse needs the R2 settings\n");
-		const store = deps.store ?? (r2 === null ? null : createR2Client(r2, bucket));
-		if (store === null) return done(2, "", USAGE);
-		const catalog = deps.catalog ?? createRestCatalog({ url: settings.catalogUrl, warehouse: settings.warehouse, token: r2?.apiToken ?? undefined, fetchImpl: deps.fetchImpl });
+		const opened = openLakehouse(env, deps);
+		if (opened === null) return done(0, "SUBSTRATE_ICEBERG is off: nothing was opened\n");
+		if (typeof opened === "string") return done(2, "", `${opened}\n`);
+		const { commit, lake, archive } = opened;
 		const now = deps.now ?? Date.now;
-		const lake = new Lakehouse({ catalog, store, bucket, now });
-		const prefix = normalizePrefix(ledgerArchivePrefix);
-		const archive = {
-			objects: new S3ArchiveObjectStore(store, { prefix }),
-			blobs: new S3BlobStore(store, { prefix: `${prefix}blobs/` }),
-			readPeriod: async () => {
-				throw new PeriodReadError("unavailable", "the lakehouse reads the archive, not the ledger");
-			},
-		};
 		const clickhouse = async () => {
 			const { mode, url, user, password } = loadExtraPlaneSettings(env).clickhouse;
 			const plane = await startClickHousePlane({ mode, url: url ?? undefined, user, password, fetchImpl: deps.fetchImpl, deadlineMs: 30_000 });
@@ -131,6 +126,16 @@ export async function main(argv: readonly string[], env: Record<string, string |
 				const outcome = await writePeriod(archive, lake, args.day, { commit });
 				if (!outcome.ok) return done(1, "", `${outcome.refusal.code}: ${args.day} did not verify; nothing was written\n`);
 				return done(0, wrote("ledger_events", outcome.events) + wrote("ledger_periods", outcome.period));
+			}
+			case "write-hours": {
+				const hours = openHours(env, deps);
+				if (typeof hours === "string") return done(2, "", `${hours}\n`);
+				const anchors = await hours.ledger.anchorsBetween(args.startMs, args.endMs);
+				const periods = anchors.map((row) => ({ periodStart: row.period_start, periodEnd: row.period_end, root: row.root, eventCount: row.event_count }));
+				let outcome: AppendOutcome | undefined;
+				const port = ledgerPeriodsPort(lake, { commit, onAppend: (appended) => (outcome = appended) });
+				await writeLedgerPeriods({ rpcUrl: hours.rpcUrl, periods, anchors, nowMs: now() }, port);
+				return done(0, outcome === undefined ? "ledger_periods: no anchored hour in the window, nothing to write\n" : wrote("ledger_periods", outcome));
 			}
 			case "export-recall":
 				return done(0, wrote("recall_events", await exportRecallDay(await clickhouse(), lake, args.day, { commit, nowMs: now() })));
@@ -169,6 +174,7 @@ export async function main(argv: readonly string[], env: Record<string, string |
 		if (cause instanceof PlaneConfigError || cause instanceof ConfigError) return done(2, "", `${cause.message}\n`);
 		if (cause instanceof IcebergError) return done(cause.rule === "unavailable" || cause.rule === "storage" ? 3 : 1, "", `${cause.rule}: ${cause.message}\n`);
 		if (cause instanceof IcebergFormatError) return done(1, "", `format: ${cause.message}\n`);
+		if (cause instanceof NonDevnetAnchorError) return done(1, "", `${cause.message}; nothing was written\n`);
 		// Any other error's text could quote its input, so only its class is printed.
 		return done(3, "", `failed: ${cause instanceof Error ? cause.name : "error"}\n`);
 	}

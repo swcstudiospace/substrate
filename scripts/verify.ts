@@ -19,12 +19,14 @@
  */
 import { join } from "node:path";
 
-export type StepId = "install" | "types" | "lint" | "tests" | "python" | "locks" | "audit";
+export type StepId = "install" | "types" | "lint" | "tests" | "spacetime" | "live-board" | "python" | "locks" | "audit";
 
 export interface GateStep {
 	readonly id: StepId;
 	readonly label: string;
 	readonly argv: readonly string[];
+	/** Environment the step needs beyond the caller's; CI sets the same on its workflow step. */
+	readonly env?: Readonly<Record<string, string>>;
 	/** Skipped unless asked for with `--audit` or named by `--only`. */
 	readonly optIn?: boolean;
 }
@@ -32,9 +34,12 @@ export interface GateStep {
 /** The gate, in run order. CI runs the same `argv` as separate workflow steps. */
 export const GATE_STEPS: readonly GateStep[] = [
 	{ id: "install", label: "Frozen-lockfile install", argv: ["bun", "install", "--frozen-lockfile"] },
-	{ id: "types", label: "Typecheck", argv: ["bunx", "tsc", "--noEmit"] },
+	// The program outgrew Node's default 4 GB heap.
+	{ id: "types", label: "Typecheck", argv: ["bunx", "tsc", "--noEmit"], env: { NODE_OPTIONS: "--max-old-space-size=8192" } },
 	{ id: "lint", label: "Lint (Biome)", argv: ["bunx", "biome", "lint", "--reporter=summary", "."] },
 	{ id: "tests", label: "Test suite", argv: ["bun", "test"] },
+	{ id: "spacetime", label: "SpacetimeDB control-plane module", argv: ["bun", "run", "--cwd", "infra/spacetime-control-plane", "verify"] },
+	{ id: "live-board", label: "SpacetimeDB live board module", argv: ["bun", "run", "--cwd", "infra/spacetime-live-board", "verify"] },
 	{
 		id: "python",
 		label: "Python suites (miner, dispatcher, embed standby bridge)",
@@ -215,14 +220,14 @@ export interface StepResult {
 
 /** Run one step to completion with output captured (stdout then stderr), never throwing for a failing command. */
 export async function runStep(
-	step: Pick<GateStep, "label" | "argv">,
+	step: Pick<GateStep, "label" | "argv" | "env">,
 	cwd: string,
 	env: Record<string, string | undefined> = process.env,
 	timeoutMs: number = STEP_TIMEOUT_MS,
 ): Promise<StepResult> {
 	const started = performance.now();
 	try {
-		const proc = Bun.spawn([...step.argv], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
+		const proc = Bun.spawn([...step.argv], { cwd, env: step.env === undefined ? env : { ...env, ...step.env }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
 		const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 		const killed = proc.signalCode !== null;
 		return { label: step.label, ok: code === 0 && !killed, code: killed ? null : code, ms: performance.now() - started, output: out + err };

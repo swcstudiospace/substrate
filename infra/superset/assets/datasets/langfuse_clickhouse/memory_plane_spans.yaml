@@ -1,0 +1,36 @@
+table_name: memory_plane_spans
+description: "One row per memory-fabric plane or MCP request span: time, plane, latency and whether it failed."
+main_dttm_col: start_time
+schema: default
+sql: "SELECT start_time, replaceRegexpOne(name, '^plane ', '') AS plane, dateDiff('millisecond', start_time, end_time) AS latency_ms, level = 'ERROR' AS failed FROM default.observations FINAL WHERE type = 'SPAN' AND is_deleted = 0 AND (startsWith(name, 'plane ') OR name = 'POST /mcp')"
+uuid: b782dbbc-9846-41f9-90bb-fdcd37509b0c
+database_uuid: 4cb08552-dd37-4b75-a33e-e8b0d721bdfc
+version: "1.0.0"
+columns:
+  - column_name: start_time
+    type: TIMESTAMP
+    is_dttm: true
+    groupby: true
+    filterable: true
+  - column_name: plane
+    type: VARCHAR
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: latency_ms
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: failed
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+metrics:
+  - metric_name: calls
+    expression: "count()"
+  - metric_name: errors
+    expression: "countIf(failed = 1)"
+  - metric_name: p95_ms
+    expression: "quantile(0.95)(latency_ms)"

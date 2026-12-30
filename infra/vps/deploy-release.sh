@@ -2,7 +2,8 @@
 # Build an immutable release from a tagged commit on main and atomically swap
 # /opt/agent-substrate/current. A failed health check points current back at
 # the previous release and restarts the units. Only that previous release
-# directory is kept after a health-checked deploy. SUBSTRATE_RELEASE_RESTART=0
+# directory, and any a running process still works in, is kept after a
+# health-checked deploy. SUBSTRATE_RELEASE_RESTART=0
 # does not prune. --dry-run prints what a redeploy of the current tag, and what
 # the next deploy of a NEW tag, would prune, with the bytes each would free; it
 # deletes, creates and locks nothing.
@@ -27,8 +28,8 @@
 # prints names and verdicts only. This script still never reads it. The gate
 # uses the rehearsal harness: scratch stores on loopback, never the production ports.
 # Tests point SUBSTRATE_RELEASE_ROOT, PATH (git, bun, systemctl, curl, df),
-# SUBSTRATE_HEALTH_ENV_FILE and SUBSTRATE_HEALTH_CMD at stubs. See
-# infra/vps/README.md.
+# SUBSTRATE_HEALTH_ENV_FILE and SUBSTRATE_HEALTH_CMD at stubs, and
+# SUBSTRATE_PROC_ROOT at a fake /proc. See infra/vps/README.md.
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -54,6 +55,19 @@ tmp_link=""
 health_config=""
 health_body=""
 units=()
+# CF-OPERATIONS: what this run reports while SUBSTRATE_DATAPLANE is on. Reporting is fail-open and never changes the exit code.
+FREEZE="${SUBSTRATE_DEPLOY_FREEZE:-off}"
+UNITS_DIR="${SUBSTRATE_PREFLIGHT_INSTALLED_UNITS_DIR:-/etc/systemd/system}"
+ops_open=0
+ops_release=""
+ops_commit=""
+ops_previous=""
+ops_tag=""
+ops_attempt=""
+ops_started=""
+ops_stage=""
+preflight_exit=""
+gate_exit=""
 
 die() {
 	printf '%s\n' "deploy-release: $*" >&2
@@ -74,7 +88,8 @@ current is swapped atomically. rollback points current at previous.
 deploy would prune, in both cases: a redeploy of the current tag keeps current
 and previous; the next deploy of a new tag keeps only the present current (it
 becomes previous), so the present previous is listed as removable after it.
-Bytes are unique bytes, counting hardlinks once.
+Bytes are unique bytes, counting hardlinks once. A release that is the working
+directory of a running process is never pruned.
 
 Before the swap it also runs scripts/deploy-preflight.ts from the NEW release
 (SUBSTRATE_DEPLOY_PREFLIGHT=off|report|enforce, default report) and, when
@@ -85,9 +100,64 @@ EOF
 	exit 2
 }
 
+ops_on() {
+	[[ "${SUBSTRATE_DATAPLANE:-}" =~ ^[[:space:]]*(1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])[[:space:]]*$ ]]
+}
+
+# The host helper from the new release, else the current one, else this checkout. Returns 2 when none can run.
+ops() {
+	local tree
+	for tree in "$ops_release" "$ROOT/current" "$DEFAULT_REPO"; do
+		[[ -n "$tree" && -f "$tree/packages/cli/src/operations-host.ts" && -d "$tree/node_modules" ]] || continue
+		command -v bun > /dev/null 2>&1 || return 2
+		(cd -- "$tree" && bun packages/cli/src/operations-host.ts "$@")
+		return
+	done
+	return 2
+}
+
+ops_host() {
+	hostname 2>/dev/null | tr -cd 'A-Za-z0-9._-'
+}
+
+# ops_report [outcome [failedStage]]: queued on disk first, so a restarting server loses nothing.
+ops_report() {
+	local previous=null json
+	ops_on && [[ -n "$ops_commit" ]] || return 0
+	[[ -z "$ops_previous" ]] || previous="\"${ops_previous}\""
+	json="{\"host\":\"$(ops_host)\",\"commit\":\"${ops_commit}\",\"attemptId\":\"${ops_attempt}\",\"tag\":\"${ops_tag}\",\"previousCommit\":${previous},\"startedAt\":\"${ops_started}\""
+	[[ -z "${1:-}" ]] || json+=",\"outcome\":\"$1\""
+	[[ -z "${2:-}" ]] || json+=",\"failedStage\":\"$2\""
+	[[ -z "$preflight_exit" ]] || json+=",\"preflightExit\":${preflight_exit}"
+	[[ -z "$gate_exit" ]] || json+=",\"gateExit\":${gate_exit}"
+	ops deploy-report "$ROOT/.deploy-reports.jsonl" "${json}}" >&2 || true
+}
+
+ops_start() {
+	ops_tag="$1"
+	ops_commit="$2"
+	ops_previous="$3"
+	ops_attempt="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+	ops_started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	ops_on || return 0
+	ops_open=1
+	ops_report
+}
+
+ops_close() {
+	[[ "$ops_open" -eq 1 ]] || return 0
+	ops_open=0
+	ops_report "$@"
+}
+
 cleanup() {
+	local status=$?
 	# Command substitutions inherit this trap. Only the main shell holds the lock.
 	[[ "${BASH_SUBSHELL:-0}" -eq 0 ]] || return 0
+	# An attempt still open here was refused before the swap.
+	if [[ "$status" -ne 0 && -n "$ops_stage" ]]; then
+		ops_close refuse "$ops_stage" || true
+	fi
 	if [[ -n "$tmp_link" ]]; then
 		rm -f -- "$tmp_link"
 	fi
@@ -125,7 +195,7 @@ prepare_repo() {
 prepare_root() {
 	local requested="${SUBSTRATE_RELEASE_ROOT:-/opt/agent-substrate}"
 	[[ "$requested" == /* ]] || die "SUBSTRATE_RELEASE_ROOT must be absolute"
-	mkdir -p -- "$requested"
+	(umask 022 && mkdir -p -- "$requested")
 	ROOT=$(CDPATH='' cd -- "$requested" && pwd)
 	[[ -n "$ROOT" && "$ROOT" != "/" && "$ROOT" != "$REPO" ]] || die "refusing release root"
 	[[ "$RESTART" == "0" || "$RESTART" == "1" ]] || die "SUBSTRATE_RELEASE_RESTART must be 0 or 1"
@@ -140,7 +210,7 @@ prepare_root() {
 
 acquire_lock() {
 	local candidate="$ROOT/.deploy.lock"
-	mkdir -p -- "$ROOT/releases"
+	(umask 022 && mkdir -p -- "$ROOT/releases")
 	if ! mkdir -- "$candidate" 2>/dev/null; then
 		die "another deploy holds the lock"
 	fi
@@ -271,6 +341,20 @@ restart_units() {
 	done
 	[[ "$status" -eq 0 ]] || return "$status"
 	units_settled
+}
+
+# Presence and the steering exporter also run from current. With the default unit
+# list each is restarted only when already active, never started. The dispatcher is left running: a
+# restart would end the sessions it dispatched, and its release is kept while
+# it runs (releases_in_use).
+add_active_units() {
+	[[ "$RESTART" == "1" && -z "${SUBSTRATE_RELEASE_UNITS:-}" ]] || return 0
+	local unit
+	for unit in substrate-presence.service substrate-steering-exporter.service; do
+		if systemctl is-active --quiet "$unit"; then
+			units+=("$unit")
+		fi
+	done
 }
 
 # Last ExecStart in the unit file and its drop-ins wins, matching systemd.
@@ -498,7 +582,10 @@ stores_ok() {
 	fi
 }
 
-build_release() {
+# Runs in a subshell so its umask stays here: the units and agent extensions read a release as other users, and
+# `sudo` keeps the caller's umask.
+build_release() (
+	umask 022
 	local sha="$1"
 	local dest="$ROOT/releases/$sha"
 	[[ "$sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || die "refusing release name"
@@ -523,11 +610,41 @@ build_release() {
 		die "bun install failed"
 	fi
 	printf '%s\n' "$sha" > "$dest/.release-ready"
+)
+
+# Names of the releases that are, or contain, the working directory of a running
+# process, one per line. Returns 3, naming nothing, when some process's cwd
+# cannot be read for lack of permission: that process might be using any
+# release. A process that exits during the scan is ignored.
+releases_in_use() {
+	local proc="${SUBSTRATE_PROC_ROOT:-/proc}" dir cwd output
+	local -a pids=()
+	dir=$(CDPATH='' cd -- "$1/releases" && pwd -P) || return 1
+	shopt -s nullglob
+	pids=("$proc"/[0-9]*)
+	shopt -u nullglob
+	[[ ${#pids[@]} -gt 0 ]] || return 0
+	# Paths are built from the pid directories: a glob on */cwd would silently skip one it cannot enter.
+	# One capture of targets and errors (-v), so an unreadable cwd is seen rather than dropped.
+	output=$(LC_ALL=C readlink -v -- "${pids[@]/%//cwd}" 2>&1) || true
+	[[ "$output" != *"Permission denied"* ]] || return 3
+	while IFS= read -r cwd; do
+		[[ "$cwd" == "$dir/"* ]] || continue
+		cwd="${cwd#"$dir/"}"
+		printf '%s\n' "${cwd%%/*}"
+	done <<<"$output"
 }
 
 prune_releases() {
-	local keep_current="$1" keep_previous="${2:-}" path base
+	local keep_current="$1" keep_previous="${2:-}" path base in_use status=0
 	local -a paths=()
+	in_use=$(releases_in_use "$ROOT") || status=$?
+	if [[ "$status" -eq 3 ]]; then
+		printf '%s\n' "deploy-release: not pruning: cannot read every process's working directory" >&2
+		return 0
+	fi
+	[[ "$status" -eq 0 ]] || die "cannot list the releases in use"
+	in_use=$'\n'"$in_use"$'\n'
 	shopt -s nullglob
 	paths=("$ROOT/releases"/*)
 	shopt -u nullglob
@@ -537,6 +654,7 @@ prune_releases() {
 		if [[ "$base" == "$keep_current" || ( -n "$keep_previous" && "$base" == "$keep_previous" ) ]]; then
 			continue
 		fi
+		[[ "$in_use" != *$'\n'"$base"$'\n'* ]] || continue
 		[[ -L "$path" ]] && die "refusing to prune a symlink"
 		rm -rf -- "$path"
 	done
@@ -560,7 +678,7 @@ sha_of() {
 # new release's own shared bytes are not known here and are not subtracted.
 cmd_dry_run() {
 	local requested="${SUBSTRATE_RELEASE_ROOT:-/opt/agent-substrate}" root cur="" prev="" name path role bytes du_out
-	local total=0 would_free=0 refused=0 removable=0 prev_bytes=0 has_prev=0
+	local total=0 would_free=0 refused=0 removable=0 prev_bytes=0 has_prev=0 in_use
 	local -a names=() ordered=()
 	[[ "$requested" == /* ]] || die "SUBSTRATE_RELEASE_ROOT must be absolute"
 	[[ -d "$requested/releases" ]] || die "no releases directory under ${requested}"
@@ -604,6 +722,16 @@ cmd_dry_run() {
 		paths+=("$root/releases/$name")
 	done
 	du_out=$(du -s --block-size=1 -- "${paths[@]}") || die "du failed on the release directories"
+	local in_use_status=0 in_use_reason="in use by a running process"
+	in_use=$(releases_in_use "$root") || in_use_status=$?
+	if [[ "$in_use_status" -eq 3 ]]; then
+		printf '%s\n' "dry-run: cannot read every process's working directory; a deploy from this account would prune nothing"
+		in_use=$(printf '%s\n' "${ordered[@]}")
+		in_use_reason="not verifiably unused"
+	elif [[ "$in_use_status" -ne 0 ]]; then
+		die "cannot list the releases in use"
+	fi
+	in_use=$'\n'"$in_use"$'\n'
 	while IFS=$'\t' read -r bytes path; do
 		[[ "$bytes" =~ ^[0-9]{1,15}$ && -n "$path" ]] || continue
 		name="${path##*/}"
@@ -616,10 +744,14 @@ cmd_dry_run() {
 		fi
 		if [[ "$role" == "current" ]]; then
 			printf 'keep current %s %s bytes (%s MiB unique)\n' "$name" "$bytes" "$((bytes / 1048576))"
+		elif [[ "$role" == "previous" && "$in_use" == *$'\n'"$name"$'\n'* ]]; then
+			printf 'keep previous %s %s bytes (%s MiB unique): %s\n' "$name" "$bytes" "$((bytes / 1048576))" "$in_use_reason"
 		elif [[ "$role" == "previous" ]]; then
 			printf 'keep previous %s %s bytes (%s MiB unique): kept by a redeploy of the current tag, would remove after the next new-tag deploy\n' "$name" "$bytes" "$((bytes / 1048576))"
 			prev_bytes="$bytes"
 			has_prev=1
+		elif [[ "$in_use" == *$'\n'"$name"$'\n'* ]]; then
+			printf 'keep in-use %s %s bytes (%s MiB unique): %s\n' "$name" "$bytes" "$((bytes / 1048576))" "$in_use_reason"
 		else
 			printf 'would-remove %s %s bytes (%s MiB unique)\n' "$name" "$bytes" "$((bytes / 1048576))"
 			would_free=$((would_free + bytes))
@@ -646,6 +778,7 @@ cmd_dry_run() {
 validate_hook_modes() {
 	[[ "$PREFLIGHT" == "off" || "$PREFLIGHT" == "report" || "$PREFLIGHT" == "enforce" ]] || die "SUBSTRATE_DEPLOY_PREFLIGHT must be off, report or enforce"
 	[[ "$GATE" == "off" || "$GATE" == "report" || "$GATE" == "enforce" ]] || die "SUBSTRATE_DEPLOY_GATE must be off, report or enforce"
+	[[ "$FREEZE" == "off" || "$FREEZE" == "report" || "$FREEZE" == "enforce" ]] || die "SUBSTRATE_DEPLOY_FREEZE must be off, report or enforce"
 }
 
 # Run one bun script from inside a release tree. Returns the script's exit code,
@@ -688,6 +821,7 @@ run_preflight() {
 	[[ "$PREFLIGHT" != "off" ]] || return 0
 	build_preflight_args "$dest"
 	run_release_script "$dest" scripts/deploy-preflight.ts "${preflight_args[@]}" >&2 || status=$?
+	preflight_exit="$status"
 	if [[ "$status" -eq 0 ]]; then
 		printf '%s\n' "deploy-release: preflight passed (mode ${PREFLIGHT})" >&2
 		return 0
@@ -706,7 +840,13 @@ run_preflight() {
 run_gate() {
 	local dest="$1" status=0 result
 	[[ "$GATE" != "off" ]] || return 0
+	# CF-OPERATIONS-02: a stored receipt that already proves this commit is not run again.
+	if ops_on && ops gate-ok "${dest##*/}" >&2; then
+		printf '%s\n' "deploy-release: gate-receipt mode=${GATE} result=stored release=${dest##*/}" >&2
+		return 0
+	fi
 	run_release_script "$dest" scripts/release-gate.ts >&2 || status=$?
+	gate_exit="$status"
 	case "$status" in
 	0) result="pass" ;;
 	1) result="fail" ;;
@@ -715,6 +855,16 @@ run_gate() {
 	printf '%s\n' "deploy-release: gate-receipt mode=${GATE} result=${result} exit=${status} release=${dest##*/}" >&2
 	if [[ "$status" -ne 0 && "$GATE" == "enforce" ]]; then
 		die "refusing to swap current: the release gate is ${result} (exit ${status}) under SUBSTRATE_DEPLOY_GATE=enforce; current was not changed"
+	fi
+}
+
+# CF-OPERATIONS-05: a deploy freeze refuses the tag under enforce; an unreachable server never does.
+run_freeze_check() {
+	local status=0
+	ops_on && [[ "$FREEZE" != "off" ]] || return 0
+	ops freeze-check "$1" "$FREEZE" >&2 || status=$?
+	if [[ "$status" -eq 1 && "$FREEZE" == "enforce" ]]; then
+		die "refusing to swap current: a deploy freeze is active under SUBSTRATE_DEPLOY_FREEZE=enforce; current was not changed"
 	fi
 }
 
@@ -756,26 +906,56 @@ restore_current() {
 cmd_deploy() {
 	local tag="$1" sha old="" keep_prev="" prev_rel=""
 	validate_hook_modes
+	local running="" failed=""
+	running=$(read_rel "$ROOT/current") && running=$(sha_of "$running") || running=""
 	if ! sha=$(resolve_tag "$tag"); then
+		# A tag that resolves but is refused is still an attempt.
+		if sha=$(git -C "$REPO" rev-parse --verify --quiet "refs/tags/${tag}^{commit}"); then
+			ops_start "$tag" "$sha" "$running"
+			ops_stage="resolve"
+		fi
 		exit 1
 	fi
+	ops_start "$tag" "$sha" "$running"
+	ops_stage="disk"
 	load_units
 	require_free_space
+	ops_stage="build"
 	build_release "$sha"
+	ops_release="$ROOT/releases/$sha"
 	require_release_entries "$ROOT/releases/$sha"
+	ops_stage="preflight"
 	run_preflight "$ROOT/releases/$sha"
+	ops_stage="gate"
 	run_gate "$ROOT/releases/$sha"
+	ops_stage="freeze"
+	run_freeze_check "$tag"
+	ops_stage="preflight"
 	prepare_health
+	add_active_units
 	if [[ -L "$ROOT/current" ]]; then
 		if ! old=$(read_rel "$ROOT/current"); then
 			die "refusing current symlink"
 		fi
 	fi
 	swap_link "$ROOT/current" "releases/$sha"
-	if ! restart_units || ! health_ok || ! stores_ok; then
+	ops_stage=""
+	if ! restart_units; then
+		failed="restart"
+	elif ! health_ok; then
+		failed="health"
+	elif ! stores_ok; then
+		failed="stores"
+	fi
+	if [[ -n "$failed" ]]; then
 		printf '%s\n' "deploy-release: health check failed; rolling back" >&2
 		restore_current "$old"
+		ops_close revert "$failed"
 		exit 1
+	fi
+	ops_close publish
+	if ops_on; then
+		ops unit-digests "$(ops_host)" "$ROOT/releases/$sha" "$UNITS_DIR" "$sha" >&2 || true
 	fi
 	if [[ -n "$old" && "$old" != "releases/$sha" ]]; then
 		swap_link "$ROOT/previous" "$old"
@@ -800,17 +980,31 @@ cmd_rollback() {
 	if ! prev=$(read_rel "$ROOT/previous"); then
 		die "no previous release to roll back to"
 	fi
+	add_active_units
 	if [[ -L "$ROOT/current" ]]; then
 		if ! cur=$(read_rel "$ROOT/current"); then
 			die "refusing current symlink"
 		fi
 	fi
+	# CF-OPERATIONS-03: what the target tree lacks is assessed before the swap; it informs and never blocks.
+	if ops_on && [[ -n "$cur" ]]; then
+		ops rollback-check "$ROOT/$cur" "$ROOT/$prev" "$UNITS_DIR" >&2 || true
+	fi
+	ops_start rollback "$(sha_of "$prev")" "${cur#releases/}"
 	swap_link "$ROOT/current" "$prev"
-	if ! restart_units || ! health_ok; then
+	local failed=""
+	if ! restart_units; then
+		failed="restart"
+	elif ! health_ok; then
+		failed="health"
+	fi
+	if [[ -n "$failed" ]]; then
 		printf '%s\n' "deploy-release: rollback health check failed; restoring current" >&2
 		restore_current "$cur"
+		ops_close revert "$failed"
 		exit 1
 	fi
+	ops_close publish
 	if [[ -n "$cur" && "$cur" != "$prev" ]]; then
 		swap_link "$ROOT/previous" "$cur"
 	fi

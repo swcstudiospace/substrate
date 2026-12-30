@@ -73,6 +73,8 @@ export const REGISTRY_WORKTREES_MAX = 500;
 /** One live session for one worktree (or for no worktree yet), with the files it touches. Proof-free: no `lease_id`, no token. */
 export interface RegistryEntry {
 	session_id: string;
+	/** The worktree's host, set only when sessions are kept apart per checkout (`SUBSTRATE_DATAPLANE`). */
+	host?: string;
 	surface: Surface | null;
 	repo: string | null;
 	worktree_path: string | null;
@@ -87,6 +89,7 @@ export interface RegistryEntry {
 
 /** One `(worktree, file)` pair two or more live sessions touch, with the sessions named in sorted order. */
 export interface SessionConflict {
+	host?: string;
 	worktree_path: string;
 	file: string;
 	session_ids: readonly string[];
@@ -102,9 +105,13 @@ export interface SessionRegistrySnapshot {
 export interface BuildOptions {
 	/** How old a worktree's `last_seen_at` may be and still count as live. Defaults to the registry TTL. */
 	worktreeTtlMs?: number;
+	/** Tell the same path on two hosts apart: entries carry their `host`. */
+	byHost?: boolean;
 }
 
 export interface SessionRegistryStore {
+	/** The store keeps one worktree row per session, so entries are told apart by host. */
+	readonly perSession?: boolean;
 	/** One bounded read of the three tables. */
 	snapshot(): Promise<RegistryRows>;
 }
@@ -152,11 +159,11 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 	const entries: RegistryEntry[] = [];
 	const seen = new Set<string>();
 
-	const keyOf = (sessionId: string, worktreePath: string | null, graphId: string | null, nodeId: string | null): string =>
-		[sessionId, worktreePath ?? "", graphId ?? "", nodeId ?? ""].join("\0");
+	const keyOf = (entry: RegistryEntry): string =>
+		[entry.session_id, entry.host ?? "", entry.worktree_path ?? "", entry.graph_id ?? "", entry.node_id ?? ""].join("\0");
 
 	const emit = (entry: RegistryEntry): void => {
-		const key = keyOf(entry.session_id, entry.worktree_path, entry.graph_id, entry.node_id);
+		const key = keyOf(entry);
 		if (seen.has(key)) return;
 		seen.add(key);
 		entries.push(entry);
@@ -212,10 +219,12 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 
 		for (const worktree of worktrees) {
 			const files = [...new Set(worktree.files ?? [])].sort(byCodeUnit);
+			const at = options.byHost === true ? { host: worktree.host } : {};
 			const matching = nodes.filter((node) => worktree.graph_id !== null && node.graph_id === worktree.graph_id);
 			if (matching.length === 0) {
 				emit({
 					session_id: sessionId,
+					...at,
 					surface,
 					repo: worktree.repo,
 					worktree_path: worktree.path,
@@ -232,6 +241,7 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 			for (const node of matching) {
 				emit({
 					session_id: sessionId,
+					...at,
 					surface,
 					repo: worktree.repo,
 					worktree_path: worktree.path,
@@ -282,20 +292,20 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
  * registry names the same conflicts, just like the planning detector (`planning/conflicts.ts:95`).
  */
 export function detectSessionConflicts(entries: readonly RegistryEntry[]): SessionConflict[] {
-	const sessionsByKey = new Map<string, { worktree_path: string; file: string; sessions: Set<string> }>();
+	const sessionsByKey = new Map<string, { host: string | undefined; worktree_path: string; file: string; sessions: Set<string> }>();
 	for (const entry of entries) {
 		if (entry.worktree_path === null) continue;
 		for (const file of entry.files) {
-			const key = `${entry.worktree_path}\0${file}`;
+			const key = `${entry.host ?? ""}\0${entry.worktree_path}\0${file}`;
 			const group = sessionsByKey.get(key);
 			if (group) group.sessions.add(entry.session_id);
-			else sessionsByKey.set(key, { worktree_path: entry.worktree_path, file, sessions: new Set([entry.session_id]) });
+			else sessionsByKey.set(key, { host: entry.host, worktree_path: entry.worktree_path, file, sessions: new Set([entry.session_id]) });
 		}
 	}
 	return [...sessionsByKey.values()]
 		.filter((group) => group.sessions.size >= 2)
-		.map((group) => ({ worktree_path: group.worktree_path, file: group.file, session_ids: [...group.sessions].sort(byCodeUnit) }))
-		.sort((a, b) => byCodeUnit(a.worktree_path, b.worktree_path) || byCodeUnit(a.file, b.file));
+		.map((group) => ({ ...(group.host === undefined ? {} : { host: group.host }), worktree_path: group.worktree_path, file: group.file, session_ids: [...group.sessions].sort(byCodeUnit) }))
+		.sort((a, b) => byCodeUnit(a.worktree_path, b.worktree_path) || byCodeUnit(a.file, b.file) || byCodeUnit(a.host ?? "", b.host ?? ""));
 }
 
 /**
@@ -328,7 +338,7 @@ export class SessionRegistry {
 	async current(nowMs: number = Date.now()): Promise<SessionRegistrySnapshot> {
 		try {
 			const rows = await this.store.snapshot();
-			const entries = buildSessionRegistry(rows, nowMs, this.options);
+			const entries = buildSessionRegistry(rows, nowMs, { byHost: this.store.perSession === true, ...this.options });
 			const snapshot: SessionRegistrySnapshot = { entries, conflicts: detectSessionConflicts(entries), as_of: new Date(nowMs).toISOString(), degraded: false };
 			this.lastKnown = snapshot;
 			return snapshot;
@@ -347,16 +357,36 @@ export class PgSessionRegistry implements SessionRegistryStore {
 	constructor(
 		private readonly sql: SQL,
 		private readonly run: RunUnderGate = (_op, fn) => fn(),
+		/** Read one worktree row per attributed session from `worktree_sessions` (migration 81, `SUBSTRATE_DATAPLANE`). */
+		readonly perSession = false,
 	) {}
+
+	/**
+	 * One row per session that reported the checkout. A session whose last report is over an hour older than the
+	 * checkout's newest one has ended or moved on, and is left out so it cannot contend with its successor.
+	 */
+	private worktreeRows(): Promise<Array<Record<string, unknown>>> {
+		if (!this.perSession) {
+			return this.sql`select host, path, repo, branch, session_id, graph_id, last_seen_at, changed_files::text as changed_files_text, files_truncated from worktrees order by last_seen_at desc, host, path limit ${REGISTRY_WORKTREES_MAX}` as Promise<Array<Record<string, unknown>>>;
+		}
+		return this.sql`
+			select w.host, w.path, w.repo, w.branch, coalesce(s.session_id, w.session_id) as session_id,
+			       case when s.session_id is null then w.graph_id else s.graph_id end as graph_id,
+			       coalesce(s.last_seen_at, w.last_seen_at) as last_seen_at,
+			       (case when s.session_id is null then w.changed_files else s.changed_files end)::text as changed_files_text,
+			       case when s.session_id is null then w.files_truncated else s.files_truncated end as files_truncated
+			from worktrees w
+			left join worktree_sessions s on s.host = w.host and s.path = w.path and s.last_seen_at >= w.last_seen_at - interval '1 hour'
+			order by coalesce(s.last_seen_at, w.last_seen_at) desc, w.host, w.path, s.session_id
+			limit ${REGISTRY_WORKTREES_MAX}` as Promise<Array<Record<string, unknown>>>;
+	}
 
 	async snapshot(): Promise<RegistryRows> {
 		return this.run("sessions.registry", async () => {
 			const [nodeRows, bindingRows, worktreeRows] = await Promise.all([
 				this.sql`select graph_id, node_id, claimed_by, claim_session, claimed_at, lease_expires_at, lease_heartbeat_at, lease_epoch from graph_nodes where claimed_by is not null and claim_session is not null order by graph_id, node_id limit ${REGISTRY_NODES_MAX}` as Promise<Array<Record<string, unknown>>>,
 				this.sql`select session_id, owner_surface, repo_id, expires_at, closed_at from live_session_bindings where closed_at is null order by session_id limit ${REGISTRY_BINDINGS_MAX}` as Promise<Array<Record<string, unknown>>>,
-				this.sql`select host, path, repo, branch, session_id, graph_id, last_seen_at, changed_files::text as changed_files_text, files_truncated from worktrees order by last_seen_at desc, host, path limit ${REGISTRY_WORKTREES_MAX}` as Promise<
-					Array<Record<string, unknown>>
-				>,
+				this.worktreeRows(),
 			]);
 			return {
 				nodes: nodeRows.map((row) => ({

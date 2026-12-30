@@ -6,9 +6,11 @@
 import { describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { createSubstrateProxy } from "./substrate-proxy.ts";
+import { createSubstrateProxy, PROXY_SECRET_HEADER } from "./substrate-proxy.ts";
 
 const FIXTURE_BEARER = "fixture-host-bearer";
+const FIXTURE_SECRET = "fixture-boot-secret";
+const AUTH = { [PROXY_SECRET_HEADER]: FIXTURE_SECRET };
 
 function listen(server: Server): Promise<number> {
 	const { promise, resolve } = Promise.withResolvers<number>();
@@ -49,6 +51,7 @@ async function withProxy(upstreamPort: number, run: (port: number) => Promise<vo
 	const proxy = createSubstrateProxy({
 		upstream: `http://127.0.0.1:${upstreamPort}/mcp`,
 		bearer: FIXTURE_BEARER,
+		secret: FIXTURE_SECRET,
 		log: () => {},
 	});
 	const port = await listen(proxy);
@@ -65,7 +68,7 @@ describe("substrate proxy", () => {
 			await withProxy(upstreamPort, async (port) => {
 				const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
 					method: "POST",
-					headers: { "content-type": "application/json", authorization: "Bearer vm-supplied" },
+					headers: { ...AUTH, "content-type": "application/json", authorization: "Bearer vm-supplied" },
 					body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
 				});
 				expect(res.status).toBe(200);
@@ -83,8 +86,26 @@ describe("substrate proxy", () => {
 	test("refuses any path other than /mcp without contacting the upstream", async () => {
 		await withUpstream(async (upstreamPort, seen) => {
 			await withProxy(upstreamPort, async (port) => {
-				const res = await fetch(`http://127.0.0.1:${port}/admin`, { method: "POST", body: "{}" });
+				const res = await fetch(`http://127.0.0.1:${port}/admin`, { method: "POST", headers: AUTH, body: "{}" });
 				expect(res.status).toBe(404);
+			});
+			expect(seen).toHaveLength(0);
+		});
+	});
+
+	test("refuses an Origin header, a foreign Host, or a missing or wrong secret without contacting the upstream", async () => {
+		await withUpstream(async (upstreamPort, seen) => {
+			await withProxy(upstreamPort, async (port) => {
+				const url = `http://127.0.0.1:${port}/mcp`;
+				const browser = await fetch(url, { method: "POST", headers: { ...AUTH, origin: "http://evil.example" }, body: "{}" });
+				expect(browser.status).toBe(403);
+				for (const host of ["evil.example", `localhost:${port}`, "127.0.0.1:1"]) {
+					const rebound = await fetch(url, { method: "POST", headers: { ...AUTH, host }, body: "{}" });
+					expect(rebound.status).toBe(421);
+				}
+				for (const headers of [{}, { [PROXY_SECRET_HEADER]: "wrong" }]) {
+					expect((await fetch(url, { method: "POST", headers, body: "{}" })).status).toBe(403);
+				}
 			});
 			expect(seen).toHaveLength(0);
 		});
@@ -95,7 +116,7 @@ describe("substrate proxy", () => {
 		const deadPort = await listen(deadUpstream);
 		await close(deadUpstream);
 		await withProxy(deadPort, async (port) => {
-			const res = await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", body: "{}" });
+			const res = await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", headers: AUTH, body: "{}" });
 			expect(res.status).toBe(502);
 		});
 	});

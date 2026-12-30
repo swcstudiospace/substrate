@@ -36,7 +36,13 @@ def call(method: str, *params: object) -> dict:
         return json.load(response)
 
 
+MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+
+
 def main() -> None:
+    memo = call("getAccountInfo", MEMO_PROGRAM, {"encoding": "base64"})["result"]["value"]
+    if memo is None or not memo["executable"]:
+        sys.exit("the SPL Memo program is missing: this genesis was made before setup.sh loaded it")
     first = call("getSlot", {"commitment": "processed"})["result"]
     time.sleep(20)
     last = call("getSlot", {"commitment": "processed"})["result"]

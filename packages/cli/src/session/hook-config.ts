@@ -1,5 +1,5 @@
 /**
- * `substrate session hook-config <claude-code|git-post-commit|steering|baseline|context|zcode>`: PRINTS the text an operator would
+ * `substrate session hook-config <claude-code|git-post-commit|steering|baseline|context|zcode|room>`: PRINTS the text an operator would
  * install so a host calls `substrate session hook` (v1.6, phase 61, success criterion 3). It writes no file, edits no
  * settings and installs nothing: installing a hook in a host is an operator step (ADR 0007).
  *
@@ -27,7 +27,7 @@
  */
 import { HOOK_TIMEOUT_MS } from "./hook.ts";
 
-export const HOOK_CONFIG_TARGETS = ["claude-code", "git-post-commit", "steering", "baseline", "context", "zcode"] as const;
+export const HOOK_CONFIG_TARGETS = ["claude-code", "git-post-commit", "steering", "baseline", "context", "zcode", "room"] as const;
 export type HookConfigTarget = (typeof HOOK_CONFIG_TARGETS)[number];
 
 /** The command line a host runs for a trigger. `substrate` must resolve on the host's PATH. */
@@ -36,6 +36,9 @@ export const GIT_POST_COMMIT_HOOK_COMMAND = "substrate session hook plan-step";
 export const STEERING_HOOK_COMMAND = "substrate session hook steering";
 export const BASELINE_HOOK_COMMAND = "substrate session hook baseline";
 export const CONTEXT_HOOK_COMMAND = "substrate session hook context";
+export const ROOM_HOOK_COMMAND = "substrate session hook room";
+export const TODO_HOOK_COMMAND = "substrate session hook todo";
+export const NUDGES_HOOK_COMMAND = "substrate session hook nudges";
 /**
  * Escape `\`, `"` and newlines so a digest becomes a JSON string body. The digest holds no other JSON specials:
  * the hook already neutralised control characters. One `awk` pass over any line count (a `sed` join would skip
@@ -53,14 +56,35 @@ export const ZCODE_USER_PROMPT_SUBMIT_COMMAND = `digest=$(${CONTEXT_HOOK_COMMAND
 /** Claude Code takes a hook timeout in whole seconds; leave room above the hook's own budget so the hook ends itself first. */
 export const CLAUDE_CODE_TIMEOUT_SECONDS = Math.ceil(HOOK_TIMEOUT_MS / 1000) + 5;
 
+export interface ClaudeCodeHookGroup {
+	matcher?: string;
+	hooks: Array<{ type: "command"; command: string; timeout: number }>;
+}
+
+/**
+ * Every Claude Code hook group `hook-config claude-code` prints and `hook-install claude-code` merges: the turn checkpoint
+ * on `Stop`, the work board after `TodoWrite`, `TaskCreate` and `TaskUpdate` and its retraction on `SessionEnd`, and the
+ * tool nudges at a session start and a prompt.
+ */
+export function claudeCodeHookGroups(): Array<{ event: string; command: string; group: ClaudeCodeHookGroup }> {
+	const entry = (event: string, command: string, matcher?: string) => ({
+		event,
+		command,
+		group: { ...(matcher === undefined ? {} : { matcher }), hooks: [{ type: "command" as const, command, timeout: CLAUDE_CODE_TIMEOUT_SECONDS }] },
+	});
+	return [
+		entry("Stop", CLAUDE_CODE_HOOK_COMMAND),
+		entry("PostToolUse", TODO_HOOK_COMMAND, "TodoWrite|TaskCreate|TaskUpdate"),
+		entry("UserPromptSubmit", NUDGES_HOOK_COMMAND),
+		entry("SessionStart", NUDGES_HOOK_COMMAND),
+		entry("SessionEnd", TODO_HOOK_COMMAND),
+	];
+}
+
 /** Claude Code settings JSON, and nothing else, so it can be pasted or merged as is. */
 function claudeCode(): string {
-	const settings = {
-		hooks: {
-			Stop: [{ hooks: [{ type: "command", command: CLAUDE_CODE_HOOK_COMMAND, timeout: CLAUDE_CODE_TIMEOUT_SECONDS }] }],
-		},
-	};
-	return `${JSON.stringify(settings, null, 2)}\n`;
+	const hooks = Object.fromEntries(claudeCodeHookGroups().map(({ event, group }) => [event, [group]]));
+	return `${JSON.stringify({ hooks }, null, 2)}\n`;
 }
 
 function gitPostCommit(): string {
@@ -139,6 +163,15 @@ function context(): string {
 	].join("\n");
 }
 
+/**
+ * The room hook on Claude Code's boundaries: after a tool, at a prompt, and before a stop. It prints the shape each event takes, so it needs no
+ * wrapper. The host sets the variables: the live handle and record come from `substrate steer open`.
+ */
+function room(): string {
+	const hooks = [{ type: "command", command: `${ROOM_HOOK_COMMAND} --steering-session "$STEERING_SESSION_ID" --binding-file "$BINDING_FILE" --surface "$SURFACE"`, timeout: CLAUDE_CODE_TIMEOUT_SECONDS }];
+	return `${JSON.stringify({ hooks: { PostToolUse: [{ hooks }], UserPromptSubmit: [{ hooks }], Stop: [{ hooks }] } }, null, 2)}\n`;
+}
+
 /** The zcode `hooks` object, and nothing else, so it can be merged under `hooks` in a zcode config file as is. */
 function zcode(): string {
 	const settings = {
@@ -169,5 +202,7 @@ export function renderHookConfig(target: HookConfigTarget): string {
 			return context();
 		case "zcode":
 			return zcode();
+		case "room":
+			return room();
 	}
 }

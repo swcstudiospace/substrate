@@ -108,7 +108,7 @@ if (process.env.SUBSTRATE_HOOK_BRANCH) event.branch = process.env.SUBSTRATE_HOOK
 let spool = null;
 let prepared = null;
 const collectorsDir = process.env.SUBSTRATE_COLLECTORS_SRC || "";
-if ((process.env.SUBSTRATE_EVENT_SPOOL || "").trim().toLowerCase() === "on" && collectorsDir && !collectorsDir.startsWith("__")) {
+if (/^(1|true|yes|on)$/i.test((process.env.SUBSTRATE_EVENT_SPOOL || "").trim()) && collectorsDir && !collectorsDir.startsWith("__")) {
   try {
     spool = await import(collectorsDir + "/emit.ts");
     prepared = spool.prepareEvent(event, { collector: "git-post-commit" });
@@ -128,6 +128,7 @@ try {
     method: "POST",
     headers: {
       "content-type": "application/json",
+      "x-substrate-report": "1",
       ...(token ? { authorization: "Bearer " + token } : {}),
     },
     body: prepared ? prepared.body : JSON.stringify(event),

@@ -67,6 +67,10 @@ function fakeService() {
 			calls.push(`terminate ${gid}/${nid}`);
 			return tasks.has(`${gid}/${nid}`);
 		},
+		repropose: async (gid, nid) => {
+			const found = tasks.get(`${gid}/${nid}`);
+			return found ? { status: 202, body: found } : { status: 404, body: { error: "no task" } };
+		},
 		kill: async (gid, nid) => {
 			calls.push(`kill ${gid}/${nid}`);
 			return tasks.has(`${gid}/${nid}`);
@@ -167,6 +171,11 @@ describe("substrate-host API", () => {
 		expect(fake.calls).toContain(`kill ${GID}/${NID}`);
 	});
 
+	test("repropose passes the service's status through", async () => {
+		expect((await post(`/tasks/${GID}/${NID}/repropose`)).status).toBe(202);
+		expect((await post(`/tasks/${GID}/n9/repropose`)).status).toBe(404);
+	});
+
 	test("unknown routes are 404", async () => {
 		expect((await get("/nope")).status).toBe(404);
 		expect((await post(`/tasks/${GID}/${NID}/pause`)).status).toBe(404);
@@ -212,6 +221,28 @@ describe("substrate-host API", () => {
 		expect((await get("/tasks", { host: "127.0.0.1:1" })).status).toBe(421);
 		expect((await post(`/tasks/${GID}/${NID}/kill`, undefined, { host: "evil.example" })).status).toBe(421);
 		expect(fake.calls.length).toBe(before);
+	});
+
+	test("an oversized POST body is 413 and never reaches the service", async () => {
+		const before = fake.calls.length;
+		const res = await post("/tasks", JSON.stringify({ pad: "a".repeat(1_000_000) }));
+		expect(res.status).toBe(413);
+		expect(fake.calls.length).toBe(before);
+	});
+
+	test("an internal error answers 500 with a correlation id and none of the cause", async () => {
+		const secret = `lin_api_${"a".repeat(24)}`;
+		const list = fake.service.list;
+		fake.service.list = async () => {
+			throw new Error(`upstream refused ${secret}`);
+		};
+		try {
+			const res = await get("/tasks");
+			expect(res.status).toBe(500);
+			expect(await res.json()).toEqual({ error: "internal error", correlation_id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+		} finally {
+			fake.service.list = list;
+		}
 	});
 
 	test("a malformed Host is 400, and the listener still serves the next request", async () => {

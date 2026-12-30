@@ -55,17 +55,23 @@ export const FABRIC_SUBJECTS: readonly SubjectEntry[] = [
 	{ subject: "fabric.ledger.anchor.failed", class: "derived", legacy: false, summary: "an hour's anchor attempt failed, with a closed reason" },
 	{ subject: "fabric.anda.decision.ledgered", class: "derived", legacy: false, summary: "a decision was read back from devnet" },
 	{ subject: "fabric.anda.decision.failed", class: "derived", legacy: false, summary: "a decision could not be confirmed on devnet, with a closed reason" },
+	{ subject: "fabric.anda.docs.observe", class: "derived", legacy: false, summary: "a failed doc observation's dead letter, kept for redrive" },
 	{ subject: "fabric.alert.anchor.gap", class: "derived", legacy: false, summary: "the ledger's anchor gap, counts only" },
+	{ subject: "fabric.alert.audit.unwritten", class: "derived", legacy: false, summary: "an audit record could not be written: counts plus bounded, sanitised tool and surface names" },
+	{ subject: "fabric.alert.consumer.lag", class: "derived", legacy: false, summary: "a JetStream consumer lag alert, counts only" },
+	{ subject: "fabric.alert.consolidation.failed", class: "derived", legacy: false, summary: "a Hindsight consolidation terminal failure alert, counts only" },
 	{ subject: "fabric.alert.anomaly", class: "derived", legacy: true, summary: "an EWMA anomaly alert, counts only" },
 	{ subject: "fabric.alert.ledger", class: "derived", legacy: true, summary: "a ledger divergence alert, counts only" },
 	{ subject: "fabric.alert.recall", class: "derived", legacy: true, summary: "a golden-recall canary alert, counts only" },
 	{ subject: "fabric.alert.sequence.gap", class: "derived", legacy: false, summary: "a per-aggregate sequence gap, counts only" },
+	{ subject: "fabric.steering.directive.queued", class: "derived", legacy: false, summary: "a steering directive was queued: ids and closed codes, never its text" },
 	{ subject: "fabric.dlq.", class: "derived", legacy: false, summary: "a dead-lettered delivery, reason enum only" },
 	{ subject: "fabric.gpc.transition.", class: "derived", legacy: false, summary: "a continuum phase edge, one subject per graph node; rebuilt from the event history" },
+	{ subject: "fabric.view.", class: "derived", legacy: false, summary: "a subscriber's projection of ledger events; rebuilt from the ledger" },
 ];
 
 /** The current static registry's version. Bump it with any change to {@link FABRIC_SUBJECTS}. */
-export const FABRIC_SUBJECTS_VERSION = 2;
+export const FABRIC_SUBJECTS_VERSION = 5;
 
 /** A token of a literal subject: no whitespace, no wildcard, not empty. */
 function literalTokens(subject: string): boolean {

@@ -13,6 +13,8 @@
  *
  * Pure: the input check, the fold and the estate aggregation. `SUBSTRATE_PROGRAMME_GRAPH=on` registers the tools.
  */
+import { envFlag } from "./env-flag.ts";
+
 export const PROGRAMME_ACTION = "programme.member";
 export const PROGRAMME_SESSION = "programme-members";
 /** The newest membership notes read to fold the standing set. */
@@ -20,9 +22,9 @@ export const PROGRAMME_WINDOW = 500;
 /** The most members one frontier answer evaluates. */
 export const PROGRAMME_MEMBERS_MAX = 100;
 
-/** `SUBSTRATE_PROGRAMME_GRAPH`: `on` enables `programme_member` and `programme_frontier`; anything else is off. */
+/** `SUBSTRATE_PROGRAMME_GRAPH`: an on value (1, true, yes, on) enables `programme_member` and `programme_frontier`; anything else is off. */
 export function programmeFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 export interface Member {

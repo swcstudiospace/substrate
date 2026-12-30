@@ -451,7 +451,7 @@ describe("cached reads", () => {
 		const repos = repoSeam();
 		const substrate = new Substrate(loadConfig({ LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k", ...repos.env }), { index: null, greptime: null, lightragFetch: fake.fetch, cache, ...repos.stores });
 		const first = await substrate.searchDocs({ question: "who reads  lightrag?" }, "omp");
-		expect(first.degraded).toBeUndefined();
+		expect(first.degraded).toBe(false);
 		expect(fake.datasetLists()).toHaveLength(0);
 		expect(fake.requests.filter((request) => request.path === "/query")).toHaveLength(1);
 		expect(redis.commands.filter((command) => command.startsWith("SET substrate:v1:docs-search:"))).toHaveLength(1);

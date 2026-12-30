@@ -220,6 +220,32 @@ describe("DocRefresher", () => {
 		expect(record.event_hash).toBe(record.event.hash);
 	});
 
+	test("a hung ingest is aborted and dead-lettered, and later docs still refresh", async () => {
+		const deadLetter = new DeadLetterStore();
+		const signals: AbortSignal[] = [];
+		const refresher = new DocRefresher({
+			ingest: (plan, signal) => {
+				if (plan.docKey !== "hung.md") return Promise.resolve();
+				if (signal !== undefined) signals.push(signal);
+				return new Promise<void>(() => {});
+			},
+			deadLetter,
+			maxAttempts: 2,
+			attemptTimeoutMs: 5,
+			sleep: async () => undefined,
+		});
+		const outcomes = await refresher.refreshDue([
+			{ docKey: "hung.md", cursor: 1 },
+			{ docKey: "b.md", cursor: 2 },
+		]);
+		expect(outcomes).toEqual([
+			{ docKey: "hung.md", outcome: "dead-lettered", cursor: 1, attempts: 2 },
+			{ docKey: "b.md", outcome: "refreshed", cursor: 2, attempts: 1 },
+		]);
+		expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
+		expect(deadLetter.records()[0]?.last_reason).toBe("ingest exceeded 5 ms");
+	});
+
 	test("refresh outcomes carry the F5 handoff fields", async () => {
 		const calls: SingleDocRefreshPlan[] = [];
 		const refresher = new DocRefresher({ ingest: setupIngest(0, calls).ingest, deadLetter: new DeadLetterStore() });

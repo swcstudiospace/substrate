@@ -15,6 +15,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { link, mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertDigest, BlobStoreError, LocalBlobStore, sha256Digest } from "./blob-store.ts";
+import { envFlag } from "./env-flag.ts";
 import type { ParseOutcome } from "./repo-scope.ts";
 
 export const ARTEFACT_MAX_BYTES_DEFAULT = 4 * 1024 * 1024;
@@ -46,9 +47,9 @@ export interface ArtefactManifest {
 	created_at: string;
 }
 
-/** `SUBSTRATE_ARTEFACTS` (off unless exactly `on`), `SUBSTRATE_ARTEFACT_DIR`, `SUBSTRATE_ARTEFACT_MAX_BYTES`, `SUBSTRATE_ARTEFACT_QUOTA_BYTES`, `SUBSTRATE_ARTEFACT_TOTAL_BYTES`. */
+/** `SUBSTRATE_ARTEFACTS` (off unless 1, true, yes or on), `SUBSTRATE_ARTEFACT_DIR`, `SUBSTRATE_ARTEFACT_MAX_BYTES`, `SUBSTRATE_ARTEFACT_QUOTA_BYTES`, `SUBSTRATE_ARTEFACT_TOTAL_BYTES`. */
 export function parseArtefactSettings(env: Record<string, string | undefined>): ParseOutcome<ArtefactSettings> {
-	const enabled = (env.SUBSTRATE_ARTEFACTS?.trim().toLowerCase() ?? "") === "on";
+	const enabled = envFlag(env.SUBSTRATE_ARTEFACTS);
 	const dir = env.SUBSTRATE_ARTEFACT_DIR?.trim() || null;
 	const number = (name: string, fallback: number | null): ParseOutcome<number | null> => {
 		const raw = env[name]?.trim();
@@ -120,6 +121,8 @@ export class ArtefactStore {
 	readonly #totalCap: number;
 	/** Per-scope tail of the put queue: puts to one scope run one at a time, so check-then-write cannot interleave. */
 	readonly #queues = new Map<string, Promise<unknown>>();
+	/** The turn that serialises blob and manifest writes with reclaims, across scopes. */
+	#writes: Promise<unknown> = Promise.resolve();
 	/** Per-scope bytes held, read from disk once on the first quota check and kept current by each put after it. */
 	readonly #used = new Map<string, number>();
 	/**
@@ -200,6 +203,26 @@ export class ArtefactStore {
 		await this.#totalLoad;
 	}
 
+	/** Every manifest of `scope`, uncapped and unordered, for retention. A scope or manifest that cannot be read throws. */
+	async manifests(scope: string): Promise<ArtefactManifest[]> {
+		const dir = this.#scopeDir(scope);
+		let files: string[];
+		try {
+			files = await readdir(dir);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+			throw error;
+		}
+		const rows: ArtefactManifest[] = [];
+		for (const file of files) {
+			if (!file.endsWith(".json") || file.startsWith(".")) continue;
+			const parsed: unknown = JSON.parse(await readFile(join(dir, file), "utf8"));
+			if (!isManifest(parsed)) throw new Error(`artefact manifest ${file} is damaged`);
+			if (parsed.scope === scope) rows.push(parsed);
+		}
+		return rows;
+	}
+
 	/** The manifests of `scope`, newest first, at most `limit` (capped at ARTEFACT_LIST_MAX), from the scope's index. */
 	async list(scope: string, limit = ARTEFACT_LIST_MAX): Promise<ArtefactManifest[]> {
 		let rows = this.#index.get(scope);
@@ -218,7 +241,7 @@ export class ArtefactStore {
 	 * added to the quota. The dedupe is a direct lookup of (scope, digest) and the quotas count every manifest, however many a scope holds.
 	 */
 	async put(scope: string, owner: string, input: { name: string; media_type: string; bytes: Uint8Array }, now: Date): Promise<PutOutcome> {
-		const run = (this.#queues.get(scope) ?? Promise.resolve()).then(() => this.#putNow(scope, owner, input, now));
+		const run = (this.#queues.get(scope) ?? Promise.resolve()).then(() => this.#exclusive(() => this.#putNow(scope, owner, input, now)));
 		const tail = run.catch(() => undefined);
 		this.#queues.set(scope, tail);
 		try {
@@ -281,6 +304,44 @@ export class ArtefactStore {
 			// A put that stored no manifest gives its reservation back.
 			if (!stored && this.#total !== null) this.#total -= size;
 		}
+	}
+
+	/**
+	 * Removes this scope's manifest of `digest`, and the blob when no other scope's manifest names it. Runs in the put
+	 * queue of the scope; a put of the same bytes elsewhere rewrites the blob. Null when the scope holds no such artefact.
+	 */
+	async reclaim(scope: string, digest: string): Promise<{ bytesFreed: number } | null> {
+		assertDigest(digest);
+		const run = (this.#queues.get(scope) ?? Promise.resolve()).then(() => this.#exclusive(() => this.#reclaimNow(scope, digest)));
+		const tail = run.catch(() => undefined);
+		this.#queues.set(scope, tail);
+		try {
+			return await run;
+		} finally {
+			if (this.#queues.get(scope) === tail) this.#queues.delete(scope);
+		}
+	}
+
+	async #reclaimNow(scope: string, digest: string): Promise<{ bytesFreed: number } | null> {
+		const path = join(this.#scopeDir(scope), `${digest}.json`);
+		const manifest = await this.#readManifest(path);
+		if (manifest === null || manifest.scope !== scope) return null;
+		await this.#loadTotal();
+		await unlink(path);
+		if (this.#total !== null) this.#total -= manifest.bytes;
+		this.#used.delete(scope);
+		this.#index.delete(scope);
+		const holders = await readdir(this.#refs);
+		for (const holder of holders) if ((await this.#readManifest(join(this.#refs, holder, `${digest}.json`))) !== null) return { bytesFreed: manifest.bytes };
+		await this.#blobs.remove(digest);
+		return { bytesFreed: manifest.bytes };
+	}
+
+	/** Runs `fn` alone against every blob write, so no manifest is ever left without its blob. */
+	#exclusive<T>(fn: () => Promise<T>): Promise<T> {
+		const run = this.#writes.then(fn);
+		this.#writes = run.catch(() => undefined);
+		return run;
 	}
 
 	/**

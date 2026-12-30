@@ -479,6 +479,7 @@ export function railwayFromEnv(env: Record<string, string | undefined> = process
 	const token = env.RAILWAY_API_TOKEN?.trim() ?? "";
 	return {
 		apiToken: token === "" ? null : token,
+		// Exact, not envFlag: this switch enables external writes.
 		writesEnabled: env.SUBSTRATE_RAILWAY_WRITES === "on",
 		budgetUsd: positiveNumber(env.SUBSTRATE_RAILWAY_BUDGET_USD) ?? RAILWAY_DEFAULT_BUDGET_USD,
 		projectIds: [

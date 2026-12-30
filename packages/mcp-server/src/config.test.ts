@@ -19,23 +19,26 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-	ConfigError,
 	DEFAULT_SKILLS_GH,
 	DEFAULT_SKILLS_REMOTE_URL,
 	DEFAULT_SKILLS_REPO,
 	DEFAULT_SKILLS_STATE,
+	andaCognitionFromEnv,
 	andaFromEnv,
 	configWarnings,
 	embedCacheFromEnv,
 	isOperator,
 	assertGreptimeEnforceBoot,
 	loadConfig,
-	loadLedgerSettings,
 	parseRedisUrl,
 	railwayHostingFromEnv,
+	readSoonAnchor,
 	surfaceForToken,
 	teiFromEnv,
+	tokenConfig,
 } from "./config.ts";
+import { ConfigError } from "./config-error.ts";
+import { loadLedgerSettings } from "./ledger-settings.ts";
 
 // Generated for each run, so no token-shaped literal sits in the repository.
 const HERMES_TOKEN = `hermes-${randomUUID()}`;
@@ -44,6 +47,7 @@ const CURSOR_TOKEN = `cursor-${randomUUID()}`;
 const OPERATOR_TOKEN = `operator-${randomUUID()}`;
 const SWARM_A05_TOKEN = `swarm-a05-${randomUUID()}`;
 const HOST_JOB_TOKEN = `host-job-${randomUUID()}`;
+const AGENT_TOKEN = `muse-agent-${randomUUID()}`;
 
 describe("XFD-76 SUBSTRATE_RECALL_GREPTIME promotion gate at boot", () => {
 	test("loadConfig refuses enforce without a recorded soak row, naming SUBSTRATE_RECALL_GREPTIME", () => {
@@ -601,6 +605,22 @@ describe("a surface token's length and comparison", () => {
 	});
 });
 
+describe("SUBSTRATE_TOKEN_MUSE_AGENT (the muse-agent surface, owner commission 2026-12-29)", () => {
+	test("the suffix maps the value to the muse-agent surface", () => {
+		const config = loadConfig({ SUBSTRATE_TOKEN_MUSE_AGENT: AGENT_TOKEN });
+		expect(surfaceForToken(config, `Bearer ${AGENT_TOKEN}`)).toBe("muse-agent");
+		expect(tokenConfig({ SUBSTRATE_TOKEN_MUSE_AGENT: AGENT_TOKEN }).get(AGENT_TOKEN)).toBe("muse-agent");
+	});
+
+	test("an empty value names the surface and does not refuse boot", () => {
+		expect(() => loadConfig({ SUBSTRATE_TOKEN_MUSE_AGENT: "" })).not.toThrow();
+	});
+
+	test("the same value under two surfaces still refuses boot", () => {
+		expect(() => loadConfig({ SUBSTRATE_TOKEN_MUSE: AGENT_TOKEN, SUBSTRATE_TOKEN_MUSE_AGENT: AGENT_TOKEN })).toThrow(ConfigError);
+	});
+});
+
 describe("SUBSTRATE_LEDGER_TTL floor", () => {
 	test("a total of zero is refused, with the reason", () => {
 		for (const ttl of ["0d", "0h", "0m", "0h 0m", "00d"]) {
@@ -697,9 +717,10 @@ describe("TEI and the embedding cache (phase 64)", () => {
 		expect(low).toMatchObject({ timeoutMs: 100, batch: 1 });
 	});
 
-	test("the embedding cache is off unless exactly `on`, and its TTL is clamped", () => {
+	test("the embedding cache is off unless an on spelling, and its TTL is clamped", () => {
 		expect(embedCacheFromEnv({}).enabled).toBe(false);
-		for (const value of ["", "off", "1", "true", "yes", "onn"]) expect(embedCacheFromEnv({ SUBSTRATE_EMBED_CACHE: value }).enabled).toBe(false);
+		for (const value of ["", "off", "0", "false", "onn"]) expect(embedCacheFromEnv({ SUBSTRATE_EMBED_CACHE: value }).enabled).toBe(false);
+		expect(embedCacheFromEnv({ SUBSTRATE_EMBED_CACHE: "true" }).enabled).toBe(true);
 		expect(embedCacheFromEnv({ SUBSTRATE_EMBED_CACHE: " ON " }).enabled).toBe(true);
 		expect(embedCacheFromEnv({ SUBSTRATE_EMBED_CACHE_TTL_S: "3600" }).ttlS).toBe(3600);
 		expect(embedCacheFromEnv({ SUBSTRATE_EMBED_CACHE_TTL_S: "1" }).ttlS).toBe(60);
@@ -730,6 +751,13 @@ describe("TEI and the embedding cache (phase 64)", () => {
 });
 
 describe("Anda brain reach", () => {
+	test("SUBSTRATE_ANDA_EXACT_READ is off unless an on spelling", () => {
+		expect(andaCognitionFromEnv({}).exactRead).toBe(false);
+		expect(andaCognitionFromEnv({ SUBSTRATE_ANDA_EXACT_READ: "onn" }).exactRead).toBe(false);
+		expect(andaCognitionFromEnv({ SUBSTRATE_ANDA_EXACT_READ: "true" }).exactRead).toBe(true);
+		expect(andaCognitionFromEnv({ SUBSTRATE_ANDA_EXACT_READ: " ON " }).exactRead).toBe(true);
+	});
+
 	test("with neither Anda URL set there is no Anda, whatever else is set, and no endpoint class", () => {
 		const config = loadConfig({ ANDA_API_KEY: "k", SUBSTRATE_ANDA: "enforce", SUBSTRATE_ANDA_TIMEOUT_MS: "9000" });
 		expect(config.anda).toBeNull();
@@ -737,9 +765,11 @@ describe("Anda brain reach", () => {
 		expect(andaFromEnv({})).toBeNull();
 	});
 
-	test("ANDA_NEXUS_URL wins over ANDA_BRAIN_URL, the URL is trimmed, and the mode defaults off", () => {
-		expect(andaFromEnv({ ANDA_NEXUS_URL: " http://127.0.0.1:8300/// ", ANDA_BRAIN_URL: "http://127.0.0.1:9999" })).toEqual({ url: "http://127.0.0.1:8300", timeoutMs: 4000, mode: "off", recallMode: "off", ledgerSubmitMode: "off", ledgerMode: "off", ledgerThreshold: 0.5 });
-		expect(andaFromEnv({ ANDA_BRAIN_URL: "http://127.0.0.1:8300", ANDA_API_KEY: " key ", SUBSTRATE_ANDA: " SHADOW ", SUBSTRATE_ANDA_TIMEOUT_MS: "2500" })).toEqual({
+	test("the Nexus URL is trimmed, the mode defaults off, and ANDA_BRAIN_URL never stands in for it", () => {
+		expect(andaFromEnv({ ANDA_NEXUS_URL: " http://127.0.0.1:8300/// " })).toEqual({ url: "http://127.0.0.1:8300", brain: null, timeoutMs: 4000, mode: "off", recallMode: "off", ledgerSubmitMode: "off", ledgerMode: "off", ledgerThreshold: 0.5 });
+		expect(andaFromEnv({ ANDA_BRAIN_URL: "http://127.0.0.1:8300", SUBSTRATE_ANDA: "enforce", SUBSTRATE_ANDA_BRAIN: "enforce" })).toBeNull();
+		expect(andaFromEnv({ ANDA_NEXUS_URL: "http://127.0.0.1:8300", ANDA_API_KEY: " key ", SUBSTRATE_ANDA: " SHADOW ", SUBSTRATE_ANDA_TIMEOUT_MS: "2500" })).toEqual({
+			brain: null,
 			url: "http://127.0.0.1:8300",
 			apiKey: "key",
 			timeoutMs: 2500,
@@ -749,6 +779,15 @@ describe("Anda brain reach", () => {
 			ledgerSubmitMode: "off",
 			ledgerThreshold: 0.5,
 		});
+	});
+
+	test("the Brain needs its URL, its own flag and a global mode that is not off", () => {
+		const env = { ANDA_NEXUS_URL: "http://127.0.0.1:8300", ANDA_BRAIN_URL: "http://127.0.0.1:8043/", SUBSTRATE_ANDA: "enforce" };
+		expect(andaFromEnv(env)?.brain).toBeNull();
+		expect(andaFromEnv({ ...env, SUBSTRATE_ANDA_BRAIN: "on" })?.brain).toBeNull();
+		expect(andaFromEnv({ ...env, SUBSTRATE_ANDA_BRAIN: " Shadow " })?.brain).toEqual({ url: "http://127.0.0.1:8043", mode: "shadow", timeoutMs: 10_000 });
+		expect(andaFromEnv({ ...env, SUBSTRATE_ANDA_BRAIN: "enforce", SUBSTRATE_ANDA_BRAIN_TIMEOUT_MS: "1" })?.brain).toMatchObject({ mode: "enforce", timeoutMs: 100 });
+		expect(andaFromEnv({ ...env, SUBSTRATE_ANDA: "off", SUBSTRATE_ANDA_BRAIN: "enforce" })?.brain).toBeNull();
 	});
 
 	test("feature modes follow the global mode when unset, win when named, and a bad value is off", () => {
@@ -779,7 +818,7 @@ describe("Anda brain reach", () => {
 
 	test("the chosen Anda URL is classed like a data-plane endpoint: loopback, a listed proxy or direct", () => {
 		expect(loadConfig({ ANDA_NEXUS_URL: "http://127.0.0.1:8300" }).dbEndpoints.anda).toBe("loopback");
-		expect(loadConfig({ ANDA_BRAIN_URL: "http://anda.example.test:8300", SUBSTRATE_DB_PROXY_ALLOW: "anda.example.test:8300" }).dbEndpoints.anda).toBe("proxy");
+		expect(loadConfig({ ANDA_NEXUS_URL: "http://anda.example.test:8300", SUBSTRATE_DB_PROXY_ALLOW: "anda.example.test:8300" }).dbEndpoints.anda).toBe("proxy");
 		expect(loadConfig({ ANDA_NEXUS_URL: "http://anda.example.test:8300" }).dbEndpoints.anda).toBe("direct");
 		// The database planes' own classes are untouched by it.
 		expect(loadConfig({ ANDA_NEXUS_URL: "http://anda.example.test:8300" }).dbEndpoints.classes).toEqual({});
@@ -805,10 +844,10 @@ describe("Anda brain reach", () => {
 });
 
 describe("SUBSTRATE_RECALL_ANCHOR_PROOF (MF17)", () => {
-	test("off by default, and on only when the value is on, case- and space-insensitively", () => {
+	test("off by default, and on only for an on spelling, case- and space-insensitively", () => {
 		expect(loadConfig({}).recallAnchorProof).toBe(false);
 		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: "off" }).recallAnchorProof).toBe(false);
-		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: "yes" }).recallAnchorProof).toBe(false);
+		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: "true" }).recallAnchorProof).toBe(true);
 		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: " ON " }).recallAnchorProof).toBe(true);
 	});
 });
@@ -924,5 +963,14 @@ describe("SUBSTRATE_FRESHNESS_LINEAR_TEAM", () => {
 	test("a configured team id is kept, trimmed, and never throws boot", () => {
 		expect(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "team-1" }).freshnessLinearTeam).toBe("team-1");
 		expect(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "  team-1  " }).freshnessLinearTeam).toBe("team-1");
+	});
+});
+
+describe("readSoonAnchor", () => {
+	const GENESIS = "11111111111111111111111111111111";
+
+	test("takes only a loopback RPC", () => {
+		expect(readSoonAnchor({ SUBSTRATE_SOON_ANCHOR: "on", SUBSTRATE_SOON_GENESIS: GENESIS })?.problem).toBeNull();
+		expect(readSoonAnchor({ SUBSTRATE_SOON_ANCHOR: "on", SUBSTRATE_SOON_GENESIS: GENESIS, SUBSTRATE_SOON_RPC_URL: "https://rpc.example.org" })?.problem).toContain("loopback");
 	});
 });

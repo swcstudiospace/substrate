@@ -35,6 +35,7 @@ function fakeNexus(revise: NexusPort["revise"]): NexusPort {
 		attention: notConfigured,
 		maintain: notConfigured,
 		exportDigest: notConfigured,
+		exactRead: notConfigured,
 	};
 }
 

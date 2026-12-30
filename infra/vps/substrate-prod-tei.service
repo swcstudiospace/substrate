@@ -9,7 +9,8 @@
 # to the old 256MiB cap.
 #
 # Image/env parity: scripts/substrate-install.sh (TEI_IMAGE, TEI_MODEL and the
-# compose `tei:` block) — ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu,
+# compose `tei:` block) — ghcr.io/huggingface/text-embeddings-inference pinned by
+# digest (router 1.9.4),
 # --model-id BAAI/bge-small-en-v1.5, --port 8080, restart unless-stopped,
 # tei-data:/data (here substrate-prod-tei-data:/data for the prod estate).
 #
@@ -39,7 +40,7 @@ Type=simple
 WorkingDirectory=/opt/agent-substrate/current
 EnvironmentFile=/etc/substrate/substrate.env
 ExecStartPre=-/usr/bin/docker rm -f substrate-prod-tei
-ExecStart=/usr/bin/docker run --name substrate-prod-tei --restart unless-stopped --memory 671088640 --memory-swap 1342177280 --health-cmd "curl -sf http://localhost:8080/health || exit 1" --health-interval 15s --health-retries 10 -p 127.0.0.1:8080:8080 -v substrate-prod-tei-data:/data ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu --model-id BAAI/bge-small-en-v1.5 --port 8080
+ExecStart=/usr/bin/docker run --name substrate-prod-tei --restart unless-stopped --memory 671088640 --memory-swap 1342177280 --health-cmd "curl -sf http://localhost:8080/health || exit 1" --health-interval 15s --health-retries 10 -p 127.0.0.1:8080:8080 -v substrate-prod-tei-data:/data ghcr.io/huggingface/text-embeddings-inference@sha256:50c39e698cda14212ea5bb0c17400ad3c72ee3432e03326a17dc8a096aeb9f33 --model-id BAAI/bge-small-en-v1.5 --port 8080
 ExecStop=/usr/bin/docker stop substrate-prod-tei
 Restart=always
 RestartSec=5

@@ -385,6 +385,11 @@ unchanged; the server honours a client `ts` exactly as it always has.
 | `accept` | A valid key is stored in the event's payload under the reserved key `_ik`. | only a replay-marked request that carries a key; every other request costs zero extra reads |
 | `enforce` | As `accept`. | every request that carries a key |
 
+A `tool.receipt` event with a session is the exception to `off` (and, with
+`SUBSTRATE_TOOL_RECEIPTS=on`, to every row above): the server keys it `tcr:<receipt id>` and
+stores that as `_ik`. With receipts off it is looked up only when the request is a marked
+replay, so a capture spool that re-sends a receipt whose reply was lost stores one event.
+
 Under `accept` and `enforce` any payload `_ik` the caller wrote is stripped first and
 never trusted. `_ik` is appended as the payload's **last** key after redaction and the
 size cap, so it is inside the hashed event (no schema change, no `ALTER`: the
@@ -460,6 +465,105 @@ at `off`, replays can duplicate, which is why the client checks `/healthz` first
 `/healthz` reports it; only then enable a client spool. `enforce` is for after replays
 have been seen to dedupe. Rollback is setting the variable back to `off`: `_ik` already
 stored is ordinary payload data and nothing needs cleaning.
+
+## Zk proofs and the SOON witness (`anchors_zk`, `anchors_soon`)
+
+Both tables are created on first use, so a deployment with the feature off has neither. `anchors_zk` holds one SP1 proof per anchored hour (`SUBSTRATE_ZK_PROOF`, `docs/dataplane/ledger-proofs.md`); `anchors_soon` one row per hour and SOON genesis (`SUBSTRATE_SOON_ANCHOR`, `infra/soon-testnet/README.md`). Neither replaces the `anchors` row, which stays the record of the devnet anchor.
+
+## Second chain: EVM testnet anchoring (`SUBSTRATE_EVM_ANCHOR`)
+
+Off by default. Off: no EVM I/O, no `anchors_evm` table, and anchoring,
+`checkpoint_verify`, `memory_verify` and the divergence sweep behave as before.
+
+**Networks** (`SUBSTRATE_EVM_ANCHOR_NETWORK`): `amoy` (Polygon Amoy, chain id
+80002, the default), `sepolia` (11155111) or `expchain` (Polyhedra EXPchain
+testnet, 18880). `SUBSTRATE_EVM_RPC_URL` replaces the public endpoint. Every read
+and send is gated on the chain id and the genesis hash; mainnet chain ids and
+URLs with userinfo, a query or a fragment are refused, as is plain `http` except
+to loopback. The genesis hash is pinned for `amoy` and `sepolia`; for `expchain`
+set `SUBSTRATE_EVM_GENESIS` to the hash of block 0, taken from a source other
+than the RPC endpoint you configure (or use `auto`, below).
+
+**`auto`.** `SUBSTRATE_EVM_ANCHOR=auto` keeps chain B configured while its
+network is down and switches it on when it returns. Each anchor run asks the
+primary URL, then the witness URL, for the chain id (4 s each). If neither
+answers with the network's id, the job logs one `[anchor-evm] waiting: …` line,
+skips chain B and exits with chain A's code. Otherwise it sends through the first
+that answered and behaves as `on`. With no preset and no `SUBSTRATE_EVM_GENESIS`
+(`expchain`), it reads block 0, and pins it to `SUBSTRATE_EVM_GENESIS_FILE`
+(default `/var/lib/substrate/evm-genesis.json`) only when the block explorer
+reports the same hash; until then it keeps waiting. An endpoint that later reports
+another genesis than the pin is refused and the job exits 1. To accept a reset
+network, delete the pin file. The server makes no request at boot: before a pin
+exists it treats chain B as off at quorum 1 and answers it `unverified` at quorum
+2, and it sees a new pin after a restart. At quorum 1 the `CF-LEDGER-06` health
+query reports the EVM leg `waiting` with the reason, not `disabled`.
+
+**Trust.** Chain B reads are not proven: an RPC endpoint is taken at its word for
+the transaction and its receipt. So at quorum 1 an `anchored` from one endpoint
+does not count while chain A is not `anchored`. To let chain B count on its own,
+set `SUBSTRATE_EVM_WITNESS_RPC_URL` to an endpoint of another operator (another
+host is required): both must report the same mined transaction, and one that
+contradicts the other makes chain B `unverified`. The same holds for a
+`mismatch`: unless both endpoints report that transaction, it does not overrule
+an `anchored` chain A and counts as `unverified` (so the result is `anchored` at
+quorum 1 and `unverified` at quorum 2, with the contradiction shown in `chains`).
+`SUBSTRATE_ANCHOR_QUORUM=2`
+requires both chains.
+
+**Sending.** After the Solana pass, `anchor-run.ts` takes each hour of the last 7
+days that has an `anchors` row and no mined chain B transaction (at most 24 per
+run) and sends the row's memo as the calldata of a 0-value self-transaction with
+`cast send --keystore --password-file`. A row in `anchors_evm` (sender, nonce,
+start block) is written before the send, so a retry finds the earlier transaction
+or reuses its nonce and an hour is never anchored twice. Only the recorded 0-value
+self-transaction with the recorded nonce and memo is adopted, and nothing is
+resent while its nonce is still pending. A reverted transaction is
+not recorded as anchored and the hour is sent again. A lost hash is searched for
+300 blocks per run; meanwhile later hours are still sent. A chain B send or read
+failure is logged as `[anchor-evm] …` and does not change the job's exit code.
+`--dry-run` skips chain B. An address with too little balance is logged with
+`insufficient balance` and the address to fund.
+
+**Refused configuration.** With `SUBSTRATE_EVM_ANCHOR` on, a configuration the
+job cannot send with (a value it refuses, such as `expchain` with no
+`SUBSTRATE_EVM_GENESIS`, or no keystore or password file) is logged as
+`[anchor-evm] …` naming the variable, and the job exits 1 after the Solana pass
+has finished, so the unit fails. A `SUBSTRATE_EVM_ANCHOR` value that is neither
+on (`on|1|true|yes`), `auto` nor off (`off|0|false|no`) leaves chain B off; the job
+warns and its exit code is unchanged.
+
+**Setup.**
+
+1. Install Foundry; `SUBSTRATE_EVM_CAST` is the absolute path of `cast` (default
+   `/root/.foundry/bin/cast`).
+2. Create a testnet-only key with `cast wallet new <dir>` (it prompts for a
+   password), store the password in a mode-0600 file, and fund the address from
+   the network's faucet.
+3. Set `SUBSTRATE_EVM_KEYSTORE`, `SUBSTRATE_EVM_PASSWORD_FILE`,
+   `SUBSTRATE_EVM_ANCHOR_ADDRESS` and `SUBSTRATE_EVM_ANCHOR=on`, for both the
+   server and `substrate-anchor.service`; let the unit read the two files and
+   execute `cast`.
+
+To rotate the key, list the new address first and keep the old one after a comma
+in `SUBSTRATE_EVM_ANCHOR_ADDRESS`, so earlier anchors still verify.
+
+**Verdicts.** Chain B answers `anchored`, `pending`, `unanchored`, `unverified`
+or `mismatch`, like chain A. Unreachable, reset (genesis differs), unknown
+transaction and an open circuit breaker (one per chain) are `unverified`; only a
+readable chain that contradicts the ledger is `mismatch`. The result's `status`
+combines both under `SUBSTRATE_ANCHOR_QUORUM` (`1`, the default, or `2`):
+`mismatch` on either chain wins (except an unwitnessed chain B one beside an
+`anchored` chain A, see **Trust**); else `anchored` once that many chains are (an
+unwitnessed chain B counts as `unverified` when it would be the only one), else
+`pending` while enough may still land, else `unverified` while enough are merely
+unreadable, else `unanchored`. `chains` shows each chain's status, reasons and
+transaction. The divergence sweep (`SUBSTRATE_LEDGER_DIVERGENCE`) gains an `evm`
+head, which can add an alert but never removes the comparison of the two ledgers.
+`substrate verify` and re-anchoring remain Solana-only.
+
+Chain B follows chain A's rows: an hour Solana never anchored is not sent to the
+second chain.
 
 ## Anchoring (Phase 28)
 
@@ -750,6 +854,9 @@ hour", one step looser than `hourLeaves`'s first-record rule: an hour whose only
 record is a retry of an event first ingested the hour before (a one-second
 window at a boundary) is listed although the job rightly skips it; `substrate
 verify` on the event settles it.
+
+`substrate ledger hour-leaves <YYYY-MM-DDTHH:00:00Z>` prints one hour's member event hashes, exactly as the anchor job
+reads them, and their RFC 6962 root as JSON, so a verifier can check that hour's memo independently. It only reads.
 
 `substrate ledger coverage [--json]` prints it and exits 2 when the uncovered
 count exceeds `SUBSTRATE_LEDGER_MAX_UNCOVERED_HOURS` (default 2) or the list was

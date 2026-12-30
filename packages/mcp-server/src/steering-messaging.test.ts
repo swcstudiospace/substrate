@@ -6,9 +6,10 @@ const meta = (id: string): MessageMeta => ({ directive_id: id, from_surface: "om
 const T = (n: number): string => new Date(Date.UTC(2026, 11, 19, 0, 0, n)).toISOString();
 
 describe("steeringMessagingFromEnv", () => {
-	test("off unless exactly `on`", () => {
+	test("off unless on/1/true/yes", () => {
 		expect(steeringMessagingFromEnv({}).enabled).toBe(false);
-		expect(steeringMessagingFromEnv({ SUBSTRATE_STEERING_MESSAGING: "1" }).enabled).toBe(false);
+		expect(steeringMessagingFromEnv({ SUBSTRATE_STEERING_MESSAGING: "1" }).enabled).toBe(true);
+		expect(steeringMessagingFromEnv({ SUBSTRATE_STEERING_MESSAGING: "2" }).enabled).toBe(false);
 		expect(steeringMessagingFromEnv({ SUBSTRATE_STEERING_MESSAGING: "on" }).enabled).toBe(true);
 	});
 });

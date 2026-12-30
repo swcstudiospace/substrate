@@ -31,7 +31,8 @@
  */
 import { ADMISSION_CLASSES, type AdmissionClass, type AdmissionDecision } from "@substrate/observability";
 import { CACHE_PREFIX, type ScriptOutcome } from "./cache.ts";
-import type { Surface } from "./types.ts";
+import { INSIGHT_ROUTE, routeKey } from "./insights/route.ts";
+import { ANONYMOUS_SURFACE, type Surface } from "./types.ts";
 
 export type AdmissionMode = "off" | "shadow" | "enforce";
 export const ADMISSION_MODES: readonly AdmissionMode[] = ["off", "shadow", "enforce"];
@@ -178,6 +179,9 @@ export const ROUTE_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	"/events/query": "read",
 	"/events/stream": "read",
 	"/memory/recall": "read",
+	"/context/append": "write",
+	"/presence/publish": "write",
+	"/nudges": "read",
 	"/verify": "read",
 	"/drift": "read",
 	"/docs/search": "read",
@@ -224,6 +228,10 @@ export const ROUTE_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	"/events/dead-letters": "read",
 	"/events/dead-letters/replay": "write",
 	"/repo-scope/status": "read",
+	// The templated `/insights/<id>` is classed in `routeClass`, since this table is exact paths.
+	// insights:begin
+	"/insights": "read",
+	// insights:end
 };
 
 /** Monitoring traffic. Exempt on GET only: a POST to one of these is a 404, and a 404 is metered like any other unknown path. */
@@ -285,6 +293,7 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	memory_brief: "read",
 	memory_search: "read",
 	memory_recall: "read",
+	recall_phase_scoped: "read",
 	memory_pending: "read",
 	memory_verify: "read",
 	memory_receipt_verify: "read",
@@ -323,9 +332,15 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	docs_search: "read",
 	docs_lightrag_query: "read",
 	docs_rag_state: "read",
+	// insights:begin
+	insight_list: "read",
+	insight_run: "read",
+	// insights:end
 	memory_write: "write",
 	memory_scope_grant: "write",
 	memory_feedback: "write",
+	memory_bank_link: "write",
+	memory_bank_list: "read",
 	events_emit: "write",
 	// phase-G16:begin
 	events_emit_batch: "write",
@@ -490,6 +505,7 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	graph_resume: "read",
 	// phase-F21:end
 	graph_continuum: "read",
+	graph_continuum_report: "read",
 	// phase-F22:begin
 	fsm_contract_publish: "write",
 	fsm_contract_status: "read",
@@ -550,6 +566,17 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	live_session_discovery: "read",
 	steering_wait: "read",
 	session_context: "read",
+	context_append: "write",
+	context_window: "read",
+	context_peek: "read",
+	next_action: "read",
+	mesh_describe: "read",
+	memory_space_describe: "read",
+	registered_clients_describe: "read",
+	dataplane_describe: "read",
+	dataplane_get: "read",
+	dataplane_query: "write",
+	dataplane_act: "write",
 	session_snapshot: "read",
 	worktree_list: "read",
 	session_registry: "read",
@@ -578,6 +605,7 @@ export function routeClass(method: string, pathname: string): AdmissionClass | n
 	if (method === "GET" && pathname === LONG_POLL_ROUTE) return null;
 	if (pathname === MCP_ROUTE) return null;
 	if (method === "POST" && pathname === "/steering/sessions") return "write";
+	if (routeKey(pathname) === INSIGHT_ROUTE) return "read";
 	return (Object.hasOwn(ROUTE_CLASSES, pathname) ? ROUTE_CLASSES[pathname] : undefined) ?? DEFAULT_CLASS;
 }
 
@@ -616,11 +644,15 @@ export interface AdmissionOptions {
 	now?: () => number;
 	/** Every decision the bucket or its absence produced. `off` records nothing. */
 	record?: (verdict: AdmissionVerdict) => void;
+	/** A live, expiring limit for one surface and class (CF-IDENTITY-13), or null for the configured one. */
+	override?: (surface: Surface, klass: AdmissionClass) => Promise<(BucketLimit & { readonly overrideId: string }) | null>;
+	/** What the bucket decided under an override. */
+	decided?: (overrideId: string, admitted: boolean) => void;
 }
 
 /** The limit one identity has for one class: the surface override, else the class default; `anonymous` has its own. */
 export function limitFor(settings: AdmissionSettings, surface: Surface | null, klass: AdmissionClass): BucketLimit {
-	if (surface === null) return settings.anonymous;
+	if (surface === null || surface === ANONYMOUS_SURFACE) return settings.anonymous;
 	return settings.overrides[surface]?.[klass] ?? settings.classes[klass];
 }
 
@@ -628,6 +660,8 @@ export class Admission {
 	private readonly script: ScriptRunner;
 	private readonly now: () => number;
 	private readonly record: ((verdict: AdmissionVerdict) => void) | undefined;
+	private readonly override: AdmissionOptions["override"];
+	private readonly decided: AdmissionOptions["decided"];
 
 	constructor(
 		readonly settings: AdmissionSettings,
@@ -636,6 +670,8 @@ export class Admission {
 		this.script = options.script;
 		this.now = options.now ?? Date.now;
 		this.record = options.record;
+		this.override = options.override;
+		this.decided = options.decided;
 	}
 
 	/**
@@ -645,7 +681,8 @@ export class Admission {
 	 */
 	async admit(request: AdmissionRequest): Promise<AdmissionVerdict> {
 		const identity = request.surface ?? ANONYMOUS_IDENTITY;
-		const limit = limitFor(this.settings, request.surface, request.klass);
+		const override = this.settings.mode === "off" || request.surface === null || this.override === undefined ? null : await this.override(request.surface, request.klass).catch(() => null);
+		const limit = override ?? limitFor(this.settings, request.surface, request.klass);
 		const base = { surface: identity, klass: request.klass, cost: request.cost };
 		if (this.settings.mode === "off") {
 			// Today's behaviour, exactly: no eval, no sample.
@@ -679,6 +716,7 @@ export class Admission {
 				retryAfterS: retryAfterSeconds(reply.retryAfterMs),
 			};
 		}
+		if (override !== null && reply !== null) this.decided?.(override.overrideId, reply.allowed);
 		try {
 			this.record?.(verdict);
 		} catch {

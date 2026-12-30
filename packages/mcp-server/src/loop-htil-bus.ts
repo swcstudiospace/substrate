@@ -10,7 +10,7 @@
  * redaction scan over every text a write would store, and lifecycle
  * records reported through an injected emitter — this module stays
  * store-pure; the service layer owns the emit wiring. The index table
- * (`htil_questions`, `index-store.ts` migration step 58) is the queue's
+ * (`htil_questions`, `index-migrations.ts` migration step 58) is the queue's
  * truth; the emitted events are how asks and answers travel to the asking
  * graph.
  *
@@ -395,7 +395,7 @@ const HTIL_SELECT = `question_id, fingerprint, project, graph_id, node_id, corre
 
 /**
  * The production driver over the `htil_questions` table created by
- * `index-store.ts` migration step 58 (plain Postgres, no hypertable).
+ * `index-migrations.ts` migration step 58 (plain Postgres, no hypertable).
  * Accepts a Bun `SQL` handle — borrowed from the index store's pool in
  * production (`IndexStore.htilBus()`), or one built from a URL by
  * {@link PostgresHtilBusDriver.fromUrl}. A borrowed handle is never

@@ -113,3 +113,25 @@ export {
 	type SignerSetRule,
 	signerSetFromRotationEvents,
 } from "./signer-set.ts";
+
+export {
+	assertEvmChain,
+	assertEvmRpcUrl,
+	calldataToMemo,
+	CAST_DEFAULT,
+	castAddressArgv,
+	type CastSigner,
+	castSendArgv,
+	createEvmRpc,
+	EVM_MAINNET_CHAIN_IDS,
+	EVM_NETWORKS,
+	type EvmNetwork,
+	type EvmReceipt,
+	type EvmRpc,
+	EvmRpcError,
+	type EvmTransaction,
+	isEvmAddress,
+	isEvmHash,
+	memoToCalldata,
+	parseCastTxHash,
+} from "./evm-rpc.ts";

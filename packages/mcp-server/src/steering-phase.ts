@@ -11,6 +11,7 @@
  * precondition verdict, the fold of the durable notes and the node-state read test without a service. Who may stage, the target's own-session
  * proof at the seam and the ledger writes are the service's.
  */
+import { envFlag } from "./env-flag.ts";
 import type { LoopPhase } from "./loop-event.ts";
 import { LOOP_PHASES } from "./loop-event.ts";
 import { projectLoopTransitions } from "./loop-graph.ts";
@@ -51,7 +52,7 @@ export interface SteeringPhasesSettings {
 export function steeringPhasesFromEnv(env: Record<string, string | undefined> = process.env): SteeringPhasesSettings {
 	const raw = Number(env.SUBSTRATE_STEERING_PHASES_TTL_S?.trim());
 	const ttlS = Number.isFinite(raw) && raw > 0 ? Math.min(PHASE_TTL_MAX_S, Math.max(PHASE_TTL_MIN_S, Math.floor(raw))) : PHASE_TTL_DEFAULT_S;
-	return { enabled: (env.SUBSTRATE_STEERING_PHASES?.trim().toLowerCase() ?? "") === "on", ttlS };
+	return { enabled: envFlag(env.SUBSTRATE_STEERING_PHASES), ttlS };
 }
 
 export interface PhaseBoundary {

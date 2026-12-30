@@ -6,18 +6,41 @@
  * EnvironmentFile. Nothing here ever reads a secret from the repo.
  */
 import { type AnalyticsSettings, loadAnalyticsSettings } from "./analytics-settings.ts";
+import { FABRIC_MODES, type FabricConfig, type FabricMode } from "./fabric-auth.ts";
 import { type CognitionSettings, loadCognitionSettings } from "./cognition-settings.ts";
+import type { BankTopologyMode } from "./memory-banks.ts";
 import { parseMemoryQuota } from "./memory-quota.ts";
 import { PlaneConfigError } from "./planes/plane-kit.ts";
+import { parseNudgeMode, type NudgeMode } from "./nudges/types.ts";
+import { workDriftFromEnv, type WorkDriftSettings } from "./work-drift.ts";
+import { ConfigError } from "./config-error.ts";
+import { FEATURE_SURFACES, type FeatureSurface } from "./dataplane/catalogue/spec.ts";
+/** `loadConfig` refuses with this; `scripts/deploy-preflight.ts` reads it from the release's `config.ts`. */
+export { ConfigError };
+import {
+	boundedInt,
+	loadIndexArchiveSettings,
+	loadLedgerSettings,
+	loadMetricsHistorySettings,
+	type IndexArchiveSettings,
+	type LedgerSettings,
+	type MetricsHistorySettings,
+} from "./ledger-settings.ts";
 import { loadCloudPlaneSettings, type CloudPlaneSettings } from "./planes/cloud-settings.ts";
 import { type WriteGuardMode, parseWriteGuardMode } from "./write-guard.ts";
 import { type RecallEnhanceSettings, loadRecallEnhanceSettings } from "./recall-enhance.ts";
 import { type ExtraPlaneSettings, loadExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { loadSupersetSettings, type SupersetSettings } from "./planes/superset.ts";
+import { loadSpacetimeSettings, type SpacetimeSettings } from "./planes/spacetime.ts";
+import { loadSpacetimeControlSettings, type SpacetimeControlSettings } from "./planes/spacetime-control.ts";
 import { type GpcSettings, loadGpcSettings } from "./gpc/settings.ts";
 import { loadR2Settings, type R2Settings } from "./r2.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { assertDevnetRpcUrl, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type SignerSet } from "@substrate/ledger";
+import { isAbsolute, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { assertDevnetRpcUrl, assertEvmRpcUrl, CAST_DEFAULT, EVM_NETWORKS, isEvmAddress, isBase58Pubkey, isEvmHash, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type EvmNetwork, type SignerSet } from "@substrate/ledger";
+import type { EvmAnchorConfig } from "./evm-anchor.ts";
 import { loadSloThresholds, type SloThresholds } from "@substrate/corpus";
 import { ADMISSION_CLASSES, loadBreakerSettings, type AdmissionClass, type BreakerSettings } from "@substrate/observability";
 import { loadBriefProfileConfig, type BriefProfileConfig } from "./brief-profile.ts";
@@ -25,9 +48,11 @@ import { ADMISSION_BREAKER_POLICIES, ADMISSION_MODES, type AdmissionBreakerPolic
 import { classifyEndpoint, cloudEndpoint, hasEndpointTarget, parseCloudSuffixes, parseProxyAllow, pgRedirectTargetsLoopback, pgUrlHasHostRedirect, type CloudSuffixes, type DbPlane, type EndpointClass, type ProxyAllow } from "./db-endpoints.ts";
 import { parseWriteAdmissionMode, type WriteAdmissionMode } from "./anda/write-admission.ts";
 import { DEFAULT_INGEST_ROOTS } from "./docs-ingest.ts";
+import { envFlag } from "./env-flag.ts";
 import { loadInventoryConfig, type InventoryConfig } from "./hindsight-inventory.ts";
 import { normalizeTtlSeconds } from "./lease.ts";
 import { parseNatsMode, type NatsMode } from "./planes/nats.ts";
+import { CONSUMER_LAG_COOLDOWN_MS, CONSUMER_LAG_THRESHOLD } from "./jetstream-lag.ts";
 import { LEGACY_ENV_KEYS } from "./legacy-env.ts";
 import { LINEAR_API_URL } from "./linear.ts";
 import { parseContradictionMode, type ContradictionMode } from "./memory-contradiction.ts";
@@ -39,19 +64,22 @@ import { DEFAULT_RETRIEVAL_KNOBS, type RetrievalKnobs } from "./planes/docs-wire
 import { DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS, isLightragQueryMode, type LightragQueryMode } from "./planes/lightrag.ts";
 import { railwayFromEnv, type RailwayConfig } from "./railway.ts";
 import { hindsightBanksFromEnv } from "./planes/hindsight.ts";
+import { claudeMemFromEnv, parseClaudeMemMode, type ClaudeMemConfig, type ClaudeMemMode } from "./planes/claude-mem.ts";
+import { CLAUDE_MEM_WITHHELD_IDS_ENV, parseClaudeMemWithheldIds } from "./claude-mem-governance.ts";
 import { loadRecallConfig, parseRecallScope, type RecallConfig, type RecallScope } from "./recall-snapshot.ts";
 import { DEFAULT_TANDEM_OPTIONS, parseTandemOptions, type TandemOptions } from "./tandem-recall.ts";
 import { loadCheckpointDirectory, loadPlanningSettings, planningPassSetting, type CheckpointDirectoryResult, type PlanningCheckout, type PlanningConfigResult } from "./planning/config.ts";
 import { parseSubmitMode, type SubmitMode } from "./anda/ledger-submit.ts";
 import { loadSteeringExpirySettings, loadSteeringSettings, steeringToolsRegistered, type SteeringConfigResult, type SteeringExpiryConfigResult } from "./planning/steering.ts";
 import { steeringAuditTableEnabled } from "./planning/steering-store.ts";
+import { STEERING_ANONYMOUS_ENV, STEERING_ANONYMOUS_MODES, steeringAnonymousMode, type SteeringAnonymousMode } from "./planning/steering-anonymous-mode.ts";
 import { loadBaselineDirectory, type BaselineDirectoryResult } from "./planning/baseline-store.ts";
 import { loadLivenessSettings, type LivenessConfigResult } from "./planning/observer.ts";
 import { DEFAULT_RETAIN_DRAIN_MS, DEFAULT_RETAIN_MAX_ATTEMPTS, DEFAULT_RETAIN_OUTBOX_MAX } from "./retain-outbox.ts";
 import { DEFAULT_DEAD_LETTER_MAX, DEFAULT_EVENT_BUFFER_MAX, DEFAULT_EVENT_BUFFER_MAX_ATTEMPTS } from "./event-buffer.ts";
-import { EVENT_IDEMPOTENCY_MODES, MEMORY_EXPIRY_MODES, SURFACES, SWARM_SURFACES, isSwarmSurface, type EventIdempotencyMode, type MemoryExpiryMode, type Surface } from "./types.ts";
+import { ANONYMOUS_SURFACE, EVENT_IDEMPOTENCY_MODES, MEMORY_EXPIRY_MODES, SURFACES, SWARM_SURFACES, isGuestSurface, isSwarmSurface, type EventIdempotencyMode, type MemoryExpiryMode, type Surface } from "./types.ts";
 import { DEFAULT_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_REGISTRY_TTL_S, type WorktreeRegistryMode } from "./worktree-registry.ts";
-import { repoScopeFromEnv, type RepoScope } from "./repo-scope.ts";
+import { repoScopeFromEnv, type ParseOutcome, type RepoScope } from "./repo-scope.ts";
 import { memoryScopeFromEnv, type MemoryScopeConfig } from "./memory-scope.ts";
 // phase-F1:begin
 import { presenceFromEnv, type PresenceSettings } from "./presence.ts";
@@ -116,6 +144,7 @@ import { gatePrecedentFromEnv } from "./gate-precedent.ts";
 // phase-J5:end
 // phase-J6:begin
 import { diffRiskFromEnv } from "./diff-risk.ts";
+import { insightsFromEnv } from "./insights/flag.ts";
 // phase-J6:end
 // phase-J3:begin
 import { loopReplayFromEnv } from "./loop-replay-trace.ts";
@@ -162,6 +191,7 @@ import { type FenceMode, parseFenceMode } from "./lease-fence.ts";
 import { type BlackboardMode, parseBlackboardMode } from "./blackboard.ts";
 import { type DeltaRoomsConfig, parseDeltaRoomsConfig } from "./delta-rooms.ts";
 import { type HuddleMode, parseHuddleMode } from "./huddle.ts";
+import { type GuestTenants, parseGuestTenants } from "./guest-tenants.ts";
 // phase-F2:end
 // phase-F6:begin
 import { type CapabilitySettings, parseCapabilityMode, parseCapabilityRegistry } from "./capability-routing.ts";
@@ -193,8 +223,8 @@ function parseDodGateTimeoutMs(raw: string | undefined): number {
 	return Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : DEFAULT_DOD_GATE_TIMEOUT_MS;
 }
 
-/** The docs plane that serves `docs_search` / `docs_ingest`. Always LightRAG. */
-export const DOCS_BACKENDS = ["lightrag"] as const;
+/** The docs planes that can serve `docs_search` / `docs_ingest`: LightRAG, or the document index in the substrate's own Postgres (ADR 0029). */
+export const DOCS_BACKENDS = ["lightrag", "index"] as const;
 export type DocsBackend = (typeof DOCS_BACKENDS)[number];
 
 /**
@@ -249,6 +279,39 @@ export function lightragFromEnv(env: Record<string, string | undefined> = proces
 		...(queryTimeoutRaw !== undefined && queryTimeoutRaw.trim() !== ""
 			? { queryTimeoutMs: boundedInt(queryTimeoutRaw, DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS, 1_000, 240_000) }
 			: {}),
+	};
+}
+
+/** The LightRAG graph side-channel (ADR 0035). Both switches are off unless an `envFlag` on spelling. */
+export interface DocsGraphSettings {
+	/** `SUBSTRATE_DOCS_GRAPH`: `docs_search {graph: true}` and the recall `related` lines read the graph. */
+	read: boolean;
+	/** `SUBSTRATE_DOCS_GRAPH_FEED`: `packages/mcp-server/src/docs-graph-feed-run.ts` sends changed pages to LightRAG. */
+	feed: boolean;
+	/** `SUBSTRATE_DOCS_GRAPH_FEED_MAX_DOCS`: most pages one feed run sends. */
+	feedMaxDocs: number;
+	/** `SUBSTRATE_DOCS_GRAPH_FEED_PATHS`: the path prefixes a fed page must be under. */
+	feedPaths: string[];
+	/** The OpenAI-compatible endpoint probed before a feed run (`LIGHTRAG_EXTRACT_PROBE_URL`, `_MODEL`, `_API_KEY`); null without both URL and model. */
+	probe: { url: string; model: string; apiKey?: string } | null;
+}
+
+export const DEFAULT_DOCS_GRAPH_FEED_PATHS: readonly string[] = [".planning/", "docs/adr/", "docs/"];
+
+export function docsGraphFromEnv(env: Record<string, string | undefined> = process.env): DocsGraphSettings {
+	const paths = (env.SUBSTRATE_DOCS_GRAPH_FEED_PATHS ?? "")
+		.split(",")
+		.map((path) => path.trim())
+		.filter((path) => path !== "");
+	const url = env.LIGHTRAG_EXTRACT_PROBE_URL?.trim();
+	const model = env.LIGHTRAG_EXTRACT_PROBE_MODEL?.trim();
+	const apiKey = env.LIGHTRAG_EXTRACT_PROBE_API_KEY?.trim();
+	return {
+		read: envFlag(env.SUBSTRATE_DOCS_GRAPH),
+		feed: envFlag(env.SUBSTRATE_DOCS_GRAPH_FEED),
+		feedMaxDocs: boundedInt(env.SUBSTRATE_DOCS_GRAPH_FEED_MAX_DOCS, 20, 1, 500),
+		feedPaths: paths.length > 0 ? paths : [...DEFAULT_DOCS_GRAPH_FEED_PATHS],
+		probe: url && model ? { url, model, ...(apiKey ? { apiKey } : {}) } : null,
 	};
 }
 
@@ -355,7 +418,8 @@ export type AndaMode = "off" | "shadow" | "enforce";
 
 /**
  * The Anda brain reach (the third application on the memory stack; docs/anda-brain.md). `ANDA_NEXUS_URL` names
- * the Nexus and wins; `ANDA_BRAIN_URL` is the fallback name. `ANDA_API_KEY` is sent as a bearer token when set
+ * the Nexus; `ANDA_BRAIN_URL` names the Brain sidecar beside it ({@link AndaBrainConfig}). `ANDA_API_KEY` is sent
+ * to the Nexus as a bearer token when set
  * and is never logged or reported. `mode` is `SUBSTRATE_ANDA` (off | shadow | enforce, case- and
  * space-insensitive): unset or anything else is `off`, like `SUBSTRATE_DOCS_RERANK` — a typo never switches
  * the brain on.
@@ -373,7 +437,26 @@ export interface AndaConfig {
 	ledgerThreshold: number;
 	/** The devnet decision submitter's mode (`SUBSTRATE_ANDA_LEDGER_SUBMIT`, default off), read by the service wiring. */
 	ledgerSubmitMode?: SubmitMode;
+	/** The Brain sidecar beside the Nexus; null unless `ANDA_BRAIN_URL` is set and both modes are on. */
+	brain: AndaBrainConfig | null;
 }
+
+/**
+ * The Brain sidecar's reach. `mode` is `SUBSTRATE_ANDA_BRAIN`: `shadow` mirrors formation and runs maintenance,
+ * `enforce` also serves probe hits in recall. It does not follow `SUBSTRATE_ANDA`, because the Brain spends model
+ * calls; unset or anything else is off, and `SUBSTRATE_ANDA=off` turns it off too.
+ */
+export interface AndaBrainConfig {
+	url: string;
+	mode: "shadow" | "enforce";
+	/** `SUBSTRATE_ANDA_BRAIN_TIMEOUT_MS`. */
+	timeoutMs: number;
+	/** `ANDA_BRAIN_TOKEN`: the CWT a Brain with `ED25519_PUBKEYS` requires. Sent as a bearer, never logged. */
+	token?: string;
+}
+
+/** Default per-request timeout of the Brain client, ms: a maintenance POST settles before it answers. */
+export const DEFAULT_ANDA_BRAIN_TIMEOUT_MS = 10_000;
 
 /**
  * One feature's Anda mode: unset follows the global `mode`; a named mode wins; anything else is `off`,
@@ -391,16 +474,12 @@ function andaLedgerThreshold(raw: string | undefined): number {
 	return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : DEFAULT_ANDA_LEDGER_THRESHOLD;
 }
 
-/** The Anda URL the environment names and the variable that named it, or null when neither is set. Trailing slashes stripped, like TEI. */
-function andaUrlFrom(env: Record<string, string | undefined>): { url: string; variable: "ANDA_NEXUS_URL" | "ANDA_BRAIN_URL" } | null {
-	const nexusUrl = env.ANDA_NEXUS_URL?.trim().replace(/\/+$/, "");
-	if (nexusUrl) return { url: nexusUrl, variable: "ANDA_NEXUS_URL" };
-	const brainUrl = env.ANDA_BRAIN_URL?.trim().replace(/\/+$/, "");
-	if (brainUrl) return { url: brainUrl, variable: "ANDA_BRAIN_URL" };
-	return null;
+/** One Anda URL as the environment spells it, or null when unset. Trailing slashes stripped, like TEI. */
+function andaUrl(raw: string | undefined): string | null {
+	return raw?.trim().replace(/\/+$/, "") || null;
 }
 
-/** The Anda cognition switches (v1.17 phase 114). Each is `on` or off; any other value is off, so a typo never switches a feature on. */
+/** The Anda cognition switches (v1.17 phase 114). Each is off unless an `envFlag` on spelling, so a typo never switches a feature on. */
 export interface AndaCognitionSettings {
 	/** `SUBSTRATE_ANDA_DOCS`: doc references become Nexus observations through the consumer kit (MF14). */
 	docs: boolean;
@@ -408,26 +487,39 @@ export interface AndaCognitionSettings {
 	attention: boolean;
 	/** `SUBSTRATE_ANDA_PLAYBOOK`: a claimed lane's outcomes are tallied and surface a `playbook:` hint (MF16). */
 	playbook: boolean;
+	/** `SUBSTRATE_ANDA_EXACT_READ`: the Nexus port's point read of one assertion by id (MF16 verification). */
+	exactRead: boolean;
 }
 
 export function andaCognitionFromEnv(env: Record<string, string | undefined> = process.env): AndaCognitionSettings {
-	const on = (value: string | undefined): boolean => (value?.trim().toLowerCase() ?? "") === "on";
 	return {
-		docs: on(env.SUBSTRATE_ANDA_DOCS),
-		attention: on(env.SUBSTRATE_ANDA_ATTENTION),
-		playbook: on(env.SUBSTRATE_ANDA_PLAYBOOK),
+		docs: envFlag(env.SUBSTRATE_ANDA_DOCS),
+		attention: envFlag(env.SUBSTRATE_ANDA_ATTENTION),
+		playbook: envFlag(env.SUBSTRATE_ANDA_PLAYBOOK),
+		exactRead: envFlag(env.SUBSTRATE_ANDA_EXACT_READ),
 	};
 }
 
-/** The substrate's Anda reach, or null when neither `ANDA_NEXUS_URL` nor `ANDA_BRAIN_URL` is set. A bad number falls back to its default, never a crash. */
+/** The substrate's Anda reach, or null when `ANDA_NEXUS_URL` is unset. A bad number falls back to its default, never a crash. */
 export function andaFromEnv(env: Record<string, string | undefined> = process.env): AndaConfig | null {
-	const chosen = andaUrlFrom(env);
-	if (!chosen) return null;
-	const apiKey = env.ANDA_API_KEY?.trim();
+	const url = andaUrl(env.ANDA_NEXUS_URL);
 	const modeRaw = env.SUBSTRATE_ANDA?.trim().toLowerCase() ?? "";
 	const mode: AndaMode = modeRaw === "shadow" || modeRaw === "enforce" ? modeRaw : "off";
+	const brainUrl = andaUrl(env.ANDA_BRAIN_URL);
+	if (url === null) {
+		// ANDA_BRAIN_URL used to stand in for the Nexus: a host that still relies on that must hear it.
+		if (mode !== "off" && brainUrl !== null) process.stderr.write("[substrate] warning: the Anda Nexus is off: ANDA_NEXUS_URL is unset, and ANDA_BRAIN_URL no longer stands in for it\n");
+		return null;
+	}
+	const apiKey = env.ANDA_API_KEY?.trim();
+	const brainMode = env.SUBSTRATE_ANDA_BRAIN?.trim().toLowerCase() ?? "";
+	const brainToken = env.ANDA_BRAIN_TOKEN?.trim();
 	return {
-		url: chosen.url,
+		url,
+		brain:
+			brainUrl !== null && mode !== "off" && (brainMode === "shadow" || brainMode === "enforce")
+				? { url: brainUrl, mode: brainMode, timeoutMs: boundedInt(env.SUBSTRATE_ANDA_BRAIN_TIMEOUT_MS, DEFAULT_ANDA_BRAIN_TIMEOUT_MS, 100, 120_000), ...(brainToken ? { token: brainToken } : {}) }
+				: null,
 		...(apiKey ? { apiKey } : {}),
 		timeoutMs: boundedInt(env.SUBSTRATE_ANDA_TIMEOUT_MS, DEFAULT_ANDA_TIMEOUT_MS, 100, 120_000),
 		mode,
@@ -438,7 +530,7 @@ export function andaFromEnv(env: Record<string, string | undefined> = process.en
 	};
 }
 
-/** The embedding cache switch and TTL: `SUBSTRATE_EMBED_CACHE` is `on` or off (anything else is off), the TTL is seconds. */
+/** The embedding cache switch and TTL: `SUBSTRATE_EMBED_CACHE` is off unless an `envFlag` on spelling, the TTL is seconds. */
 export interface EmbedCacheSettings {
 	enabled: boolean;
 	ttlS: number;
@@ -446,22 +538,32 @@ export interface EmbedCacheSettings {
 
 export function embedCacheFromEnv(env: Record<string, string | undefined> = process.env): EmbedCacheSettings {
 	return {
-		enabled: (env.SUBSTRATE_EMBED_CACHE?.trim().toLowerCase() ?? "") === "on",
+		enabled: envFlag(env.SUBSTRATE_EMBED_CACHE),
 		ttlS: boundedInt(env.SUBSTRATE_EMBED_CACHE_TTL_S, DEFAULT_EMBED_CACHE_TTL_S, 60, 2_592_000),
 	};
 }
 
 /**
- * Which docs plane serves this process. Always LightRAG.
- *
- * An explicit `SUBSTRATE_DOCS_BACKEND` other than `lightrag` (case-insensitive)
- * is rejected and still resolves to lightrag. Unset is lightrag with no rejection.
+ * Which docs plane serves this process: `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`, case-insensitive). Unset is
+ * `lightrag` where `LIGHTRAG_URL` names one, else `index`: no LightRAG service ships, so a host without a URL has none to ask.
+ * Any other value is rejected, named in a boot warning, and treated as unset.
  */
 export function resolveDocsBackend(env: Record<string, string | undefined> = process.env): { backend: DocsBackend; rejected: string | null } {
 	const raw = env.SUBSTRATE_DOCS_BACKEND?.trim();
-	if (!raw) return { backend: "lightrag", rejected: null };
-	if (raw.toLowerCase() === "lightrag") return { backend: "lightrag", rejected: null };
-	return { backend: "lightrag", rejected: raw };
+	// A value that names no plane counts as unset: a typo must not pick a LightRAG that is not there.
+	const unset: DocsBackend = lightragFromEnv(env) === null ? "index" : "lightrag";
+	if (!raw) return { backend: unset, rejected: null };
+	const wanted = DOCS_BACKENDS.find((backend) => backend === raw.toLowerCase());
+	return wanted === undefined ? { backend: unset, rejected: raw } : { backend: wanted, rejected: null };
+}
+
+/**
+ * Whether the document index is set up in this database: only when `SUBSTRATE_DOCS_BACKEND=index` names it. Its
+ * migration needs `pgvector` and would hold back every later step where the extension is missing, so a default asks
+ * the database for nothing.
+ */
+export function docIndexEnabled(config: Pick<SubstrateConfig, "docsBackend" | "docsBackendDefaulted">): boolean {
+	return config.docsBackend === "index" && !config.docsBackendDefaulted;
 }
 
 /** Default ms between LightRAG planning polls (SPE-19385). */
@@ -600,16 +702,13 @@ export interface SubstrateConfig {
 	 */
 	notionApiUrl: string;
 	/**
-	 * Which docs plane serves `docs_search` / `docs_ingest`. Always lightrag.
-	 * An explicit other value is rejected and still resolves to lightrag.
-	 */
-	/**
 	 * Which docs plane serves `docs_search` / `docs_ingest` (LightRAG cutover).
 	 *
-	 * From `SUBSTRATE_DOCS_BACKEND` when set, else from reach: a `LIGHTRAG_URL`
-	 * means lightrag, otherwise lightrag (`resolveDocsBackend`).
+	 * From `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`); unset follows `LIGHTRAG_URL` (`resolveDocsBackend`).
 	 */
 	docsBackend: DocsBackend;
+	/** `SUBSTRATE_DOCS_BACKEND` is unset, blank or rejected, so `docsBackend` was chosen from `LIGHTRAG_URL`. */
+	docsBackendDefaulted: boolean;
 	/**
 	 * The rejected `SUBSTRATE_DOCS_BACKEND` value, when one was set. A mode
 	 * name, never a credential, so the boot warning may quote it.
@@ -628,6 +727,8 @@ export interface SubstrateConfig {
 	 * the boot warning names the key only.
 	 */
 	lightragQueryModeRejected: boolean;
+	/** The LightRAG graph side-channel (ADR 0035): `SUBSTRATE_DOCS_GRAPH*` and the extraction probe. */
+	docsGraph: DocsGraphSettings;
 	/** The TEI reach, or null when `TEI_URL` is unset (`teiFromEnv`). Null makes every embed answer `not-configured`. */
 	tei: TeiConfig | null;
 	/** The Databend warehouse reach, or null when `DATABEND_URL` is unset (`databendFromEnv`). Null makes every warehouse call answer `not-configured` and sends nothing. */
@@ -638,7 +739,7 @@ export interface SubstrateConfig {
 	warehouseBrief: WarehouseFeatureMode;
 	/** Warehouse memory merge (F3, `SUBSTRATE_WAREHOUSE_MEMORY_MERGE`): `off` (the default) leaves `memory_search` unchanged; `shadow` runs the warehouse search and counts would-add hits only; `enforce` merges up to 5 deduped warehouse hits, fail-open. */
 	warehouseMemoryMerge: WarehouseFeatureMode;
-	/** The Anda brain reach, or null when neither Anda URL is set (`andaFromEnv`). Null, or a mode of off, means the brain is never called. */
+	/** The Anda brain reach, or null when `ANDA_NEXUS_URL` is unset (`andaFromEnv`). Null, or a mode of off, means the brain is never called. */
 	anda: AndaConfig | null;
 	/** `SUBSTRATE_EMBED_CACHE` and its TTL: the Dragonfly cache of embeddings, off by default. */
 	embedCache: EmbedCacheSettings;
@@ -738,6 +839,25 @@ export interface SubstrateConfig {
 	 */
 	operatorTokens: Set<string>;
 	/**
+	 * Per-surface operator scopes (FR-19), from `SUBSTRATE_OPERATOR_SCOPES`
+	 * (`surface=op1,op2;...`). An operator surface with no entry holds operator
+	 * authority for every operation; a scoped surface holds it only for the named
+	 * operations — the corpus credential is the first: it may ingest, and nothing
+	 * else an operator can do. Keyed by surface name.
+	 */
+	operatorScopes: Map<string, Set<string>>;
+	/**
+	 * The Identity & Capability Fabric middleware (Identity Fabric W2):
+	 * per-surface modes (`SUBSTRATE_FABRIC_MODE_<SURFACE>`), the pinned
+	 * root fingerprint, the fabricd URL and the operator-class
+	 * operations. Every mode is off unless configured, and a configured
+	 * mode without the root fingerprint refuses the boot — a fabric
+	 * branch that cannot verify its trust chain must not half-exist.
+	 * Parsed by {@link parseFabricConfig}; the seam lives in
+	 * `fabric-auth.ts` and is applied in server.ts.
+	 */
+	fabric: FabricConfig;
+	/**
 	 * Accept a ledger that is not provably append-only.
 	 *
 	 * The default is to refuse: an `agent_events` without `append_mode` drops one
@@ -811,7 +931,7 @@ export interface SubstrateConfig {
 	/** The unrecognised `SUBSTRATE_SKILLS_GOVERNANCE` value, for the boot warning; null when the key parsed or was unset. */
 	skillsGovernanceRejected: string | null;
 	/**
-	 * The worktree registry (phase 68). `mode` is `SUBSTRATE_WORKTREE_REGISTRY`: `off` (the default, and anything that is not `on`)
+	 * The worktree registry (phase 68). `mode` is `SUBSTRATE_WORKTREE_REGISTRY`: `off` (the default, and anything that is not an `envFlag` on spelling)
 	 * answers `POST /worktrees/report`, `GET /worktrees` and `worktree_list` with 503 `worktrees.disabled` and writes nothing.
 	 * `ttlS` is `SUBSTRATE_WORKTREE_REGISTRY_TTL_S`, the age at which a report sweeps its own host's unrefreshed rows. `idleDays`
 	 * is `SUBSTRATE_WORKTREE_IDLE_DAYS`, how long a worktree's last commit may age before a listing calls it `stale`.
@@ -897,6 +1017,12 @@ export interface SubstrateConfig {
 		signerSet: SignerSet | null;
 		signerSetProblem: string | null;
 	};
+	/** Chain B of the two-chain anchor (`SUBSTRATE_EVM_ANCHOR`); null when it is off (or `auto` at quorum 1 with no genesis pinned yet), and then this process does no EVM I/O. */
+	evmAnchor: EvmAnchorConfig | null;
+	/** The zk proof of each anchored hour (`SUBSTRATE_ZK_PROOF`); null when it is off. */
+	zkProof: ZkProofConfig | null;
+	/** The operator-run SOON witness (`SUBSTRATE_SOON_ANCHOR`); null when it is off. */
+	soonAnchor: SoonAnchorConfig | null;
 	/**
 	 * Whole-verify devnet budget in milliseconds (D28-18).
 	 *
@@ -957,6 +1083,8 @@ export interface SubstrateConfig {
 	// phase-116c:begin
 	/** `SUBSTRATE_RECALL_DECAY=on`: memory search ranks a hit by its class's utility-driven decay, reading `recall_decay_state` (v117 phase 116, MF26). Off by default. */
 	recallDecay: boolean;
+	/** `HINDSIGHT_BANK_TOPOLOGY`: one-hop recall along memory bank edges. `shadow` only counts what `enforce` would add. Off by default. */
+	bankTopology: BankTopologyMode;
 	// phase-F37:begin
 	/** F37 (SPE-51555): semantic phase retrieval. Off by default (`SUBSTRATE_PHASE_RETRIEVAL`). */
 	phaseRetrieval: boolean;
@@ -972,6 +1100,10 @@ export interface SubstrateConfig {
 	deltaRooms: DeltaRoomsConfig;
 	/** Huddles in Delta rooms. Off by default (`SUBSTRATE_HUDDLE`). */
 	huddle: HuddleMode;
+	/** A closed huddle's summary is also kept at the task's repository, so a later task finds it. Off by default (`SUBSTRATE_HUDDLE_RECALL`). */
+	huddleRecall: boolean;
+	/** Guest tenants and the graphs shared with them. Empty by default, which refuses every guest surface. */
+	guests: GuestTenants;
 	// phase-F2:end
 	// phase-F6:begin
 	/** F6 (SPE-51534): capability-aware routing. Off by default (`SUBSTRATE_CAPABILITY_ROUTING`). */
@@ -1041,6 +1173,8 @@ subgraphLibrary: boolean;
 	// phase-J6:begin
 	/** J6: diff-risk memory (F33). Off by default (`SUBSTRATE_DIFF_RISK`). */
 	diffRisk: boolean;
+	/** SUBSTRATE_INSIGHTS: the insight crossovers (docs/insights.md). Off by default: no tools, no routes. */
+	insights: boolean;
 	// phase-J6:end
 	// phase-J3:begin
 	/** J3: deterministic loop replay (F29). Off by default (`SUBSTRATE_LOOP_REPLAY`). */
@@ -1206,19 +1340,29 @@ subgraphLibrary: boolean;
 	docsPruneSuperseded: boolean;
 	/** The corpus atlas bulk ingest (v1.7 phase 63): closed unless `SUBSTRATE_CORPUS=on`, with the batching knobs it runs under. */
 	corpus: CorpusSettings;
+	/** `SUBSTRATE_CORPUS_MIRROR_DIR`: the corpus watcher's bare mirrors, a text source for documents the docs plane does not hand back. */
+	corpusMirrorDir: string;
 	/** The fabric dataplane switches (v1.17 phase 112): NATS mode, the outbox relay and the ledger archive gate. */
 	fabricDataplane: FabricDataplaneSettings;
 	// phase-F1:begin
 	/** F1 (SPE-51522): presence & attention. Off by default (`SUBSTRATE_PRESENCE`). */
 	presence: PresenceSettings;
+	/** AW-168-03: when an unchanged in_progress work item counts as drifting (`SUBSTRATE_WORK_STALL_MINUTES`). */
+	workDrift: WorkDriftSettings;
+	/** NG-169: tool nudges (`SUBSTRATE_NUDGES`). Off by default. */
+	nudges: NudgeMode;
 	// phase-F1:end
 	// phase-F13:begin
 	/** F13 (SPE-51525): live session shadowing. Off by default (`SUBSTRATE_SESSION_SHADOW`). */
 	sessionShadow: SessionShadowSettings;
+	/** Where the sessions surface keeps capsule bytes (CF-SESSIONS-16, 17); null stores none. */
+	sessionBlobDir: string | null;
 	// phase-F13:end
 	// phase-F11:begin
 	/** F11 (SPE-51524): agent-to-agent messaging with receipts. Off by default (`SUBSTRATE_STEERING_MESSAGING`). */
 	steeringMessaging: SteeringMessagingSettings;
+	/** ADR 0036: whether an agent with no token may take part in live steering, and from where (`SUBSTRATE_STEERING_ANONYMOUS`). */
+	steeringAnonymous: SteeringAnonymousMode;
 	// phase-F11:end
 	// phase-F24:begin
 	/** F24 (SPE-51542): phase-addressed steering directives held until the target's own seam. Off by default (`SUBSTRATE_STEERING_PHASES`). */
@@ -1236,6 +1380,10 @@ subgraphLibrary: boolean;
 	extraPlanes: ExtraPlaneSettings;
 	/** `SUBSTRATE_SUPERSET=on` (v1.19 phase 133): the read-only Superset twin, or null while off. */
 	superset: SupersetSettings | null;
+	/** The SpacetimeDB live board mirror (ADR 0030); null while `SUBSTRATE_SPACETIME` is off. */
+	spacetime: SpacetimeSettings | null;
+	/** The control-plane module's live steering layer (ADR 0030 amendment); null while `SUBSTRATE_SPACETIME_CONTROL` is off. */
+	spacetimeControl: SpacetimeControlSettings | null;
 	/** The hosted read copies (v1.19 phase 131): the index copy and the warehouse twin. Both off by default. */
 	cloudPlanes: CloudPlaneSettings;
 	/** v1.18 phase 120: the recall intelligence switches. All off by default. */
@@ -1257,9 +1405,9 @@ subgraphLibrary: boolean;
 	/** The docs plane's three objectives (v1.7 phase 70): `SUBSTRATE_DOCS_SLO_FRESHNESS_S`, `SUBSTRATE_DOCS_SLO_RECALL5`, `SUBSTRATE_DOCS_SLO_INGEST_DOCS_PER_S`. */
 	docsSlo: SloThresholds;
 	/**
-	 * `SUBSTRATE_PLANNING_HASH_STORE=on` (v1.7 phase 65): the planning refresh keeps its per-page hashes in a store (the index
+	 * `SUBSTRATE_PLANNING_HASH_STORE` (v1.7 phase 65): the planning refresh keeps its per-page hashes in a store (the index
 	 * when there is one, else this process's memory) and loads them at its first pass, so a restart ingests only the pages
-	 * that changed. Off by default: the hashes live in a map in memory, as before, and every restart re-ingests every page.
+	 * that changed. On by default; off keeps the hashes in a map in memory, and every restart re-ingests every page.
 	 */
 	planningHashStore: boolean;
 	/**
@@ -1352,6 +1500,22 @@ subgraphLibrary: boolean;
 	steeringAuditTable: boolean;
 	/** Historical migration-37 selection only; no runtime session cache or live authorization role. */
 	steeringSessionsTable: boolean;
+	/** `SUBSTRATE_TOOL_RECEIPTS`: on lets `migrate()` create `tool_call_receipts` (step 74) and each tool receipt event write one row. Off by default. */
+	toolReceipts: boolean;
+	/** `SUBSTRATE_DATAPLANE` and `SUBSTRATE_DATAPLANE_SURFACES`: the data plane feature engine (ADR 0033). Off by default. */
+	dataplane: DataplaneSettings;
+	/** CF-LOOPS-04 `SUBSTRATE_LOOP_RETRY_HOLD`: whether a node out of retries is held from claims. Off by default. */
+	loopRetryHold: "off" | "shadow" | "enforce";
+	/** CF-LOOPS-14 `SUBSTRATE_LOOP_BUDGET_HOLD`: whether a node over budget is held from claims. Off by default. */
+	loopBudgetHold: "off" | "shadow" | "enforce";
+	/** `SUBSTRATE_PLANNING_WRITE_GATE`: whether a planning section write naming a contended phase is refused. Off by default. */
+	planningWriteGate: "off" | "shadow" | "enforce";
+	/** `SUBSTRATE_PLANNING_LANDING_GATE`: whether a landing with an outstanding blocker or missing receipt is refused. Off by default. */
+	planningLandingGate: "off" | "shadow" | "enforce";
+	/** `SUBSTRATE_CONTEXT_WINDOW`: the per-session context window (`context-window/`). Off by default. */
+	contextWindow: boolean;
+	/** `SUBSTRATE_BANK_TREE`: retain events and memory writes into the ct2 bank tree; `shadow` only counts. Off by default. */
+	bankTree: BankTopologyMode;
 	/** `SUBSTRATE_MEMORY_RECEIPTS` (MF21): on lets `migrate()` create `memory_receipts` (step 66) and the gate record one receipt per accepted write. Off by default. */
 	memoryReceipts: boolean;
 	/** `SUBSTRATE_RECALL_ANCHOR_PROOF` (MF17): on attaches `provenance.anchor` to each recall hit from the existing anchors rows. Off by default. */
@@ -1366,6 +1530,8 @@ subgraphLibrary: boolean;
 	briefSessions: boolean;
 	/** `SUBSTRATE_ANDA_SLEEP` (MF12): on lets the host register the Anda sleep job; off (the default) registers none. */
 	andaSleep: boolean;
+	/** `SUBSTRATE_ANDA_WRITE_JOURNAL` (FR-31b): on attributes every settled Nexus write to the Greptime `anda_write_journal`; off (the default) reports none. */
+	andaWriteJournal: boolean;
 	/** `SUBSTRATE_ANDA_BRIEF` (MF13): on lets the brief composer render the Anda cognitive section; off (the default) leaves the brief byte-identical. */
 	andaBrief: boolean;
 	/** `SUBSTRATE_SESSION_SNAPSHOT` (phase 103, F4): on serves the read-only `session_snapshot` digest. Off by default: the tool refuses with `session-snapshot.disabled` and reads nothing. */
@@ -1444,6 +1610,8 @@ subgraphLibrary: boolean;
 	/** `SUBSTRATE_LESSONS` (off | shadow | enforce, default off): distilled session-outcome lessons written through the governed gate (MF30). */
 	lessons: LessonsMode;
 	// phase-117c:end
+	/** The claude-mem hosted plane (`SUBSTRATE_CLAUDE_MEM`, off | shadow | enforce, default off): the lifecycle mode plus the resolved connection, null (NOT_CONFIGURED) when the mode is off or no credential is present. Resolved by `claudeMemSettingsFromEnv` below over `planes/claude-mem.ts`. */
+	claudeMem: ClaudeMemSettings;
 	// phase-117a:begin (v117 phase 117A, memory health scorecard and canary golden set; both off by default)
 	/** `SUBSTRATE_MEMORY_HEALTH=on` (default off): the per-bank memory health scorecard (MF27). Off reads nothing. */
 	memoryHealth: boolean;
@@ -1452,6 +1620,24 @@ subgraphLibrary: boolean;
 	/** `SUBSTRATE_CANARY_GOLDEN_FILE`: the operator's golden set the canary reads (MF28). Unset or blank is no run; an unusable file is a skipped run. */
 	canaryGoldenFile: string | null;
 	// phase-117a:end
+}
+
+/** The claude-mem plane's config section: the parsed lifecycle mode, and the connection when one is configured. */
+export interface ClaudeMemSettings {
+	mode: ClaudeMemMode;
+	/** Null is NOT_CONFIGURED: the mode is off, or an engaged mode has no credential present. */
+	config: ClaudeMemConfig | null;
+	/**
+	 * W4.4: the withholding mapping (`CLAUDE_MEM_WITHHELD_IDS`) parse outcome.
+	 * A failed parse is carried, not dropped: the recall leg reads it as
+	 * fail-closed (nothing served) rather than serving unwithheld.
+	 */
+	withheld: ParseOutcome<ReadonlySet<string>>;
+}
+
+/** Resolve the claude-mem section from env alone: the mode via `parseClaudeMemMode`, the connection via `claudeMemFromEnv` (which itself refuses an off mode or a missing credential, fail-closed). */
+export function claudeMemSettingsFromEnv(env: Record<string, string | undefined>): ClaudeMemSettings {
+	return { mode: parseClaudeMemMode(env.SUBSTRATE_CLAUDE_MEM), config: claudeMemFromEnv(env), withheld: parseClaudeMemWithheldIds(env[CLAUDE_MEM_WITHHELD_IDS_ENV]) };
 }
 
 /** The knobs behind `SUBSTRATE_SLO_NOTIFY*` and `SUBSTRATE_SLO_WEBHOOK_URL` (uplift-3 N2). */
@@ -1505,6 +1691,149 @@ function readSkills(env: Record<string, string | undefined>): SubstrateConfig["s
 	}
 	return { repo, remoteUrl, stateDir, gh, problem };
 }
+function isEvmNetwork(name: string): name is EvmNetwork {
+	return Object.hasOwn(EVM_NETWORKS, name);
+}
+
+/**
+ * Chain B of the two-chain anchor. Off (null) unless `SUBSTRATE_EVM_ANCHOR` is on or `auto`. Never throws: anything refused sets
+ * `problem` (variable names and rules, never values) and chain B is then not touched. An unreadable quorum is 2, the stricter.
+ *
+ * In `auto` a network with no genesis hash yet is not a problem: `genesisHash` is the pin the anchor job wrote, else null.
+ */
+export function readEvmAnchor(env: Record<string, string | undefined>): EvmAnchorConfig | null {
+	const isAuto = env.SUBSTRATE_EVM_ANCHOR?.trim().toLowerCase() === "auto";
+	if (!isAuto && !envFlag(env.SUBSTRATE_EVM_ANCHOR)) return null;
+	const problems: string[] = [];
+	const named = env.SUBSTRATE_EVM_ANCHOR_NETWORK?.trim().toLowerCase() || "amoy";
+	const network: EvmNetwork = isEvmNetwork(named) ? named : "amoy";
+	if (network !== named) problems.push("SUBSTRATE_EVM_ANCHOR_NETWORK must be amoy, sepolia or expchain");
+	const preset = EVM_NETWORKS[network];
+	const rpcUrl = env.SUBSTRATE_EVM_RPC_URL?.trim() || preset.rpcUrl;
+	try {
+		assertEvmRpcUrl(rpcUrl);
+	} catch (cause) {
+		problems.push(`SUBSTRATE_EVM_RPC_URL refused: ${cause instanceof Error ? cause.message : String(cause)}`);
+	}
+	const witnessRpcUrl = env.SUBSTRATE_EVM_WITNESS_RPC_URL?.trim() || null;
+	if (witnessRpcUrl !== null) {
+		try {
+			assertEvmRpcUrl(witnessRpcUrl);
+			// The same host twice is one source, not a witness.
+			if (URL.canParse(rpcUrl) && new URL(witnessRpcUrl).hostname === new URL(rpcUrl).hostname) problems.push("SUBSTRATE_EVM_WITNESS_RPC_URL must name another host than the primary RPC URL");
+		} catch (cause) {
+			problems.push(`SUBSTRATE_EVM_WITNESS_RPC_URL refused: ${cause instanceof Error ? cause.message : String(cause)}`);
+		}
+	}
+	let genesis: string | null = env.SUBSTRATE_EVM_GENESIS?.trim().toLowerCase() || preset.genesisHash;
+	let auto: EvmAnchorConfig["auto"];
+	if (isAuto) {
+		const genesisFile = env.SUBSTRATE_EVM_GENESIS_FILE?.trim() || DEFAULT_EVM_GENESIS_FILE;
+		auto = { genesisFile, pinned: false };
+		if (genesis === null) {
+			try {
+				genesis = readEvmGenesisPin(genesisFile, preset.chainId);
+				auto.pinned = genesis !== null;
+			} catch {
+				problems.push(`SUBSTRATE_EVM_GENESIS_FILE is unreadable or does not hold the genesis pin of ${network}`);
+			}
+		}
+	}
+	const genesisHash = genesis !== null && isEvmHash(genesis) ? genesis : null;
+	if (genesisHash === null && (!isAuto || genesis !== null)) problems.push(`SUBSTRATE_EVM_GENESIS must be the 0x genesis block hash of ${network}`);
+	const listed = (env.SUBSTRATE_EVM_ANCHOR_ADDRESS ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry !== "");
+	if (listed.length === 0 || !listed.every(isEvmAddress)) problems.push("SUBSTRATE_EVM_ANCHOR_ADDRESS must be one or more 0x addresses, comma-separated");
+	const quorum = env.SUBSTRATE_ANCHOR_QUORUM?.trim() || "1";
+	if (quorum !== "1" && quorum !== "2") problems.push("SUBSTRATE_ANCHOR_QUORUM must be 1 or 2");
+	return {
+		network,
+		chainId: preset.chainId,
+		genesisHash,
+		rpcUrl,
+		witnessRpcUrl,
+		addresses: listed.filter(isEvmAddress),
+		keystorePath: env.SUBSTRATE_EVM_KEYSTORE?.trim() || null,
+		passwordFile: env.SUBSTRATE_EVM_PASSWORD_FILE?.trim() || null,
+		cast: env.SUBSTRATE_EVM_CAST?.trim() || CAST_DEFAULT,
+		quorum: quorum === "1" ? 1 : 2,
+		problem: problems.length === 0 ? null : problems.join("; "),
+		...(auto === undefined ? {} : { auto }),
+	};
+}
+
+export const DEFAULT_EVM_GENESIS_FILE = "/var/lib/substrate/evm-genesis.json";
+
+/** The pinned genesis hash, or null when no pin was written yet. Throws on a file that is not this chain's pin. */
+function readEvmGenesisPin(path: string, chainId: number): string | null {
+	let raw: string;
+	try {
+		raw = readFileSync(path, "utf8");
+	} catch (cause) {
+		if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return null;
+		throw cause;
+	}
+	const pin: unknown = JSON.parse(raw);
+	if (typeof pin === "object" && pin !== null && "chain_id" in pin && pin.chain_id === chainId && "genesis_hash" in pin && typeof pin.genesis_hash === "string" && isEvmHash(pin.genesis_hash)) {
+		return pin.genesis_hash.toLowerCase();
+	}
+	throw new Error("not a genesis pin of this chain");
+}
+
+/**
+ * Chain B as a long-running process sees it at boot, with no network: `auto` with no genesis pinned yet is off at quorum 1.
+ * At quorum 2 it stays, so verification answers `unverified` instead of accepting chain A alone.
+ */
+function bootEvmAnchor(env: Record<string, string | undefined>): EvmAnchorConfig | null {
+	const evm = readEvmAnchor(env);
+	return evm?.auto !== undefined && evm.genesisHash === null && evm.problem === null && evm.quorum === 1 ? null : evm;
+}
+
+export interface ZkProofConfig {
+	/** The verifier program on devnet; null while unset or refused. */
+	programId: string | null;
+	/** Absolute path of the `ledger-root-zk` binary; only the proof job needs it. */
+	prover: string | null;
+	problem: string | null;
+}
+
+/** Never throws: a refused value sets `problem` (variable names and rules, never values). */
+export function readZkProof(env: Record<string, string | undefined>): ZkProofConfig | null {
+	if (!envFlag(env.SUBSTRATE_ZK_PROOF)) return null;
+	const programId = env.SUBSTRATE_ZK_PROGRAM_ID?.trim() || "";
+	const valid = isBase58Pubkey(programId);
+	return {
+		programId: valid ? programId : null,
+		prover: env.SUBSTRATE_ZK_PROVER?.trim() || null,
+		problem: valid ? null : "SUBSTRATE_ZK_PROGRAM_ID must be the base58 id of the verifier program",
+	};
+}
+
+export interface SoonAnchorConfig {
+	rpcUrl: string;
+	/** The cluster pin: nothing is sent to, or believed from, another genesis. */
+	genesis: string;
+	problem: string | null;
+}
+
+export const DEFAULT_SOON_RPC_URL = "http://127.0.0.1:8899";
+
+/** Never throws: a refused value sets `problem` (variable names and rules, never values). */
+export function readSoonAnchor(env: Record<string, string | undefined>): SoonAnchorConfig | null {
+	if (!envFlag(env.SUBSTRATE_SOON_ANCHOR)) return null;
+	const rpcUrl = env.SUBSTRATE_SOON_RPC_URL?.trim() || DEFAULT_SOON_RPC_URL;
+	const genesis = env.SUBSTRATE_SOON_GENESIS?.trim() || "";
+	const problems: string[] = [];
+	try {
+		assertDevnetRpcUrl(rpcUrl);
+		// The witness chain is this host's own; signed memos go nowhere else.
+		if (!isLoopbackHost(new URL(rpcUrl).hostname)) problems.push("SUBSTRATE_SOON_RPC_URL refused: it must be a loopback address");
+	} catch (cause) {
+		problems.push(`SUBSTRATE_SOON_RPC_URL refused: ${cause instanceof Error ? cause.message : String(cause)}`);
+	}
+	if (!isBase58Pubkey(genesis)) problems.push("SUBSTRATE_SOON_GENESIS must be the base58 genesis hash of the SOON chain");
+	return { rpcUrl, genesis, problem: problems.length === 0 ? null : problems.join("; ") };
+}
+
 /**
  * The anchor job's devnet identity, in the `loadConfig` trim-or-default style.
  *
@@ -1556,17 +1885,66 @@ export function tokenEnvName(surface: Surface): string {
 	return `SUBSTRATE_TOKEN_${surface.toUpperCase().replace(/-/g, "_")}`;
 }
 
+/** "swarm-a05-be" → "SUBSTRATE_FABRIC_MODE_SWARM_A05_BE": the fabric mode variable for a surface. */
+export function fabricModeEnvName(surface: Surface): string {
+	return `SUBSTRATE_FABRIC_MODE_${surface.toUpperCase().replace(/-/g, "_")}`;
+}
+
 /**
- * A surface-token configuration that contradicts itself, reported at boot.
- *
- * The message names variables only, never values: it goes to stderr, and a
- * refused credential in a log is still a credential in a log.
+ * The fabric middleware configuration (Identity Fabric W2). Modes are
+ * named per surface; an unknown mode value refuses the boot, as does
+ * any engaged mode without the pinned root fingerprint — both are
+ * operator errors that must surface at boot, not as a silent legacy
+ * fallback at request time. Messages name variables, never values.
  */
-export class ConfigError extends Error {
-	constructor(message: string) {
-		super(message);
-		this.name = "ConfigError";
+export function parseFabricConfig(env: Record<string, string | undefined>): FabricConfig {
+	const modes: Partial<Record<Surface, FabricMode>> = {};
+	for (const surface of SURFACES) {
+		const raw = env[fabricModeEnvName(surface)]?.trim().toLowerCase();
+		if (raw === undefined || raw === "") continue;
+		if (!(FABRIC_MODES as readonly string[]).includes(raw)) {
+			throw new ConfigError(
+				`${fabricModeEnvName(surface)} must be one of ${FABRIC_MODES.join(" | ")}; fix it or unset it (unset is off)`,
+			);
+		}
+		if (raw !== "off") modes[surface] = raw as FabricMode;
 	}
+	const rootFingerprint = env.SUBSTRATE_FABRIC_ROOT_FINGERPRINT?.trim().toLowerCase() || null;
+	if (rootFingerprint !== null && !/^[0-9a-f]{64}$/.test(rootFingerprint)) {
+		throw new ConfigError(
+			"SUBSTRATE_FABRIC_ROOT_FINGERPRINT must be the root key's SHA-256 fingerprint (64 hex characters); fix it or unset it",
+		);
+	}
+	if (Object.keys(modes).length > 0 && rootFingerprint === null) {
+		throw new ConfigError(
+			"a SUBSTRATE_FABRIC_MODE_* is engaged but SUBSTRATE_FABRIC_ROOT_FINGERPRINT is not set: a fabric mode without the pinned root cannot verify anything; set the fingerprint or unset the modes (fail closed)",
+		);
+	}
+	const rawUrl = env.SUBSTRATE_FABRIC_URL?.trim() || "http://127.0.0.1:7460";
+	let parsedUrl: URL;
+	try {
+		parsedUrl = new URL(rawUrl);
+	} catch {
+		throw new ConfigError("SUBSTRATE_FABRIC_URL must be a URL (the fabricd base; loopback by default)");
+	}
+	const hasControlChar = [...rawUrl].some((c) => { const n = c.codePointAt(0) ?? 0; return n <= 0x1f || n === 0x7f; });
+	if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || parsedUrl.username !== "" || parsedUrl.password !== "" || parsedUrl.search !== "" || parsedUrl.hash !== "" || parsedUrl.pathname !== "/" || /[\s\\]/.test(rawUrl) || hasControlChar) {
+		throw new ConfigError("SUBSTRATE_FABRIC_URL must be an origin-only http(s) base URL with no credentials, path, query, or fragment");
+	}
+	// F-8: use the normalized href fetch will parse, never the raw text.
+	const url = parsedUrl.href.replace(/\/+$/, "");
+	if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(parsedUrl.host) && parsedUrl.protocol === "http:") {
+		// F-1: enforce must not trust a plaintext non-loopback fabricd.
+		if (Object.values(modes).includes("enforce")) {
+			throw new ConfigError("SUBSTRATE_FABRIC_URL is non-loopback http while a fabric surface is enforce; use https or loopback");
+		}
+		process.stderr.write("[substrate] warning: SUBSTRATE_FABRIC_URL is non-loopback http; use https or loopback\n");
+	}
+	const operatorOps = (env.SUBSTRATE_FABRIC_OPERATOR_OPS ?? "")
+		.split(",")
+		.map((op) => op.trim())
+		.filter((op) => op.length > 0);
+	return { modes, rootFingerprint, url, operatorOps };
 }
 
 /** The repository scope from the environment. A problem is a boot refusal: a scope that cannot be read must not default to open. */
@@ -1578,19 +1956,30 @@ function repoScopeOrRefuse(env: Record<string, string | undefined>): RepoScope {
 
 /** The memory scope from the environment. A problem is a boot refusal: a registry that cannot be read must not default to ungoverned. */
 // phase-F15:begin
-/** `SUBSTRATE_MEMORY_DIGEST` (off unless exactly `on`) and the optional boot seed `SUBSTRATE_MEMORY_SUBSCRIPTIONS`; a malformed seed refuses the boot. */
+/** `SUBSTRATE_MEMORY_DIGEST` (off unless an `envFlag` on spelling) and the optional boot seed `SUBSTRATE_MEMORY_SUBSCRIPTIONS`; a malformed seed refuses the boot. */
 function memoryDigestOrRefuse(env: Record<string, string | undefined>): MemoryDigestSettings {
 	const parsed = parseSubscriptionSeed(env.SUBSTRATE_MEMORY_SUBSCRIPTIONS, new Date().toISOString());
 	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
-	return { enabled: (env.SUBSTRATE_MEMORY_DIGEST?.trim().toLowerCase() ?? "") === "on", seed: parsed.value };
+	return { enabled: envFlag(env.SUBSTRATE_MEMORY_DIGEST), seed: parsed.value };
 }
 // phase-F15:end
 // phase-F13:begin
-/** `SUBSTRATE_SESSION_SHADOW` (off unless exactly `on`) and the boot seed `SUBSTRATE_SHADOW_GRANTS`; a malformed seed refuses the boot. */
+/** `SUBSTRATE_SESSION_SHADOW` (off unless an `envFlag` on spelling) and the boot seed `SUBSTRATE_SHADOW_GRANTS`; a malformed seed refuses the boot. */
+/** `SUBSTRATE_SESSION_BLOB_DIR`, else `sessions/` under the artefact directory; null with neither. */
+function sessionBlobDirOrRefuse(env: Record<string, string | undefined>): string | null {
+	const named = env.SUBSTRATE_SESSION_BLOB_DIR?.trim();
+	if (named !== undefined && named !== "") {
+		if (!isAbsolute(named)) throw new ConfigError("SUBSTRATE_SESSION_BLOB_DIR must be an absolute directory; fix it or unset it");
+		return named;
+	}
+	const artefacts = artefactsOrRefuse(env);
+	return artefacts.enabled && artefacts.dir !== null ? join(artefacts.dir, "sessions") : null;
+}
+
 function sessionShadowOrRefuse(env: Record<string, string | undefined>): SessionShadowSettings {
 	const parsed = parseShadowGrantSeed(env.SUBSTRATE_SHADOW_GRANTS);
 	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
-	return { enabled: (env.SUBSTRATE_SESSION_SHADOW?.trim().toLowerCase() ?? "") === "on", seed: parsed.value };
+	return { enabled: envFlag(env.SUBSTRATE_SESSION_SHADOW), seed: parsed.value };
 }
 // phase-F13:end
 
@@ -1613,11 +2002,11 @@ function artefactsOrRefuse(env: Record<string, string | undefined>): ArtefactSet
 // phase-F12:end
 
 // phase-F16:begin
-/** `SUBSTRATE_SKILL_LENDING` (off unless `on`, case-insensitive, surrounding whitespace ignored) and the boot seed `SUBSTRATE_SKILL_LENDING_GRANTS`; a malformed seed refuses the boot. */
+/** `SUBSTRATE_SKILL_LENDING` (off unless an `envFlag` on spelling) and the boot seed `SUBSTRATE_SKILL_LENDING_GRANTS`; a malformed seed refuses the boot. */
 function skillLendingOrRefuse(env: Record<string, string | undefined>): SkillLendingSettings {
 	const parsed = parseSkillLendSeed(env.SUBSTRATE_SKILL_LENDING_GRANTS);
 	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
-	return { enabled: (env.SUBSTRATE_SKILL_LENDING?.trim().toLowerCase() ?? "") === "on", seed: parsed.value };
+	return { enabled: envFlag(env.SUBSTRATE_SKILL_LENDING), seed: parsed.value };
 }
 // phase-F16:end
 
@@ -1638,6 +2027,48 @@ function crewPhaseRequiresOrRefuse(env: Record<string, string | undefined>): Map
 	return parsed.value;
 }
 // phase-F34:end
+
+export interface DataplaneSettings {
+	/** On registers the dataplane_* tools, runs the engine's observers and sweeps, and applies migration 75. */
+	readonly enabled: boolean;
+	/** The catalogue surfaces whose features are on; null is every surface. */
+	readonly surfaces: ReadonlySet<FeatureSurface> | null;
+	/** Surfaces whose CI and runner results features act on, beside operators' and the server's own. */
+	readonly runners: ReadonlySet<Surface>;
+	/** The Hindsight version the running release pins, for the planes version check; absent or null pins none. */
+	readonly pinnedHindsightVersion?: string | null;
+}
+
+/** `SUBSTRATE_STEERING_ANONYMOUS`: unset is `off`; anything that is not a mode refuses boot rather than widening or silently closing the door. */
+function steeringAnonymousOrRefuse(env: Record<string, string | undefined>): SteeringAnonymousMode {
+	const mode = steeringAnonymousMode(env[STEERING_ANONYMOUS_ENV]);
+	if (mode === null) throw new ConfigError(`${STEERING_ANONYMOUS_ENV} must be one of ${STEERING_ANONYMOUS_MODES.join(" | ")}; fix it or unset it (unset is off)`);
+	return mode;
+}
+
+/** `SUBSTRATE_DATAPLANE_SURFACES`: comma separated catalogue surfaces. Unset or blank is all; an unknown name refuses boot. */
+function dataplaneSurfacesOrRefuse(raw: string | undefined): ReadonlySet<FeatureSurface> | null {
+	const names = (raw ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name !== "");
+	if (names.length === 0) return null;
+	const known = (name: string): name is FeatureSurface => Object.hasOwn(FEATURE_SURFACES, name);
+	const surfaces = names.filter(known);
+	if (surfaces.length !== names.length) throw new ConfigError(`SUBSTRATE_DATAPLANE_SURFACES names an unknown surface; use ${Object.keys(FEATURE_SURFACES).join(", ")}, or unset it for all`);
+	return new Set(surfaces);
+}
+
+/** `SUBSTRATE_DATAPLANE_RUNNERS`: comma separated surfaces. An unknown, guest or `substrate` name refuses boot. */
+function dataplaneRunnersOrRefuse(raw: string | undefined): ReadonlySet<Surface> {
+	const names = (raw ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name !== "");
+	const runners = SURFACES.filter((surface) => surface !== "substrate" && surface !== ANONYMOUS_SURFACE && !isGuestSurface(surface) && names.includes(surface));
+	if (runners.length !== new Set(names).size) throw new ConfigError("SUBSTRATE_DATAPLANE_RUNNERS names a surface that cannot be a runner; use surface names other than substrate and guests, or unset it");
+	return new Set(runners);
+}
+
+function guestTenantsOrRefuse(env: Record<string, string | undefined>): GuestTenants {
+	const parsed = parseGuestTenants(env);
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it (unset refuses every guest)`);
+	return parsed.value;
+}
 
 function memoryScopeOrRefuse(env: Record<string, string | undefined>): MemoryScopeConfig {
 	const parsed = memoryScopeFromEnv(env);
@@ -1671,6 +2102,9 @@ export function tokenConfig(env: Record<string, string | undefined>): Map<string
 				`${key} names no known surface; remove it or rename it to the SUBSTRATE_TOKEN_<SURFACE> ` +
 					`of the surface its value authenticates as`,
 			);
+		}
+		if (surface === ANONYMOUS_SURFACE && value) {
+			throw new ConfigError(`${key} is not allowed: ${ANONYMOUS_SURFACE} is the surface of a caller with no token; remove it`);
 		}
 		if (!value) continue;
 		for (const entry of new Set(
@@ -1779,6 +2213,11 @@ export function loadRagMachineSettings(env: Record<string, string | undefined> =
 	};
 }
 
+function bankTopologyMode(value: string | undefined): BankTopologyMode {
+	const mode = value?.trim().toLowerCase();
+	return mode === "shadow" || mode === "enforce" ? mode : "off";
+}
+
 /** XFD-76 boot gate: `loadConfig` already refuses `enforce` without a recorded row; this re-checks a hand-built config at boot (index.ts) and wraps the refusal as a {@link ConfigError}. */
 export function assertGreptimeEnforceBoot(config: Pick<SubstrateConfig, "recallGreptimeMode" | "recallGreptimeEvidence">, env: Record<string, string | undefined> = process.env): void {
 	try {
@@ -1860,8 +2299,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		lightrag: lightragFromEnv(env),
 		docsBackend: docsBackendPick.backend,
 		docsBackendRejected: docsBackendPick.rejected,
+		docsBackendDefaulted: !env.SUBSTRATE_DOCS_BACKEND?.trim() || docsBackendPick.rejected !== null,
 		lightragQueryModeRejected: resolveLightragQueryMode(env).rejected,
 		tei: teiFromEnv(env),
+		docsGraph: docsGraphFromEnv(env),
 		databend: databendFromEnv(env),
 		databendFreshnessS: boundedInt(env.SUBSTRATE_DATABEND_FRESHNESS_S, DEFAULT_DATABEND_FRESHNESS_S, 60, 2_592_000),
 		warehouseBrief: warehouseBriefFromEnv(env),
@@ -1884,7 +2325,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 				.map((token) => token.trim())
 				.filter((token) => token.length > 0),
 		),
-		allowDeduplicatingLedger: /^(1|true|yes)$/i.test(env.SUBSTRATE_ALLOW_DEDUPLICATING_LEDGER?.trim() ?? ""),
+		operatorScopes: readOperatorScopes(env.SUBSTRATE_OPERATOR_SCOPES),
+		allowDeduplicatingLedger: envFlag(env.SUBSTRATE_ALLOW_DEDUPLICATING_LEDGER),
 		memoryReviewTokens: readReviewTokens(env.SUBSTRATE_MEMORY_REVIEW_TOKENS),
 		memoryGrants: parseGrants(env.SUBSTRATE_MEMORY_GRANTS, (message) =>
 			process.stderr.write(`[substrate] ${message}\n`),
@@ -1897,6 +2339,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		desktopIgnored: desktopNames.filter((name) => !isKnownDesktopSurface(name)),
 		desktopDirRejected: desktopDirRaw !== "" && !desktopDirRaw.startsWith("/") ? desktopDirRaw : null,
 		solana: readSolana(env),
+		evmAnchor: bootEvmAnchor(env),
+		zkProof: readZkProof(env),
+		soonAnchor: readSoonAnchor(env),
 		verifyTimeoutMs: Number.isFinite(Number(env.SUBSTRATE_VERIFY_TIMEOUT_MS)) && Number(env.SUBSTRATE_VERIFY_TIMEOUT_MS) > 0
 			? Number(env.SUBSTRATE_VERIFY_TIMEOUT_MS)
 			: 30_000,
@@ -1912,37 +2357,42 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		cacheSwr: cacheSwrOr(env.SUBSTRATE_CACHE_SWR),
 		cacheSwrWindowS: Math.min(300, positiveOr(env.SUBSTRATE_CACHE_SWR_WINDOW_S, 30)),
 		// phase-113a:begin (v117 phase 113, recall intelligence; off by default)
-		recallFeedback: (env.SUBSTRATE_RECALL_FEEDBACK?.trim().toLowerCase() ?? "") === "on",
+		recallFeedback: envFlag(env.SUBSTRATE_RECALL_FEEDBACK),
 		// phase-113g:begin
 		recallGreptime: recallGreptimeMode !== "off",
 		recallGreptimeMode,
 		recallGreptimeEvidence: greptimeEvidenceRow(env.SUBSTRATE_RECALL_GREPTIME_EVIDENCE) ?? undefined,
 		// phase-113g:end
 		// phase-121e:begin
-		recallReplay: (env.SUBSTRATE_RECALL_REPLAY?.trim().toLowerCase() ?? "") === "on",
+		recallReplay: envFlag(env.SUBSTRATE_RECALL_REPLAY),
 		// phase-121e:end
 		recallBandit: recallBanditOr(env.SUBSTRATE_RECALL_BANDIT),
 		recallBanditFloor: unitIntervalOr(env.SUBSTRATE_RECALL_BANDIT_FLOOR, 0.05),
 		recallBanditMinSamples: nonNegativeOr(env.SUBSTRATE_RECALL_BANDIT_MIN_SAMPLES, 30),
 		// phase-113a:end
 		// phase-116c:begin (v117 phase 116, recall decay; off by default)
-		recallDecay: (env.SUBSTRATE_RECALL_DECAY?.trim().toLowerCase() ?? "") === "on",
+		recallDecay: envFlag(env.SUBSTRATE_RECALL_DECAY),
+		bankTopology: bankTopologyMode(env.HINDSIGHT_BANK_TOPOLOGY),
 		// phase-F37:begin
-		phaseRetrieval: (env.SUBSTRATE_PHASE_RETRIEVAL?.trim().toLowerCase() ?? "") === "on",
+		phaseRetrieval: envFlag(env.SUBSTRATE_PHASE_RETRIEVAL),
 		// phase-F37:end
 		// phase-F5:begin
 		memoryCourt: parseCourtMode(env.SUBSTRATE_MEMORY_COURT),
+		// identity-fabric W2: the fabric middleware configuration (all modes off unless set).
+		fabric: parseFabricConfig(env),
 		// phase-F5:end
 		// phase-F2:begin
 		blackboard: parseBlackboardMode(env.SUBSTRATE_BLACKBOARD),
 		deltaRooms: parseDeltaRoomsConfig(env),
+		guests: guestTenantsOrRefuse(env),
 		huddle: parseHuddleMode(env.SUBSTRATE_HUDDLE),
+		huddleRecall: parseHuddleMode(env.SUBSTRATE_HUDDLE_RECALL) === "on",
 		// phase-F2:end
 		// phase-F6:begin
 		capabilityRouting: capabilityRoutingOrRefuse(env),
 		// phase-F6:end
 		// phase-F18:begin
-		planningCoedit: (env.SUBSTRATE_PLANNING_COEDIT?.trim().toLowerCase() ?? "") === "on",
+		planningCoedit: envFlag(env.SUBSTRATE_PLANNING_COEDIT),
 		// phase-F18:end
 		// phase-F21:begin
 		loopCheckpoint: parseCheckpointMode(env.SUBSTRATE_LOOP_CHECKPOINT),
@@ -1954,7 +2404,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		eventIdDeterministic: eventIdDeterministicFromEnv(env.SUBSTRATE_EVENT_ID),
 		// phase-G4:end
 		// phase-G16:begin
-		eventBatch: (env.SUBSTRATE_EVENT_BATCH?.trim().toLowerCase() ?? "") === "on",
+		eventBatch: envFlag(env.SUBSTRATE_EVENT_BATCH),
 		// phase-G16:end
 		// phase-G13:begin
 		eventGate: parseEventGateMode(env.SUBSTRATE_EVENT_GATE),
@@ -1988,6 +2438,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-J5:end
 		// phase-J6:begin
 		diffRisk: diffRiskFromEnv(env.SUBSTRATE_DIFF_RISK),
+		insights: insightsFromEnv(env.SUBSTRATE_INSIGHTS),
 		// phase-J6:end
 		// phase-J3:begin
 		loopReplay: loopReplayFromEnv(env.SUBSTRATE_LOOP_REPLAY),
@@ -2041,10 +2492,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		leaseFence: parseFenceMode(env.SUBSTRATE_LEASE_FENCE),
 		// phase-F23:end
 		// phase-F8:begin
-		governedForget: (env.SUBSTRATE_GOVERNED_FORGET?.trim().toLowerCase() ?? "") === "on",
+		governedForget: envFlag(env.SUBSTRATE_GOVERNED_FORGET),
 		// phase-F8:end
 		// phase-F4:begin
-		handoffV2: (env.SUBSTRATE_HANDOFF_V2?.trim().toLowerCase() ?? "") === "on",
+		handoffV2: envFlag(env.SUBSTRATE_HANDOFF_V2),
 		// phase-F4:end
 		// phase-F12:begin
 		artefacts: artefactsOrRefuse(env),
@@ -2057,11 +2508,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F9:end
 		// phase-116c:end
 		// phase-116a:begin (v117 phase 116; off by default)
-		cacheAdaptive: (env.SUBSTRATE_CACHE_ADAPTIVE?.trim().toLowerCase() ?? "") === "on",
-		predictivePrefetch: (env.SUBSTRATE_RECALL_PREFETCH?.trim().toLowerCase() ?? "") === "on",
+		cacheAdaptive: envFlag(env.SUBSTRATE_CACHE_ADAPTIVE),
+		predictivePrefetch: envFlag(env.SUBSTRATE_RECALL_PREFETCH),
 		// phase-116a:end
 		// phase-117b:begin (v117 phase 117, MF29 anomaly detection; off by default)
-		anomalyDetect: (env.SUBSTRATE_ANOMALY_DETECT?.trim().toLowerCase() ?? "") === "on",
+		anomalyDetect: envFlag(env.SUBSTRATE_ANOMALY_DETECT),
 		// phase-117b:end
 		dragonflyGate: dragonflyGateOr(env.SUBSTRATE_DRAGONFLY_GATE),
 		cachePreload,
@@ -2070,7 +2521,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// v1.6 phase 57c
 		contextualRecall: loadContextualRecallSettings(env),
 		// MF7 / MF10: the recall intent router and causal enrichment, both off unless on
-		recallRouting: { intent: toggleOn(env.SUBSTRATE_RECALL_INTENT), causal: toggleOn(env.SUBSTRATE_RECALL_CAUSAL) },
+		recallRouting: { intent: envFlag(env.SUBSTRATE_RECALL_INTENT), causal: envFlag(env.SUBSTRATE_RECALL_CAUSAL) },
 		// uplift-2 R5
 		ledger: loadLedgerSettings(env),
 		// uplift-4 S2
@@ -2102,11 +2553,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 			banksSet: (env.HINDSIGHT_BANKS?.trim() ?? "") !== "",
 		},
 		// uplift-2 R6
+		// Exact, not envFlag: this switch enables deletion.
 		docsPruneSuperseded: (env.SUBSTRATE_DOCS_PRUNE_SUPERSEDED?.trim() ?? "") === "1",
 		corpus: loadCorpusSettings(env),
+		corpusMirrorDir: corpusMirrorDirOf(env),
 		fabricDataplane: loadFabricDataplaneSettings(env),
 		extraPlanes: loadExtraPlaneSettingsForBoot(env),
 		superset: loadSupersetSettingsForBoot(env),
+		spacetime: loadSpacetimeSettingsForBoot(env),
+		spacetimeControl: loadSpacetimeControlSettingsForBoot(env),
 		cloudPlanes: loadCloudPlaneSettingsForBoot(env, dbEndpoints.cloudSuffixes),
 		recallEnhance: loadRecallEnhanceSettingsForBoot(env),
 		cognition: loadCognitionSettingsForBoot(env),
@@ -2115,8 +2570,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F3:begin
 		memoryPush: memoryPushFromEnv(env),
 		// phase-F3:end
-		// v1.7 phase 65: on unless the flag names another value. Unset or empty is on; `off` and any other word are off.
-		planningHashStore: ["", "on"].includes((env.SUBSTRATE_PLANNING_HASH_STORE?.trim() ?? "").toLowerCase()),
+		// v1.7 phase 65: on unless the flag names another value. Unset or empty is on, as is any `envFlag` on spelling; every other word is off.
+		planningHashStore: !env.SUBSTRATE_PLANNING_HASH_STORE?.trim() || envFlag(env.SUBSTRATE_PLANNING_HASH_STORE),
 		docsReflect: loadDocsReflectSettings(env),
 		reconcile: loadReconcileSettings(env),
 		docsSlo: loadSloThresholds(env),
@@ -2136,7 +2591,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		realmStateDir: typeof env.SUBSTRATE_REALM_STATE_DIR === "string" && env.SUBSTRATE_REALM_STATE_DIR.trim() !== "" ? env.SUBSTRATE_REALM_STATE_DIR.trim() : null,
 		...hashVersionFromEnv(env.SUBSTRATE_HASH_VERSION),
 		...memoryLifecycleFromEnv(env.SUBSTRATE_MEMORY_LIFECYCLE),
-		memoryReflect: (env.SUBSTRATE_MEMORY_REFLECT?.trim().toLowerCase() ?? "") === "on",
+		memoryReflect: envFlag(env.SUBSTRATE_MEMORY_REFLECT),
 		memoryContradictions: parseContradictionMode(env.SUBSTRATE_MEMORY_CONTRADICTIONS),
 		memoryAdmission: parseWriteAdmissionMode(env.SUBSTRATE_MEMORY_ADMISSION),
 		writeGuard: loadWriteGuardForBoot(env),
@@ -2144,9 +2599,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-117c:begin
 		lessons: parseLessonsMode(env.SUBSTRATE_LESSONS),
 		// phase-117c:end
+		claudeMem: claudeMemSettingsFromEnv(env),
 		// phase-117a:begin (v117 phase 117A; off by default)
-		memoryHealth: (env.SUBSTRATE_MEMORY_HEALTH?.trim().toLowerCase() ?? "") === "on",
-		canaryGolden: (env.SUBSTRATE_CANARY_GOLDEN?.trim().toLowerCase() ?? "") === "on",
+		memoryHealth: envFlag(env.SUBSTRATE_MEMORY_HEALTH),
+		canaryGolden: envFlag(env.SUBSTRATE_CANARY_GOLDEN),
 		canaryGoldenFile: env.SUBSTRATE_CANARY_GOLDEN_FILE?.trim() || null,
 		// phase-117a:end
 		// uplift-5 S5a
@@ -2157,13 +2613,17 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		memoryScope: memoryScopeOrRefuse(env),
 		// phase-F1:begin
 		presence: presenceFromEnv(env),
+		workDrift: workDriftFromEnv(env),
+		nudges: nudgeModeOrRefuse(env),
 		// phase-F1:end
 		// phase-F13:begin
 		sessionShadow: sessionShadowOrRefuse(env),
+		sessionBlobDir: sessionBlobDirOrRefuse(env),
 		// phase-F13:end
 		// phase-F11:begin
 		steeringMessaging: steeringMessagingFromEnv(env),
 		// phase-F11:end
+		steeringAnonymous: steeringAnonymousOrRefuse(env),
 		// phase-F24:begin
 		steeringPhases: steeringPhasesFromEnv(env),
 		// phase-F24:end
@@ -2175,7 +2635,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F15:end
 		// Phase 68
 		worktreeRegistry: {
-			mode: (env.SUBSTRATE_WORKTREE_REGISTRY?.trim().toLowerCase() ?? "") === "on" ? "on" : "off",
+			mode: envFlag(env.SUBSTRATE_WORKTREE_REGISTRY) ? "on" : "off",
 			ttlS: boundedInt(env.SUBSTRATE_WORKTREE_REGISTRY_TTL_S, DEFAULT_WORKTREE_REGISTRY_TTL_S, 60, 31_536_000),
 			idleDays: positiveNumberOr(env.SUBSTRATE_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_IDLE_DAYS),
 		},
@@ -2183,7 +2643,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		...sloCheckpointFromEnv(env.SUBSTRATE_SLO_CHECKPOINT, probes),
 		sloCheckpointS: boundedInt(env.SUBSTRATE_SLO_CHECKPOINT_S, 60, 0, 86_400),
 		sloNotify: {
-			enabled: (env.SUBSTRATE_SLO_NOTIFY?.trim() ?? "") === "1",
+			enabled: envFlag(env.SUBSTRATE_SLO_NOTIFY),
 			intervalS: boundedInt(env.SUBSTRATE_SLO_NOTIFY_S, 60, 5, 86_400),
 			sustainS: boundedInt(env.SUBSTRATE_SLO_NOTIFY_SUSTAIN_S, 300, 0, 86_400),
 			webhookUrl: /^https?:\/\//i.test(sloWebhookUrl) ? sloWebhookUrl : null,
@@ -2219,17 +2679,26 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		steeringAuditTable: steeringAuditTableEnabled(env),
 		steeringRegistered: steeringToolsRegistered(env),
 		// Historical schema selection, authoritative live lease, long-poll bound and public brief sections.
-		steeringSessionsTable: toggleOn(env.SUBSTRATE_STEERING_SESSIONS_TABLE),
-		// MF21 memory receipts: on only when the value is exactly `on` (case- and space-insensitive); unset is off.
-		memoryReceipts: env.SUBSTRATE_MEMORY_RECEIPTS?.trim().toLowerCase() === "on",
-		recallAnchorProof: env.SUBSTRATE_RECALL_ANCHOR_PROOF?.trim().toLowerCase() === "on",
-		recallAsOf: env.SUBSTRATE_RECALL_AS_OF?.trim().toLowerCase() === "on",
+		steeringSessionsTable: envFlag(env.SUBSTRATE_STEERING_SESSIONS_TABLE),
+		// MF21 memory receipts: off unless an `envFlag` on spelling.
+		memoryReceipts: envFlag(env.SUBSTRATE_MEMORY_RECEIPTS),
+		toolReceipts: envFlag(env.SUBSTRATE_TOOL_RECEIPTS),
+		dataplane: { enabled: envFlag(env.SUBSTRATE_DATAPLANE), surfaces: dataplaneSurfacesOrRefuse(env.SUBSTRATE_DATAPLANE_SURFACES), runners: dataplaneRunnersOrRefuse(env.SUBSTRATE_DATAPLANE_RUNNERS), pinnedHindsightVersion: env.SUBSTRATE_HINDSIGHT_PINNED_VERSION?.trim() || null },
+		loopRetryHold: recallBanditOr(env.SUBSTRATE_LOOP_RETRY_HOLD),
+		loopBudgetHold: recallBanditOr(env.SUBSTRATE_LOOP_BUDGET_HOLD),
+		planningWriteGate: recallBanditOr(env.SUBSTRATE_PLANNING_WRITE_GATE),
+		planningLandingGate: recallBanditOr(env.SUBSTRATE_PLANNING_LANDING_GATE),
+		contextWindow: envFlag(env.SUBSTRATE_CONTEXT_WINDOW),
+		bankTree: bankTopologyMode(env.SUBSTRATE_BANK_TREE),
+		recallAnchorProof: envFlag(env.SUBSTRATE_RECALL_ANCHOR_PROOF),
+		recallAsOf: envFlag(env.SUBSTRATE_RECALL_AS_OF),
 		liveSessionLeaseS: clampedIntOr(env.SUBSTRATE_LIVE_SESSION_LEASE_S, { min: 60, max: 86_400, fallback: 3_600 }),
 		steeringWaitMaxMs: boundedInt(env.SUBSTRATE_STEERING_WAIT_MAX_MS, 30_000, 1_000, 120_000),
-		briefSessions: toggleOn(env.SUBSTRATE_BRIEF_SESSIONS),
-		andaSleep: toggleOn(env.SUBSTRATE_ANDA_SLEEP),
-		andaBrief: toggleOn(env.SUBSTRATE_ANDA_BRIEF),
-		sessionSnapshot: toggleOn(env.SUBSTRATE_SESSION_SNAPSHOT),
+		briefSessions: envFlag(env.SUBSTRATE_BRIEF_SESSIONS),
+		andaSleep: envFlag(env.SUBSTRATE_ANDA_SLEEP),
+		andaWriteJournal: envFlag(env.SUBSTRATE_ANDA_WRITE_JOURNAL),
+		andaBrief: envFlag(env.SUBSTRATE_ANDA_BRIEF),
+		sessionSnapshot: envFlag(env.SUBSTRATE_SESSION_SNAPSHOT),
 		// Phase 58 (live steering): the acknowledgement deadline and the expiry sweep interval. Environment only; a bad value is a typed result.
 		steeringExpiry: loadSteeringExpirySettings(env),
 		// Phase 58: the durable observer baseline directory and the liveness interval. Environment only; a bad value is a typed result.
@@ -2437,7 +2906,7 @@ function nonNegativeOr(raw: string | undefined, fallback: number): number {
 }
 
 // phase-113a:begin
-/** `SUBSTRATE_RECALL_BANDIT` (MF8): `shadow` or `enforce`, case- and space-insensitive; anything else, blank included, is `off`. */
+/** An `off|shadow|enforce` switch (MF8's and the gates'): `shadow` or `enforce`, case- and space-insensitive; anything else, blank included, is `off`. */
 function recallBanditOr(raw: string | undefined): "off" | "shadow" | "enforce" {
 	const value = raw?.trim().toLowerCase();
 	return value === "shadow" || value === "enforce" ? value : "off";
@@ -2518,14 +2987,22 @@ export interface FabricDataplaneSettings {
 	r2BudgetAlert: boolean;
 	/** `SUBSTRATE_LEDGER_DIVERGENCE=on`: the anchor divergence detector compares an hour's heads and alerts on a mismatch. */
 	ledgerDivergence: boolean;
+	/** `SUBSTRATE_CONSUMER_LAG_ALERT=on`: the consumer lag monitor (FR-15b) reads every stream's consumers and alerts on a lagging one. */
+	consumerLagAlert: boolean;
+	/** `SUBSTRATE_CONSOLIDATION_WATCH=on`: the consolidation watch (FR-27) reads each bank's failed consolidation counts, retries on a bounded policy and alerts on terminal failure. */
+	consolidationWatch: boolean;
+	/** `SUBSTRATE_CONSUMER_LAG_THRESHOLD`: the backlog at or above which a consumer counts as lagging. */
+	consumerLagThreshold: number;
+	/** `SUBSTRATE_CONSUMER_LAG_COOLDOWN_S`, in milliseconds: one lag alert per consumer per cooldown. */
+	consumerLagCooldownMs: number;
 }
 
-const NATS_LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
+const LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
 
-/** A loopback NATS host, by the same rule `db-endpoints.ts` classifies: `localhost`, `[::1]` or a `127.x.x.x` address. */
-function isNatsLoopbackHost(hostname: string): boolean {
+/** A loopback host, by the same rule `db-endpoints.ts` classifies: `localhost`, `[::1]` or a `127.x.x.x` address. */
+function isLoopbackHost(hostname: string): boolean {
 	const host = hostname.toLowerCase();
-	return host === "localhost" || host === "[::1]" || host === "::1" || NATS_LOOPBACK_IPV4.test(host);
+	return host === "localhost" || host === "[::1]" || host === "::1" || LOOPBACK_IPV4.test(host);
 }
 
 /**
@@ -2538,7 +3015,7 @@ function natsUrlFrom(raw: string | undefined): string | null {
 	try {
 		const url = new URL(trimmed);
 		if (url.hostname === "" || (url.protocol !== "nats:" && url.protocol !== "tls:")) return null;
-		if (url.protocol === "nats:" && !isNatsLoopbackHost(url.hostname)) return null;
+		if (url.protocol === "nats:" && !isLoopbackHost(url.hostname)) return null;
 		return trimmed;
 	} catch {
 		return null;
@@ -2549,6 +3026,16 @@ function natsUrlFrom(raw: string | undefined): string | null {
 function loadWriteGuardForBoot(env: Record<string, string | undefined>): WriteGuardMode {
 	try {
 		return parseWriteGuardMode(env.SUBSTRATE_WRITE_GUARD);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
+	}
+}
+
+/** `SUBSTRATE_NUDGES`; an unknown value refuses boot, naming the variable only. */
+function nudgeModeOrRefuse(env: Record<string, string | undefined>): NudgeMode {
+	try {
+		return parseNudgeMode(env.SUBSTRATE_NUDGES);
 	} catch (cause) {
 		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
 		throw cause;
@@ -2588,6 +3075,24 @@ function loadGpcSettingsForBoot(env: Record<string, string | undefined>): GpcSet
 function loadExtraPlaneSettingsForBoot(env: Record<string, string | undefined>): ExtraPlaneSettings {
 	try {
 		return loadExtraPlaneSettings(env);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
+	}
+}
+
+function loadSpacetimeSettingsForBoot(env: Record<string, string | undefined>): SpacetimeSettings | null {
+	try {
+		return loadSpacetimeSettings(env);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
+	}
+}
+
+function loadSpacetimeControlSettingsForBoot(env: Record<string, string | undefined>): SpacetimeControlSettings | null {
+	try {
+		return loadSpacetimeControlSettings(env);
 	} catch (cause) {
 		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
 		throw cause;
@@ -2636,15 +3141,19 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 		natsUrl,
 		natsStreamMaxBytes,
 		natsStream: env.SUBSTRATE_NATS_STREAM?.trim() || null,
-		fabricOutbox: (env.SUBSTRATE_FABRIC_OUTBOX?.trim().toLowerCase() ?? "") === "on",
-		fabricConsumer: (env.SUBSTRATE_FABRIC_CONSUMER?.trim().toLowerCase() ?? "") === "on",
+		fabricOutbox: envFlag(env.SUBSTRATE_FABRIC_OUTBOX),
+		fabricConsumer: envFlag(env.SUBSTRATE_FABRIC_CONSUMER),
 		subjectRegistryFile: env.SUBSTRATE_FABRIC_REGISTRY_FILE?.trim() || null,
-		ledgerArchiveGate: (env.SUBSTRATE_LEDGER_ARCHIVE_GATE?.trim().toLowerCase() ?? "") === "on",
+		ledgerArchiveGate: envFlag(env.SUBSTRATE_LEDGER_ARCHIVE_GATE),
 		ledgerArchiveBucket: env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET.trim() : null,
 		ledgerArchivePrefix: env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX.trim() : "ledger-archive/",
 		r2: loadR2SettingsForBoot(env),
-		r2BudgetAlert: (env.SUBSTRATE_R2_BUDGET_ALERT?.trim().toLowerCase() ?? "") === "on",
-		ledgerDivergence: (env.SUBSTRATE_LEDGER_DIVERGENCE?.trim().toLowerCase() ?? "") === "on",
+		r2BudgetAlert: envFlag(env.SUBSTRATE_R2_BUDGET_ALERT),
+		ledgerDivergence: envFlag(env.SUBSTRATE_LEDGER_DIVERGENCE),
+		consumerLagAlert: envFlag(env.SUBSTRATE_CONSUMER_LAG_ALERT),
+		consolidationWatch: envFlag(env.SUBSTRATE_CONSOLIDATION_WATCH),
+		consumerLagThreshold: boundedInt(env.SUBSTRATE_CONSUMER_LAG_THRESHOLD, CONSUMER_LAG_THRESHOLD, 1, 10_000_000),
+		consumerLagCooldownMs: boundedInt(env.SUBSTRATE_CONSUMER_LAG_COOLDOWN_S, CONSUMER_LAG_COOLDOWN_MS / 1000, 60, 604_800) * 1000,
 	};
 }
 
@@ -2657,9 +3166,18 @@ export async function bootFabricDataplane(settings: FabricDataplaneSettings, sta
 	await start(settings.natsUrl);
 }
 
+/** The same directory the corpus watcher (`cli/corpus/watch-settings.ts`) writes by default; a relative `XDG_STATE_HOME` is ignored. */
+function corpusMirrorDirOf(env: Record<string, string | undefined>): string {
+	const set = env.SUBSTRATE_CORPUS_MIRROR_DIR?.trim();
+	if (set) return set;
+	const xdg = env.XDG_STATE_HOME?.trim();
+	const state = xdg?.startsWith("/") ? xdg : join(env.HOME?.trim() || homedir(), ".local", "state");
+	return join(state, "substrate", "corpus-mirrors");
+}
+
 export function loadCorpusSettings(env: Record<string, string | undefined>): CorpusSettings {
 	return {
-		enabled: (env.SUBSTRATE_CORPUS?.trim().toLowerCase() ?? "") === "on",
+		enabled: envFlag(env.SUBSTRATE_CORPUS),
 		concurrency: clampedIntOr(env.SUBSTRATE_CORPUS_CONCURRENCY, CORPUS_CONCURRENCY_BOUNDS),
 		batchDocs: clampedIntOr(env.SUBSTRATE_CORPUS_BATCH_DOCS, CORPUS_BATCH_DOCS_BOUNDS),
 		batchBytes: clampedIntOr(env.SUBSTRATE_CORPUS_BATCH_BYTES, CORPUS_BATCH_BYTES_BOUNDS),
@@ -2688,7 +3206,7 @@ export const DOCS_GAP_SCORE_DEFAULT = 0.2;
 export function loadDocsReflectSettings(env: Record<string, string | undefined>): DocsReflectSettings {
 	const rerank = env.SUBSTRATE_DOCS_RERANK?.trim().toLowerCase() ?? "";
 	return {
-		telemetry: (env.SUBSTRATE_DOCS_TELEMETRY?.trim().toLowerCase() ?? "") === "on",
+		telemetry: envFlag(env.SUBSTRATE_DOCS_TELEMETRY),
 		retentionDays: clampedIntOr(env.SUBSTRATE_DOCS_TELEMETRY_RETENTION_DAYS, DOCS_TELEMETRY_RETENTION_BOUNDS),
 		rerank: rerank === "shadow" || rerank === "on" ? rerank : "off",
 		gapScore: unitIntervalOr(env.SUBSTRATE_DOCS_GAP_SCORE, DOCS_GAP_SCORE_DEFAULT),
@@ -2983,6 +3501,8 @@ export function loadAdmissionSettings(env: Record<string, string | undefined>): 
 	) as Record<AdmissionClass, BucketLimit>;
 	const overrides: AdmissionSettings["overrides"] = {};
 	for (const surface of SURFACES) {
+		// Anonymous callers draw on the one `anonymous` bucket below; a per-class override for them would never be read.
+		if (surface === ANONYMOUS_SURFACE) continue;
 		// `grok-bot` → `GROK_BOT`, the spelling `SUBSTRATE_TOKEN_*` already uses.
 		const spelled = surface.toUpperCase().replace(/-/g, "_");
 		for (const klass of ADMISSION_CLASSES) {
@@ -3049,7 +3569,7 @@ export interface DbEndpointSettings {
 	tei?: EndpointClass;
 	/** The class of `DATABEND_URL` (ADR 0016), present only when it is set. Held apart: the warehouse is not a database plane. */
 	databend?: EndpointClass;
-	/** The class of the chosen Anda URL (`ANDA_NEXUS_URL`, else `ANDA_BRAIN_URL`), present only when one is set. Held apart: Anda is not a database plane. */
+	/** The class of `ANDA_NEXUS_URL`, present only when it is set. Held apart: Anda is not a database plane. */
 	anda?: EndpointClass;
 	/** The class of `HINDSIGHT_URL`, present only when it is set. Report-only: never refuses boot. */
 	hindsight?: EndpointClass;
@@ -3163,14 +3683,19 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 			);
 		}
 	}
-	const chosenAndaUrl = andaUrlFrom(env);
-	if (chosenAndaUrl) {
-		refuseCloudUrl(chosenAndaUrl.variable, chosenAndaUrl.url, cloudSuffixes, false);
-		const andaClass = classifyEndpoint("anda", chosenAndaUrl.url, allow, cloudSuffixes);
-		result.anda = andaClass;
+	// Both Anda endpoints carry memory text, so both pass the same checks; the reported class is the Nexus's.
+	for (const [variable, raw] of [
+		["ANDA_NEXUS_URL", env.ANDA_NEXUS_URL],
+		["ANDA_BRAIN_URL", env.ANDA_BRAIN_URL],
+	] as const) {
+		const url = andaUrl(raw);
+		if (url === null) continue;
+		refuseCloudUrl(variable, url, cloudSuffixes, false);
+		const andaClass = classifyEndpoint("anda", url, allow, cloudSuffixes);
+		if (variable === "ANDA_NEXUS_URL") result.anda = andaClass;
 		if (policy === "enforce" && andaClass === "direct") {
 			throw new ConfigError(
-				`${chosenAndaUrl.variable} is a direct endpoint, which SUBSTRATE_DB_ENDPOINT_POLICY=enforce refuses; ` +
+				`${variable} is a direct endpoint, which SUBSTRATE_DB_ENDPOINT_POLICY=enforce refuses; ` +
 					"point it at a loopback forwarder, or list its host:port in SUBSTRATE_DB_PROXY_ALLOW",
 			);
 		}
@@ -3302,6 +3827,38 @@ export function surfaceForToken(config: SubstrateConfig, authorization: string |
 	return match === undefined ? null : config.tokens.get(match) ?? null;
 }
 
+/** Parse `SUBSTRATE_OPERATOR_SCOPES`: `surface=op1,op2;surface2=op3`. Malformed entries are dropped, never fatal. */
+export function readOperatorScopes(raw: string | undefined): Map<string, Set<string>> {
+	const scopes = new Map<string, Set<string>>();
+	for (const entry of (raw ?? "").split(";")) {
+		const eq = entry.indexOf("=");
+		if (eq <= 0) continue;
+		const surface = entry.slice(0, eq).trim();
+		const operations = new Set(entry.slice(eq + 1).split(",").map((op) => op.trim()).filter((op) => op.length > 0));
+		if (surface.length > 0 && operations.size > 0) scopes.set(surface, operations);
+	}
+	return scopes;
+}
+
+/** The operator scope configured for a surface, or undefined when the surface's operator authority is unscoped. */
+export function operatorScopeFor(config: SubstrateConfig, surface: string | null): Set<string> | undefined {
+	return surface === null ? undefined : config.operatorScopes.get(surface);
+}
+
+/**
+ * Operator authority for one operation (FR-19). An unscoped operator surface
+ * keeps authority for every operation, exactly as {@link isOperator} has always
+ * answered; a scoped surface holds it only for its named operations, and for
+ * nothing else — a scoped credential presented for an unmapped route (operation
+ * undefined) is not an operator there either.
+ */
+export function isOperatorFor(config: SubstrateConfig, authorization: string | null, operation: string | undefined): boolean {
+	if (!isOperator(config, authorization)) return false;
+	const scope = operatorScopeFor(config, surfaceForToken(config, authorization));
+	if (scope === undefined) return true;
+	return operation !== undefined && scope.has(operation);
+}
+
 /**
  * Whether this request may take a node off its holder.
  *
@@ -3334,7 +3891,7 @@ export function isOperator(config: SubstrateConfig, authorization: string | null
 	// bridge must not turn that 401 into `force` with no named surface.
 	// `isSwarmSurface(undefined)` is false, which is how that bearer used to pass.
 	if (named === undefined) return config.tokens.size === 0;
-	return !isSwarmSurface(named) && named !== "substrate";
+	return !isSwarmSurface(named) && !isGuestSurface(named) && named !== "substrate";
 }
 
 /**
@@ -3379,6 +3936,27 @@ export function isReviewToken(config: SubstrateConfig, token: string | undefined
 	return trimmed.length > 0 && configuredMatch(config.memoryReviewTokens, trimmed) !== undefined;
 }
 
+/** The boot warning for an operator token that names no surface; exported so tests key on it, not its wording. */
+export const STRANDED_OPERATOR_TOKEN_WARNING =
+	"an operator token is not also a SUBSTRATE_TOKEN_* surface token, so it cannot authenticate at all; " +
+	"operator authority is an attribute of a surface token";
+
+/** The boot warning for operator tokens with no surface tokens at all; exported so tests key on it, not its wording. */
+export const ANONYMOUS_OPERATOR_TOKEN_WARNING =
+	"operator tokens are set but no SUBSTRATE_TOKEN_* surface token is, so every caller is accepted " +
+	"unauthenticated and attributed by its own payload. The operator tokens do work — they gate a forced " +
+	"release — but nothing else is gated at all.";
+
+/**
+ * The boot warning for an operator entry with whitespace inside it (F-43); exported so tests key on it, not its wording.
+ * Such an entry grants `force` to none of its parts, and replacing the whitespace with commas grants each part `force`:
+ * a privilege expansion that needs the owner's approval under the FR-23 census in `docs/coordination.md`.
+ */
+export const WHITESPACE_OPERATOR_ENTRY_WARNING =
+	"SUBSTRATE_OPERATOR_TOKENS holds an entry with whitespace inside it; it is one entry and grants `force` to none of " +
+	"its parts. Do not replace the whitespace with commas to fix it: that grants `force` to each part, which needs the " +
+	"repository owner's approval under the FR-23 census in docs/coordination.md. Until then, remove the entry or leave it.";
+
 /**
  * Configuration that will not do what the operator intended, reported at boot.
  *
@@ -3405,6 +3983,15 @@ export function configWarnings(config: SubstrateConfig): string[] {
 	// Before the early return too: a refused RPC URL stops anchoring and verify on every deployment.
 	if (config.solana.problem) {
 		warnings.push(`anchoring and the verify read-back are refused until SOLANA_RPC_URL is fixed: ${config.solana.problem}`);
+	}
+	if (config.evmAnchor !== null && config.evmAnchor.problem !== null) {
+		warnings.push(`chain B anchoring is not used until its configuration is fixed: ${config.evmAnchor.problem}`);
+	}
+	if (config.zkProof !== null && config.zkProof.problem !== null) {
+		warnings.push(`zk proofs are not used until their configuration is fixed: ${config.zkProof.problem}`);
+	}
+	if (config.soonAnchor !== null && config.soonAnchor.problem !== null) {
+		warnings.push(`the SOON witness is not used until its configuration is fixed: ${config.soonAnchor.problem}`);
 	}
 	// Named by variable, rule and field path only: the value never reaches the log.
 	if (config.solana.signerSetProblem !== null) {
@@ -3436,22 +4023,29 @@ export function configWarnings(config: SubstrateConfig): string[] {
 				"but rotate it to a longer one",
 		);
 	}
+	for (const surface of config.operatorScopes.keys()) {
+		if (!operatorSurfaces(config).has(surface as Surface)) {
+			warnings.push(
+				`SUBSTRATE_OPERATOR_SCOPES scopes ${surface}, which is not an operator surface; the scope does nothing ` +
+					"until that surface's token is also listed in SUBSTRATE_OPERATOR_TOKENS.",
+			);
+		}
+	}
+
 	if (config.operatorTokens.size === 0) return warnings;
 
+	// Before the anonymous early return, so every deployment hears it. Named by variable, never by token.
+	if ([...config.operatorTokens].some((token) => /\s/.test(token))) {
+		warnings.push(WHITESPACE_OPERATOR_ENTRY_WARNING);
+	}
+
 	if (config.allowAnonymous && config.tokens.size === 0) {
-		warnings.push(
-			"operator tokens are set but no SUBSTRATE_TOKEN_* surface token is, so every caller is accepted " +
-				"unauthenticated and attributed by its own payload. The operator tokens do work — they gate a forced " +
-				"release — but nothing else is gated at all.",
-		);
+		warnings.push(ANONYMOUS_OPERATOR_TOKEN_WARNING);
 		return warnings;
 	}
 
 	if ([...config.operatorTokens].some((token) => !config.tokens.has(token))) {
-		warnings.push(
-			"an operator token is not also a SUBSTRATE_TOKEN_* surface token, so it cannot authenticate at all; " +
-				"operator authority is an attribute of a surface token",
-		);
+		warnings.push(STRANDED_OPERATOR_TOKEN_WARNING);
 	}
 
 	// Named by surface, never by token: the warning goes to a log.
@@ -3537,224 +4131,6 @@ export function desktopConfigWarnings(config: SubstrateConfig): string[] {
 		);
 	}
 	return warnings;
-}
-
-// uplift-2 R5 — GreptimeDB ledger settings
-
-/** The knobs behind `SUBSTRATE_LEDGER_*` (uplift-2 R5). */
-export interface LedgerSettings {
-	/** Remember each session's chain tip after one read; `SUBSTRATE_LEDGER_CHAIN_CACHE=0` restores one read per emit. */
-	chainCache: boolean;
-	/** Sessions whose tip is remembered at once; the least recently used is dropped past this. */
-	chainCacheMax: number;
-	/** How far back in `ts` the one chain-tip read looks before it falls back to the whole session. */
-	chainLookbackDays: number;
-	/** Seconds between `/healthz` write probes; 0 never probes, and writability is metadata only. */
-	writeProbeS: number;
-	/** Retention to apply to `agent_events` and `event_ingest` at boot; `null` alters nothing. */
-	ttl: string | null;
-	// uplift-3 N6
-	/** Uncovered eligible hours `substrate ledger coverage` tolerates before exiting 2 (`SUBSTRATE_LEDGER_MAX_UNCOVERED_HOURS`, default 2). */
-	maxUncoveredHours: number;
-	/** Where `substrate ledger archive` writes when `--out` is omitted (`SUBSTRATE_LEDGER_ARCHIVE_DIR`); `null` means the command needs `--out`. */
-	archiveDir: string | null;
-}
-
-export const DEFAULT_LEDGER_SETTINGS: LedgerSettings = {
-	chainCache: true,
-	chainCacheMax: 10_000,
-	chainLookbackDays: 30,
-	writeProbeS: 60,
-	ttl: null,
-	maxUncoveredHours: 2,
-	archiveDir: null,
-};
-
-/**
- * Whether a string is a GreptimeDB time duration (reference, "Time Durations"):
- * one or more `<integer><unit>` spans, units case-insensitive, singular or plural,
- * spaces between spans allowed — `180d`, `4320h`, `1h 30m`. Decimals, signs and
- * hex are not. `forever` and `instant` are legal TTLs too but are not retention
- * policies, so they are refused here: unset means "leave the table alone".
- */
-export function isGreptimeDuration(value: string): boolean {
-	// Suffixes are case-insensitive per the reference, so `M` (months) is also
-	// reached through the `m` alternative; the alternation lists long forms first
-	// so `ms` is not read as `m` + a stray `s`.
-	return /^(?:\d+(?:nsec|ns|usec|us|msec|ms|seconds|second|sec|s|minutes|minute|min|m|hours|hour|hr|h|days|day|d|weeks|week|w|months|month|years|year|y)\s*)+$/i.test(
-		value,
-	);
-}
-
-/** A whole number inside `[min, max]`, or `fallback` for anything else. */
-function boundedInt(raw: string | undefined, fallback: number, min: number, max: number): number {
-	const n = Number(raw?.trim());
-	if (raw === undefined || raw.trim() === "" || !Number.isFinite(n)) return fallback;
-	return Math.min(max, Math.max(min, Math.trunc(n)));
-}
-
-/** A switch that is on for `on`, `1`, `true` or `yes` (any case); anything else, unset included, is off. */
-function toggleOn(raw: string | undefined): boolean {
-	return /^(1|true|yes|on)$/i.test(raw?.trim() ?? "");
-}
-
-/**
- * `SUBSTRATE_LEDGER_*` as the client reads them. Out-of-range numbers clamp,
- * unparseable ones fall back — like the breaker settings — except the TTL: a
- * retention that is set but is not a Greptime duration would never be applied
- * and the operator would believe it was, so it refuses to boot with the reason.
- */
-export function loadLedgerSettings(env: Record<string, string | undefined> = process.env): LedgerSettings {
-	const ttlRaw = env.SUBSTRATE_LEDGER_TTL?.trim() ?? "";
-	if (ttlRaw !== "" && !isGreptimeDuration(ttlRaw)) {
-		throw new ConfigError(
-			`SUBSTRATE_LEDGER_TTL=${JSON.stringify(ttlRaw)} is not a GreptimeDB time duration; use spans like 180d, 4320h or 1h30m ` +
-				"(integer + unit, no decimals), or unset it to leave the tables' retention unchanged",
-		);
-	}
-	// The syntax check above admits digits only inside spans, so a total of zero is
-	// exactly a value with no non-zero digit.
-	if (ttlRaw !== "" && !/[1-9]/.test(ttlRaw)) {
-		throw new ConfigError(
-			`SUBSTRATE_LEDGER_TTL=${JSON.stringify(ttlRaw)} totals zero, which is not a retention; use spans of at least one unit, ` +
-				"like 180d or 1h30m, or unset it to leave the tables' retention unchanged",
-		);
-	}
-	return {
-		chainCache: !/^(0|false|no)$/i.test(env.SUBSTRATE_LEDGER_CHAIN_CACHE?.trim() ?? ""),
-		chainCacheMax: boundedInt(env.SUBSTRATE_LEDGER_CHAIN_CACHE_MAX, DEFAULT_LEDGER_SETTINGS.chainCacheMax, 1, 1_000_000),
-		chainLookbackDays: boundedInt(env.SUBSTRATE_LEDGER_CHAIN_LOOKBACK_DAYS, DEFAULT_LEDGER_SETTINGS.chainLookbackDays, 1, 3650),
-		writeProbeS: boundedInt(env.SUBSTRATE_LEDGER_WRITE_PROBE_S, DEFAULT_LEDGER_SETTINGS.writeProbeS, 0, 86_400),
-		ttl: ttlRaw === "" ? null : ttlRaw,
-		// uplift-3 N6: the archive dir is a path, taken as given; the archive command
-		// itself refuses the repo, the release root and a filesystem below the floor.
-		maxUncoveredHours: boundedInt(env.SUBSTRATE_LEDGER_MAX_UNCOVERED_HOURS, DEFAULT_LEDGER_SETTINGS.maxUncoveredHours, 0, 100_000),
-		archiveDir: env.SUBSTRATE_LEDGER_ARCHIVE_DIR?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_DIR.trim() : null,
-	};
-}
-
-// uplift-4 S2 — index disaster-recovery archive
-
-/** The knobs behind `SUBSTRATE_INDEX_ARCHIVE_*` and `SUBSTRATE_INDEX_TUNE` (uplift-4 S2). */
-export interface IndexArchiveSettings {
-	/** Where `substrate index archive` writes when `--out` is omitted (`SUBSTRATE_INDEX_ARCHIVE_DIR`); `null` refuses by name, and the health row is absent. */
-	dir: string | null;
-	/** Hours the newest archive may be old before `index.archive.age` is breached (`SUBSTRATE_INDEX_ARCHIVE_MAX_AGE_H`); `null` keeps the row report-only. */
-	maxAgeHours: number | null;
-	/** Seconds one export may run before it is abandoned (`SUBSTRATE_INDEX_ARCHIVE_MAX_SECONDS`, default 900). */
-	maxSeconds: number;
-	/** Bytes one export may write (`SUBSTRATE_INDEX_ARCHIVE_MAX_BYTES`, default 1 GiB). */
-	maxBytes: number;
-	/** `SUBSTRATE_INDEX_TUNE=apply` applies the `graph_nodes` storage tune at boot; anything else is `off`. */
-	tune: "off" | "apply";
-}
-
-export const DEFAULT_INDEX_ARCHIVE_SETTINGS: IndexArchiveSettings = {
-	dir: null,
-	maxAgeHours: null,
-	maxSeconds: 900,
-	maxBytes: 1024 * 1024 * 1024,
-	tune: "off",
-};
-
-/**
- * `SUBSTRATE_INDEX_ARCHIVE_*` as the runner and the health row read them. The
- * directory is a path taken as given (the archive command refuses the repo,
- * the release root, the root filesystem and a disk below the floor); numbers
- * clamp and fall back like the ledger's. An age that is not a positive whole
- * number of hours leaves the SLO row report-only rather than guessing one.
- */
-export function loadIndexArchiveSettings(env: Record<string, string | undefined> = process.env): IndexArchiveSettings {
-	const dir = env.SUBSTRATE_INDEX_ARCHIVE_DIR?.trim();
-	const age = env.SUBSTRATE_INDEX_ARCHIVE_MAX_AGE_H?.trim() ?? "";
-	return {
-		dir: dir ? dir : null,
-		maxAgeHours: /^\d{1,6}$/.test(age) && Number(age) > 0 ? Number(age) : null,
-		maxSeconds: boundedInt(env.SUBSTRATE_INDEX_ARCHIVE_MAX_SECONDS, DEFAULT_INDEX_ARCHIVE_SETTINGS.maxSeconds, 10, 86_400),
-		maxBytes: boundedInt(env.SUBSTRATE_INDEX_ARCHIVE_MAX_BYTES, DEFAULT_INDEX_ARCHIVE_SETTINGS.maxBytes, 1024 * 1024, 1024 ** 4),
-		tune: /^apply$/i.test(env.SUBSTRATE_INDEX_TUNE?.trim() ?? "") ? "apply" : "off",
-	};
-}
-
-// uplift-4 S6
-/** The knobs behind `SUBSTRATE_METRICS_HISTORY*`: a durable, TTL-bounded `metric_samples` table fed from the registry. */
-export interface MetricsHistorySettings {
-	/** The effective flag: `SUBSTRATE_METRICS_HISTORY=on` AND a configured ledger. Anything else is off, so a typo never starts a writer. */
-	enabled: boolean;
-	/** Seconds between samples (`SUBSTRATE_METRICS_HISTORY_INTERVAL_S`, default 60, floor 15, ceiling 3600). */
-	intervalS: number;
-	/** The table's retention as it goes into `CREATE TABLE` (`SUBSTRATE_METRICS_HISTORY_TTL`, whole days, `1d` to `90d`, default `14d`). */
-	ttl: string;
-	/** The same retention in days, for the readback window cap. */
-	ttlDays: number;
-	/** Which series tier is sampled and served (`SUBSTRATE_METRICS_HISTORY_SERIES`, `core` | `extended`, default `core`). `core` is the original 11 series, byte-identical. */
-	series: MetricsHistorySeriesMode;
-	/** What was wrong with a set value, for the boot warning; empty when every value was usable. Names the key, never quotes a value. */
-	problems: string[];
-}
-
-/** The tiers of the metrics-history allow-list (uplift-5 S6); `extended` is opt-in because the table's volume is unsized. */
-export type MetricsHistorySeriesMode = "core" | "extended";
-
-export const DEFAULT_METRICS_HISTORY_TTL = "14d";
-export const MIN_METRICS_HISTORY_TTL_DAYS = 1;
-export const MAX_METRICS_HISTORY_TTL_DAYS = 90;
-export const MIN_METRICS_HISTORY_INTERVAL_S = 15;
-
-/**
- * A metrics-history retention, or `null`. Strictly `<1-3 digits>d` inside the
- * day bounds, because this string is interpolated into a `CREATE TABLE` — no
- * other unit, no spaces, no sign, nothing a Greptime duration parser or an
- * attacker's quote could do anything with. Case-sensitive on purpose.
- */
-export function parseMetricsHistoryTtl(raw: string): { ttl: string; days: number } | null {
-	const match = /^([1-9][0-9]{0,2})d$/.exec(raw);
-	if (match === null) return null;
-	const days = Number(match[1]);
-	if (days < MIN_METRICS_HISTORY_TTL_DAYS || days > MAX_METRICS_HISTORY_TTL_DAYS) return null;
-	return { ttl: `${days}d`, days };
-}
-
-/**
- * `SUBSTRATE_METRICS_HISTORY*` as the sampler reads them. Never throws: a bad
- * TTL falls back to the default and is carried back as a problem, because a
- * knob on a best-effort history must not stop the substrate from booting.
- *
- * `enabled` is the ONE effective flag: the switch is `on` AND the event ledger
- * is configured (`ledgerConfigured`). The sampler, the route and the drop
- * counter all read it, so with no ledger none of them exists.
- */
-export function loadMetricsHistorySettings(env: Record<string, string | undefined> = process.env, ledgerConfigured = true): MetricsHistorySettings {
-	const problems: string[] = [];
-	const flag = (env.SUBSTRATE_METRICS_HISTORY?.trim() ?? "").toLowerCase();
-	if (flag !== "" && flag !== "on" && flag !== "off") {
-		problems.push("SUBSTRATE_METRICS_HISTORY is neither `on` nor `off`, so the metrics history stays off");
-	}
-	const ttlRaw = env.SUBSTRATE_METRICS_HISTORY_TTL?.trim() ?? "";
-	const parsed = ttlRaw === "" ? null : parseMetricsHistoryTtl(ttlRaw);
-	if (ttlRaw !== "" && parsed === null) {
-		problems.push(
-			`SUBSTRATE_METRICS_HISTORY_TTL is not a whole number of days from ${MIN_METRICS_HISTORY_TTL_DAYS}d to ${MAX_METRICS_HISTORY_TTL_DAYS}d (for example 14d), so ${DEFAULT_METRICS_HISTORY_TTL} is used`,
-		);
-	}
-	if (flag === "on" && !ledgerConfigured) {
-		problems.push("SUBSTRATE_METRICS_HISTORY=on needs the event ledger, which is not configured, so the metrics history stays off");
-	}
-	const seriesRaw = (env.SUBSTRATE_METRICS_HISTORY_SERIES?.trim() ?? "").toLowerCase();
-	if (seriesRaw !== "" && seriesRaw !== "core" && seriesRaw !== "extended") {
-		problems.push("SUBSTRATE_METRICS_HISTORY_SERIES is neither `core` nor `extended`, so the core series are used");
-	}
-	const retention = parsed ?? parseMetricsHistoryTtl(DEFAULT_METRICS_HISTORY_TTL);
-	// The default is a literal this module owns, so it always parses; the guard keeps the type honest.
-	if (retention === null) throw new Error("the default metrics-history TTL is not a valid retention");
-	return {
-		enabled: flag === "on" && ledgerConfigured,
-		intervalS: boundedInt(env.SUBSTRATE_METRICS_HISTORY_INTERVAL_S, 60, MIN_METRICS_HISTORY_INTERVAL_S, 3600),
-		ttl: retention.ttl,
-		ttlDays: retention.days,
-		series: seriesRaw === "extended" ? "extended" : "core",
-		problems,
-	};
 }
 
 // uplift-2 R3

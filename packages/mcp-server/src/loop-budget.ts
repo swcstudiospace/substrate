@@ -9,6 +9,8 @@
  * second of active time so far, and the seconds until each limit would be reached at that rate (null when nothing was spent). "Graceful" means the halt is *at the next seam*: the advice is that
  * the runner stops at the next phase boundary, never mid-phase.
  */
+import { envFlag } from "./env-flag.ts";
+
 export const BUDGET_SET_ACTION = "loop.budget.set";
 export const BUDGET_SESSION_PREFIX = "loop-budget:";
 export const BUDGET_WARN_RATIO = 0.8;
@@ -16,9 +18,9 @@ export const BUDGET_READ_LIMIT = 100;
 
 export const budgetSessionOf = (graphId: string): string => `${BUDGET_SESSION_PREFIX}${graphId}`;
 
-/** `SUBSTRATE_LOOP_BUDGET`: off unless exactly `on`. */
+/** `SUBSTRATE_LOOP_BUDGET`: on for 1, true, yes or on (any case, trimmed); anything else is off. */
 export function loopBudgetFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 export interface BudgetLimits {

@@ -13,6 +13,11 @@
  * also names `afterFileEdit` and `afterShellExecution`; whether those fire for
  * the CLI is still unverified (Notion §12), so they are not written here.
  *
+ * With `SUBSTRATE_CAPTURE_TOOLS` on when this runs, `postToolUse` and
+ * `postToolUseFailure` run tool-capture-hook.ts, which reads the call on stdin
+ * and reports a `tool.receipt` (docs/tool-capture.md). Run again with it off to
+ * go back to the plain `tool.call` summary.
+ *
  * `stop` runs packages/collectors/src/cursor-stop.ts. The script reads the stop
  * envelope on stdin, keeps a redacted transcript and emits session.end.
  * `--print-desired` prints the entries this would write, as JSON, and touches
@@ -22,6 +27,8 @@ import { existsSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRecord } from "../../cli/src/guards.ts";
+import { captureEnabled } from "./tool-capture.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** This checkout's CLI and stop script. A VPS checkout at the historical path resolves to that path. */
@@ -36,17 +43,26 @@ function cursorHome(): string {
 const DEFAULT_PATH = join(cursorHome(), ".cursor", "hooks.json");
 const CLI = process.env.SUBSTRATE_CLI?.trim() || PACKAGE_CLI;
 const STOP_SCRIPT = process.env.SUBSTRATE_CURSOR_STOP?.trim() || PACKAGE_STOP;
+const CAPTURE_SCRIPT = join(HERE, "tool-capture-hook.ts");
+const CAPTURE = captureEnabled(process.env);
 
-interface HookEntry {
+type HookEntry = {
 	type: string;
 	command: string;
-	"gsd-managed"?: boolean;
-	"substrate-managed"?: boolean;
-}
+	"substrate-managed": boolean;
+};
+/** Only the shape this script reads; every other key, and every foreign entry, is written back untouched. */
 interface HooksFile {
-	hooks?: Record<string, HookEntry[]>;
-	version?: number;
+	hooks?: Record<string, unknown> | null;
 	[key: string]: unknown;
+}
+
+function isHooksFile(value: unknown): value is HooksFile {
+	return isRecord(value) && (value.hooks === undefined || value.hooks === null || isRecord(value.hooks));
+}
+
+function isEntryList(value: unknown): value is Array<Record<string, unknown>> {
+	return Array.isArray(value) && value.every(isRecord);
 }
 
 /** `|| true` keeps a substrate outage from failing the hook and stalling the turn. */
@@ -67,12 +83,22 @@ function script(path: string): HookEntry {
 	};
 }
 
+/** The capture hook reads the call on stdin; the flag travels in the command, since Cursor's environment may not carry it. */
+const capture: HookEntry = {
+	type: "command",
+	command: `SUBSTRATE_CAPTURE_TOOLS=on bun ${CAPTURE_SCRIPT} --surface cursor >/dev/null 2>&1 || true`,
+	"substrate-managed": true,
+};
+
 const DESIRED: Record<string, HookEntry> = {
 	// Writes .substrate/BRIEF.md into the workspace so the session can read it.
 	sessionStart: command("brief --surface cursor --write"),
-	postToolUse: command("emit --kind tool.call --summary 'cursor tool call' --surface cursor --actor human"),
+	postToolUse: CAPTURE ? capture : command("emit --kind tool.call --summary 'cursor tool call' --surface cursor --actor human"),
+	...(CAPTURE ? { postToolUseFailure: capture } : {}),
 	stop: script(STOP_SCRIPT),
 };
+/** Events this projector writes only with capture on: with it off its entry there is taken out again. */
+const RETIRED = CAPTURE ? [] : ["postToolUseFailure"];
 
 const args = process.argv.slice(2);
 if (args.includes("--print-desired")) {
@@ -90,20 +116,29 @@ if (!existsSync(path)) {
 }
 
 const original = readFileSync(path, "utf8");
-let file: HooksFile;
+let file: unknown;
 try {
-	file = JSON.parse(original) as HooksFile;
+	file = JSON.parse(original);
 } catch (cause) {
 	process.stderr.write(`[projector] ${path} is not valid JSON, refusing to touch it: ${String(cause)}\n`);
 	process.exit(1);
 }
+if (!isHooksFile(file)) {
+	process.stderr.write(`[projector] ${path} is not a hooks file, refusing to touch it\n`);
+	process.exit(1);
+}
 
-file.hooks ??= {};
+const hooks = file.hooks ?? {};
+file.hooks = hooks;
 const changes: string[] = [];
 
 for (const [event, entry] of Object.entries(DESIRED)) {
-	const list: HookEntry[] = file.hooks[event] ?? [];
-	file.hooks[event] = list;
+	const list = hooks[event] ?? [];
+	if (!isEntryList(list)) {
+		process.stderr.write(`[projector] ${path} hooks.${event} is not a list of hook entries, refusing to touch it\n`);
+		process.exit(1);
+	}
+	hooks[event] = list;
 	const mine = list.findIndex((e) => e["substrate-managed"] === true);
 
 	if (remove) {
@@ -122,9 +157,18 @@ for (const [event, entry] of Object.entries(DESIRED)) {
 	}
 }
 
-const foreign = Object.values(file.hooks)
+for (const event of RETIRED) {
+	const list = hooks[event];
+	if (!isEntryList(list)) continue;
+	const mine = list.findIndex((e) => e["substrate-managed"] === true);
+	if (mine < 0) continue;
+	list.splice(mine, 1);
+	changes.push(`− ${event}`);
+}
+
+const foreign = Object.values(hooks)
 	.flat()
-	.filter((e) => e["gsd-managed"]).length;
+	.filter((e) => isRecord(e) && e["gsd-managed"]).length;
 
 if (changes.length === 0) {
 	process.stdout.write(`[projector] ${path} already current (${foreign} gsd-managed entries untouched)\n`);

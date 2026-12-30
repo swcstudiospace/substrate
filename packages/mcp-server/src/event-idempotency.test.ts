@@ -12,6 +12,7 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import type { AddressInfo } from "node:net";
 import { METRIC, findCounter } from "@substrate/observability";
 import { eventIdempotencyConfigWarnings, loadConfig, type GreptimeConfig } from "./config.ts";
+import { argsDigest, memberForTool, receiptId } from "./dataplane/contracts.ts";
 import { IDEMPOTENCY_RULES, IdempotencyRefusal, InvalidEventError, normalizeEvent, verifyChain } from "./event.ts";
 import { GreptimeClient, IDEMPOTENCY_LOOKUP_LIMIT, IDEMPOTENCY_LOOKUP_MAX_PAGES } from "./greptime.ts";
 import { createObservability, type Observability } from "./observe.ts";
@@ -1045,5 +1046,142 @@ describe("over HTTP", () => {
 		expect(ledger.lookups()).toEqual([]);
 		const replayPoints = findCounter(harness.observability.snapshot(), METRIC.eventsReplay)?.points ?? [];
 		expect(replayPoints.reduce((total, point) => total + point.value, 0)).toBe(0);
+	});
+});
+
+describe("tool receipts (SUBSTRATE_TOOL_RECEIPTS)", () => {
+	const RECEIPTS = { SUBSTRATE_TOOL_RECEIPTS: "on" };
+	const running: Array<{ close(): void }> = [];
+	afterAll(() => {
+		for (const harness of running) harness.close();
+	});
+
+	const receipt = (payload: Record<string, unknown> = {}): EventInput => ({
+		surface: "omp",
+		kind: "tool.call",
+		summary: "tool receipt",
+		session_id: "sess-r",
+		payload: { action: "tool.receipt", call_id: "call-1", tool: "bash", outcome: "ok", started_at: FIRST_TS, duration_ms: 5, args_digest: "a".repeat(64), args_keys: ["command"], ...payload },
+	});
+
+	test("a re-posted receipt with no key and no ts is one ledger event, whatever the idempotency mode", async () => {
+		const ledger = fakeLedger();
+		const substrate = substrateWith(RECEIPTS);
+		const first = await substrate.emit(receipt(), { gate: true, writer: "omp" });
+		const again = await substrate.emit(receipt(), { gate: true, writer: "omp" });
+		expect(again).toMatchObject({ stored: true, deduplicated: true });
+		expect(again.event.id).toBe(first.event.id);
+		expect(ledger.rows).toHaveLength(1);
+		expect(ledger.events()[0]?.payload["_ik"]).toBe(`tcr:${receiptId("omp", "sess-r", "call-1")}`);
+	});
+
+	test("the authenticated surface wins over a surface the body claims", async () => {
+		const ledger = fakeLedger();
+		await substrateWith(RECEIPTS).emit(receipt(), { gate: true, writer: "codex" });
+		expect(ledger.rows.map((row) => row.surface)).toEqual(["codex"]);
+	});
+
+	test("with the flag off a re-post appends again, under the claimed surface", async () => {
+		const ledger = fakeLedger();
+		const substrate = substrateWith({});
+		await substrate.emit(receipt(), { gate: true, writer: "codex" });
+		await substrate.emit(receipt(), { gate: true, writer: "codex" });
+		expect(ledger.rows.map((row) => row.surface)).toEqual(["omp", "omp"]);
+		expect(ledger.lookups()).toEqual([]);
+	});
+
+	test("with every flag off a spool replay of a receipt that landed stores no second event", async () => {
+		const ledger = fakeLedger();
+		const substrate = substrateWith({});
+		const sent = { ...receipt(), ts: FIRST_TS };
+		const first = await substrate.emit(sent, { gate: true, writer: "omp" });
+		const replay = await substrate.emit(sent, { gate: true, writer: "omp", replay: true });
+		expect(replay).toMatchObject({ stored: true, deduplicated: true });
+		expect(replay.event.id).toBe(first.event.id);
+		expect(ledger.rows).toHaveLength(1);
+	});
+
+	async function serve(): Promise<{ substrate: Substrate; call: (meta?: Record<string, unknown>) => Promise<void>; post: (body: EventInput) => Promise<void> }> {
+		const env = { ...RECEIPTS, SUBSTRATE_TOKEN_OMP: "omp-test-token", SUBSTRATE_HEALTHZ_CACHE_MS: "0", SUBSTRATE_LEDGER_WRITE_PROBE_S: "0" };
+		const loaded = loadConfig(env);
+		const observability = createObservability(loaded, env);
+		await observability.start();
+		const substrate = new Substrate(loaded, { index: null, greptime: new GreptimeClient(config, { ledger: loaded.ledger }) }, observability.observer);
+		opened.push(substrate);
+		const server = createHttpServer(substrate, loaded, observability, { anonymousLog: () => {} });
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const { port } = server.address() as AddressInfo;
+		running.push({
+			close() {
+				observability.stop();
+				server.close();
+			},
+		});
+		const send = async (path: string, body: unknown): Promise<void> => {
+			const response = await originalFetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer omp-test-token" }, body: JSON.stringify(body) });
+			await response.text();
+		};
+		return {
+			substrate,
+			call: (meta) => send("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "events_emit", arguments: { kind: "note", summary: "noted", session_id: "sess-r" }, ...(meta === undefined ? {} : { _meta: meta }) } }),
+			post: (body) => send("/events", body),
+		};
+	}
+
+	const receipts = (ledger: FakeLedger) => ledger.events().filter((event) => event.payload["action"] === "tool.receipt");
+
+	test("a completed MCP call leaves a receipt with member substrate", async () => {
+		const ledger = fakeLedger();
+		const harness = await serve();
+		await harness.call();
+		await harness.substrate.dataPlaneIdle();
+		expect(receipts(ledger)).toHaveLength(1);
+		expect(receipts(ledger)[0]).toMatchObject({ surface: "omp", session_id: "sess-r", payload: { tool: "mcp__substrate__events_emit", outcome: "ok" } });
+		expect(memberForTool(String(receipts(ledger)[0]?.payload["tool"]))).toBe("substrate");
+	});
+
+	const restNote = { surface: "omp", kind: "note", summary: "noted", session_id: "sess-r" } satisfies EventInput;
+
+	test("a REST call leaves one marked receipt and a receipt post leaves none of its own", async () => {
+		const ledger = fakeLedger();
+		const harness = await serve();
+		await harness.post(restNote);
+		await harness.post(receipt());
+		await harness.substrate.dataPlaneIdle();
+		const server = receipts(ledger).filter((event) => event.payload["call_id"] !== "call-1");
+		expect(receipts(ledger)).toHaveLength(2);
+		expect(server).toHaveLength(1);
+		expect(server[0]).toMatchObject({ surface: "omp", session_id: "sess-r", payload: { tool: "mcp__substrate__events", outcome: "ok", args_digest: argsDigest(restNote) } });
+		expect(String(server[0]?.payload["summary"])).toEndWith("(server capture)");
+	});
+
+	test("a harness receipt for the same tool and arguments is the only one of a REST call", async () => {
+		const ledger = fakeLedger();
+		const harness = await serve();
+		await harness.post(receipt({ call_id: "h-1", tool: "mcp__substrate__events", args_digest: argsDigest(restNote) }));
+		await harness.post(restNote);
+		await harness.substrate.dataPlaneIdle();
+		expect(receipts(ledger).map((event) => event.payload["call_id"])).toEqual(["h-1"]);
+	});
+
+	test("a harness receipt for the same call id is the only one stored", async () => {
+		const ledger = fakeLedger();
+		const harness = await serve();
+		await harness.call({ "claudecode/toolUseId": "toolu_1" });
+		await harness.post(receipt({ call_id: "toolu_1", tool: "mcp__substrate__events_emit" }));
+		await harness.substrate.dataPlaneIdle();
+		expect(receipts(ledger).map((event) => event.payload["call_id"])).toEqual(["toolu_1"]);
+	});
+
+	test("a member tool call an instrumented harness also reports is stored once, whichever arrives first", async () => {
+		const ledger = fakeLedger();
+		const harness = await serve();
+		const own = (tool: string, callId: string): EventInput => ({ ...receipt({ call_id: callId, tool }), session_id: "ultrathink:p-1" });
+		await harness.post(own("ultrathink_plan", "own-1"));
+		await harness.post(receipt({ call_id: "toolu_1", tool: "mcp__ultrathink__ultrathink_plan" }));
+		await harness.post(receipt({ call_id: "toolu_2", tool: "mcp__swarm__run" }));
+		await harness.post(own("swarm_run", "own-2"));
+		await harness.substrate.dataPlaneIdle();
+		expect(receipts(ledger).map((event) => event.payload["call_id"])).toEqual(["toolu_1", "toolu_2"]);
 	});
 });

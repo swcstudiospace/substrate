@@ -154,7 +154,7 @@ What is refused, and before what:
 
 - `POST /drift` and `drift_scan` refuse a repository outside the grant, or a path that does not resolve (through symlinks and `..`) into a registered directory of the named repository. The refusal runs no git and reads no trail.
 - `GET /worktrees` and `worktree_list` filter in the store to the granted repositories; naming another repository is a 403.
-- `GET /corpus/proof`, `POST /corpus/plan`, `POST /corpus/ingest` refuse a repository outside the grant before any manifest or plane read. `GET /corpus/status` and `POST /corpus/reconcile` read every repository at once, so they are refused to a scoped surface.
+- `GET /corpus/proof`, `POST /corpus/plan`, `POST /corpus/ingest` refuse a repository outside the grant before any manifest or plane read. `GET /corpus/status` reads every repository at once: it is refused before the manifest read to a surface granted only some of the registered repositories, and refused after it when the manifest counts any repository outside the surface's grant (one never registered included), so a surface granted every registered repository gets the status only while the manifest holds nothing else (FR-22). `POST /corpus/reconcile` reads and writes every repository, so it is refused to every scoped surface, as are the docs search and the unnamed cross-repository reads.
 - A live session issued or changed for an ungranted repository answers the same `not-found` an unknown session does.
 - `substrate worktree` runs as surface `claude-code` and reads the same two variables. Every root must lie in a registered directory of a granted repository, and `--repo`, `provision`, `merge-back` and `guard` paths must too. A refusal exits 2 before any git call.
 

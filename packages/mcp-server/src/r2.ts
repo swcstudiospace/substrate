@@ -3,16 +3,30 @@
  * (XFD-18), and the operation counters with their free-tier budget (XFD-19).
  *
  * Off is unset: with no `SUBSTRATE_R2_ENDPOINT` nothing here is built. No error, row or log line names a bucket, an account or a key.
+ *
+ * Least privilege (XFD-83): `infra/r2/policies/` holds one S3 policy per plane, each limited to the prefix that plane writes. An
+ * S3 server with IAM applies them as written. R2 does not: its long-lived tokens scope to buckets only, and a prefix limit there
+ * needs temporary credentials whose `prefixes` are the policy's.
  */
 import { z } from "zod";
 import type { S3Like } from "./blob-store-s3.ts";
 import { type ArchiveManifest, manifestKey } from "./ledger-period-archive.ts";
 import { PlaneConfigError, parsePlaneUrl } from "./planes/plane-kit.ts";
 
-export interface R2Settings {
-	readonly endpoint: string;
+export interface R2Keys {
 	readonly accessKeyId: string;
 	readonly secretAccessKey: string;
+}
+
+/** The planes that can hold their own key pair. */
+export type R2Plane = "archive" | "iceberg";
+
+export interface R2Settings extends R2Keys {
+	readonly endpoint: string;
+	/** `SUBSTRATE_R2_ARCHIVE_*`. Unset: the archive signs with the single pair. */
+	readonly archiveKeys?: R2Keys;
+	/** `SUBSTRATE_R2_ICEBERG_*`. Unset: the lakehouse signs with the single pair. */
+	readonly icebergKeys?: R2Keys;
 	/** A Cloudflare API token that reads bucket locks and, for the lakehouse, uses R2 Data Catalog. Null when unset. */
 	readonly apiToken: string | null;
 }
@@ -28,12 +42,25 @@ export function loadR2Settings(env: Record<string, string | undefined>): R2Setti
 	const secretAccessKey = env.SUBSTRATE_R2_SECRET_ACCESS_KEY?.trim() ?? "";
 	if (accessKeyId === "") throw new PlaneConfigError("SUBSTRATE_R2_ACCESS_KEY_ID is required while SUBSTRATE_R2_ENDPOINT is set");
 	if (secretAccessKey === "") throw new PlaneConfigError("SUBSTRATE_R2_SECRET_ACCESS_KEY is required while SUBSTRATE_R2_ENDPOINT is set");
-	return { endpoint, accessKeyId, secretAccessKey, apiToken: env.SUBSTRATE_R2_API_TOKEN?.trim() || null };
+	const archiveKeys = planeKeys(["SUBSTRATE_R2_ARCHIVE_ACCESS_KEY_ID", env.SUBSTRATE_R2_ARCHIVE_ACCESS_KEY_ID], ["SUBSTRATE_R2_ARCHIVE_SECRET_ACCESS_KEY", env.SUBSTRATE_R2_ARCHIVE_SECRET_ACCESS_KEY]);
+	const icebergKeys = planeKeys(["SUBSTRATE_R2_ICEBERG_ACCESS_KEY_ID", env.SUBSTRATE_R2_ICEBERG_ACCESS_KEY_ID], ["SUBSTRATE_R2_ICEBERG_SECRET_ACCESS_KEY", env.SUBSTRATE_R2_ICEBERG_SECRET_ACCESS_KEY]);
+	return { endpoint, accessKeyId, secretAccessKey, apiToken: env.SUBSTRATE_R2_API_TOKEN?.trim() || null, ...(archiveKeys && { archiveKeys }), ...(icebergKeys && { icebergKeys }) };
 }
 
-/** The archive's bucket client on R2, counted. A failure keeps only its error code: the client's own message can name the bucket. */
-export function createR2Client(settings: R2Settings, bucket: string, counters?: R2Counters): S3Like {
-	const { endpoint, accessKeyId, secretAccessKey } = settings;
+/** A plane's own pair, or undefined when both are unset. Half a pair is refused: it is never completed from the single pair. */
+function planeKeys([idName, id]: readonly [string, string | undefined], [secretName, secret]: readonly [string, string | undefined]): R2Keys | undefined {
+	const accessKeyId = id?.trim() ?? "";
+	const secretAccessKey = secret?.trim() ?? "";
+	if (accessKeyId === "" && secretAccessKey === "") return undefined;
+	if (accessKeyId === "") throw new PlaneConfigError(`${idName} is required while ${secretName} is set`);
+	if (secretAccessKey === "") throw new PlaneConfigError(`${secretName} is required while ${idName} is set`);
+	return { accessKeyId, secretAccessKey };
+}
+
+/** A plane's bucket client on R2, counted. A failure keeps only its error code: the client's own message can name the bucket. */
+export function createR2Client(settings: R2Settings, bucket: string, counters?: R2Counters, plane: R2Plane = "archive"): S3Like {
+	const { endpoint } = settings;
+	const { accessKeyId, secretAccessKey } = (plane === "archive" ? settings.archiveKeys : settings.icebergKeys) ?? settings;
 	return countedR2Client(new Bun.S3Client({ endpoint, bucket, accessKeyId, secretAccessKey, region: "auto" }), counters ?? new R2Counters());
 }
 
@@ -49,9 +76,19 @@ export function countedR2Client(client: S3Like, counters: R2Counters): S3Like {
 		}
 	};
 	return {
-		write: (key, data) => call("a", () => client.write(key, data)),
+		write: async (key, data) => {
+			const written = await call("a", () => client.write(key, data));
+			counters.transferred("in", data.byteLength);
+			return written;
+		},
 		exists: (key) => call("b", () => client.exists(key)),
-		file: (key) => ({ arrayBuffer: () => call("b", () => client.file(key).arrayBuffer()) }),
+		file: (key) => ({
+			arrayBuffer: async () => {
+				const read = await call("b", () => client.file(key).arrayBuffer());
+				counters.transferred("out", read.byteLength);
+				return read;
+			},
+		}),
 		delete: (key) => call("free", () => client.delete(key)),
 	};
 }
@@ -70,6 +107,10 @@ export interface R2Usage {
 	readonly classB: number;
 	/** Start of what was counted: this process's start, or the start of the UTC month when that is later. */
 	readonly since: string;
+	/** Bytes uploaded by writes that succeeded. Absent until one did. */
+	readonly bytesIn?: number;
+	/** Bytes downloaded by reads that succeeded. Absent until one did. */
+	readonly bytesOut?: number;
 }
 
 /**
@@ -79,6 +120,8 @@ export interface R2Usage {
 export class R2Counters {
 	private classA = 0;
 	private classB = 0;
+	private bytesIn: number | null = null;
+	private bytesOut: number | null = null;
 	private since: Date;
 	private readonly now: () => number;
 
@@ -93,6 +136,8 @@ export class R2Counters {
 		if (this.since.getTime() >= month) return;
 		this.classA = 0;
 		this.classB = 0;
+		this.bytesIn = null;
+		this.bytesOut = null;
 		this.since = new Date(month);
 	}
 
@@ -102,9 +147,15 @@ export class R2Counters {
 		else if (kind === "b") this.classB += 1;
 	}
 
+	transferred(direction: "in" | "out", bytes: number): void {
+		this.roll();
+		if (direction === "in") this.bytesIn = (this.bytesIn ?? 0) + bytes;
+		else this.bytesOut = (this.bytesOut ?? 0) + bytes;
+	}
+
 	read(): R2Usage {
 		this.roll();
-		return { classA: this.classA, classB: this.classB, since: this.since.toISOString() };
+		return { classA: this.classA, classB: this.classB, since: this.since.toISOString(), ...(this.bytesIn === null ? {} : { bytesIn: this.bytesIn }), ...(this.bytesOut === null ? {} : { bytesOut: this.bytesOut }) };
 	}
 }
 

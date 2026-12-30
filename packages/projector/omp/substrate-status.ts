@@ -11,7 +11,8 @@
  *
  * - Usage: IN_USE when an omp change was seen in the last five minutes; otherwise NOT_OBSERVED_IN_WINDOW.
  *   The window and every time shown are this viewer's poll clock, because /metrics carries no event timestamps.
- * - Coverage: the known clients are the token file names in SUBSTRATE_TOKENS_DIR, with omp always included.
+ * - Coverage: the known clients are the /metrics `clients` list plus the token file names in SUBSTRATE_TOKENS_DIR,
+ *   with omp included. With neither source, the list and the coverage are unavailable.
  *   A known client with no counters is NOT_INSTRUMENTED. One with counters is OBSERVED when it changed in the
  *   window, else NO_ACTIVITY_IN_WINDOW. A counted surface outside the list is UNREGISTERED_CLIENT: shown, not dropped.
  * - /substrate: one fresh probe (or the poll already in flight), then the usage definition, coverage, omp counters,
@@ -38,7 +39,6 @@ import { clearInterval, clearTimeout, setInterval, setTimeout } from "node:timer
 export type Env = Record<string, string | undefined>;
 export type ReadFile = (path: string) => string | null;
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
-export type ReadDir = (path: string) => string[] | null;
 
 export interface Duration {
 	count: number;
@@ -59,15 +59,24 @@ export interface Counters extends Totals {
 export interface ParsedMetrics {
 	startedAt: string;
 	surfaces: Record<string, Counters>;
+	/** The server's client surface names. Null when the body carries no list. */
+	clients: string[] | null;
 }
 
-export interface PlaneState {
-	ok: boolean;
+const PLANE_STATES = ["up", "down", "off", "unknown"] as const;
+/** `off`: not configured or disabled. `unknown`: configured, never observed. */
+export type PlaneState = (typeof PLANE_STATES)[number];
+
+export interface PlaneRow {
+	name: string;
+	state: PlaneState;
 	breaker: string | null;
 }
 
+export type PlaneCounts = Record<PlaneState | "total", number>;
+
 export interface ParsedHealth {
-	planes: Record<string, PlaneState>;
+	planes: PlaneRow[];
 	cacheHits: number | null;
 	cacheMisses: number | null;
 	ledgerRows: number | null;
@@ -113,8 +122,10 @@ export interface State {
 	lastPollAt: number | null;
 	/** Poll time at which each surface last showed a change, keyed by surface name. */
 	surfaceActiveAt: Record<string, number>;
-	/** The known clients: omp plus the token file names. The poller sets this before each probe. */
-	known: string[];
+	/** The file names in SUBSTRATE_TOKENS_DIR, or null when it cannot be read. The poller sets this before each probe. */
+	tokenNames: string[] | null;
+	/** The known clients as of the last good poll. Null when neither the server nor the tokens dir gave a list. */
+	known: string[] | null;
 	/** The poll in flight, if any. A refresh made meanwhile awaits this same promise. */
 	inFlight: Promise<void> | null;
 }
@@ -156,7 +167,10 @@ export interface SubstrateBusStatus {
 	usage: "IN_USE" | "NOT_OBSERVED_IN_WINDOW" | "UNKNOWN";
 	omp: Totals | null;
 	coverage: { observed: number; known: number } | null;
+	/** Planes down, for a bar that reads no counts; null when `planes` is. */
 	planesDown: number | null;
+	/** Every plane counted by state. Added to v1: a bar that does not read it ignores it. */
+	planes: PlaneCounts | null;
 	updatedAt: string;
 	reason: string | null;
 }
@@ -164,6 +178,7 @@ export interface SubstrateBusStatus {
 const DEFAULT_BASE = "http://127.0.0.1:7410";
 const DEFAULT_TOKENS_DIR = "/etc/substrate/tokens";
 const SURFACE = "omp";
+const KNOWN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_TOKEN_FILE_BYTES = 4096;
 /** Per request. A cold /healthz can take longer than one second. */
 export const PROBE_TIMEOUT_MS = 3000;
@@ -202,7 +217,8 @@ export function createState(sessionId?: string): State {
 		lastCoverage: null,
 		lastPollAt: null,
 		surfaceActiveAt: {},
-		known: [SURFACE],
+		tokenNames: null,
+		known: null,
 		inFlight: null,
 	};
 }
@@ -259,7 +275,10 @@ export function parseMetrics(json: unknown): ParsedMetrics | null {
 			}
 		}
 	}
-	return { startedAt, surfaces };
+	const clients = Array.isArray(json.clients)
+		? json.clients.filter((name): name is string => typeof name === "string" && KNOWN_NAME.test(name))
+		: null;
+	return { startedAt, surfaces, clients };
 }
 
 /** One surface's counters; zeros when the surface has none. */
@@ -276,17 +295,62 @@ export function diffTotals(prev: Totals, next: Totals): Totals {
 	};
 }
 
+function breakerState(value: unknown): string | null {
+	if (typeof value === "string") return value;
+	return isRecord(value) && typeof value.state === "string" ? value.state : null;
+}
+
+function isPlaneState(value: unknown): value is PlaneState {
+	return (PLANE_STATES as readonly unknown[]).includes(value);
+}
+
+/** The server's `planeRoster`: every plane it knows, with its state. Invalid entries are skipped. */
+function rosterRows(roster: unknown[]): PlaneRow[] {
+	const rows: PlaneRow[] = [];
+	for (const entry of roster) {
+		if (!isRecord(entry) || typeof entry.name !== "string" || !entry.name || !isPlaneState(entry.state)) continue;
+		rows.push({ name: entry.name, state: entry.state, breaker: breakerState(entry.breaker) });
+	}
+	return rows;
+}
+
+/**
+ * A top-level `databend` or `anda` block. The server sets `ok` to "a version has been read", so `ok: false` alone
+ * also covers a plane nothing has probed yet. It is down only with evidence of a failure: an open breaker (which
+ * also overrides a cached version), a recorded error, or Anda's `failed` lifecycle.
+ */
+function storeRow(name: string, store: Record<string, unknown>): PlaneRow {
+	const breaker = breakerState(store.breaker);
+	let state: PlaneState = "unknown";
+	if (store.configured === false) state = "off";
+	else if (breaker === "open") state = "down";
+	else if (store.ok === true) state = "up";
+	else if (typeof store.lastErrorAt === "number" || store.lifecycle === "failed") state = "down";
+	return { name, state, breaker };
+}
+
+/** For a server without `planeRoster`: the `planes` map, plus the top-level `databend` and `anda` blocks. */
+function derivedRows(planes: Record<string, unknown>, json: Record<string, unknown>): PlaneRow[] {
+	const rows: PlaneRow[] = [];
+	for (const [name, plane] of Object.entries(planes)) {
+		if (!isRecord(plane) || (plane.ok !== null && typeof plane.ok !== "boolean")) continue;
+		const state = plane.ok === null ? "unknown" : plane.ok ? "up" : "down";
+		rows.push({ name, state, breaker: breakerState(plane.breaker) });
+	}
+	for (const name of ["databend", "anda"]) {
+		const store = json[name];
+		if (isRecord(store)) rows.push(storeRow(name, store));
+	}
+	return rows;
+}
+
 /** The fields this extension reads from a GET /healthz body, or null when it is not one. */
 export function parseHealthz(json: unknown): ParsedHealth | null {
 	if (!isRecord(json)) return null;
 	const rawPlanes = json.planes;
 	if (!isRecord(rawPlanes)) return null;
-	const planes: Record<string, PlaneState> = {};
-	for (const [name, plane] of Object.entries(rawPlanes)) {
-		if (!isRecord(plane) || typeof plane.ok !== "boolean") continue;
-		const breaker = isRecord(plane.breaker) && typeof plane.breaker.state === "string" ? plane.breaker.state : null;
-		planes[name] = { ok: plane.ok, breaker };
-	}
+	const roster = json.planeRoster;
+	const planes = Array.isArray(roster) && roster.length > 0 ? rosterRows(roster) : derivedRows(rawPlanes, json);
 	const cache = isRecord(json.cache) ? json.cache : {};
 	const capacity = isRecord(json.capacity) ? json.capacity : {};
 	const ledger = isRecord(capacity.ledger) ? capacity.ledger : null;
@@ -317,9 +381,14 @@ function readFirstLine(path: string): string | null {
 	}
 }
 
+function tokensDir(env: Env): string {
+	return (env.SUBSTRATE_TOKENS_DIR ?? "").trim() || DEFAULT_TOKENS_DIR;
+}
+
 /**
  * The bearer for surface omp, or null. Same order as substrate-skills.ts resolveBearer and
- * packages/cli/src/token.ts: SUBSTRATE_TOKEN, then SUBSTRATE_TOKEN_FILE, then the tokens-dir file named omp.
+ * packages/cli/src/token.ts: SUBSTRATE_TOKEN, then SUBSTRATE_TOKEN_FILE, then the SUBSTRATE_TOKENS_DIR
+ * file named omp, or with that unset the built-in dir and then ~/.config/substrate/omp.token.
  * Resolved per probe; the value is never stored.
  */
 export function resolveToken(env: Env, readFile: ReadFile): string | null {
@@ -330,9 +399,11 @@ export function resolveToken(env: Env, readFile: ReadFile): string | null {
 		const viaFile = readFile(file)?.trim();
 		if (viaFile) return viaFile;
 	}
-	const dir = (env.SUBSTRATE_TOKENS_DIR ?? "").trim() || DEFAULT_TOKENS_DIR;
-	const fromDir = readFile(join(dir, SURFACE))?.trim();
-	return fromDir ? fromDir : null;
+	const fromDir = readFile(join(tokensDir(env), SURFACE))?.trim();
+	if (fromDir) return fromDir;
+	const home = (env.HOME ?? "").trim();
+	if ((env.SUBSTRATE_TOKENS_DIR ?? "").trim() || !home) return null;
+	return readFile(join(home, ".config", "substrate", `${SURFACE}.token`))?.trim() || null;
 }
 
 interface JsonFailure {
@@ -410,6 +481,7 @@ export function applySnapshot(state: State, snapshot: Snapshot, at: number): voi
 		}
 	}
 	state.last = snapshot;
+	state.known = knownClients(state.tokenNames, snapshot.metrics.clients);
 	state.lastCoverage = busCoverage(state, at);
 	state.lastProbe = { ok: true, reason: null, at };
 }
@@ -419,7 +491,7 @@ export function applySnapshot(state: State, snapshot: Snapshot, at: number): voi
  * refresh returns that same promise, so every caller sees the result of the poll already running.
  */
 export function refresh(state: State, deps: ProbeDeps = {}): Promise<void> {
-	if (state.inFlight) return state.inFlight;
+	if (state.inFlight !== null) return state.inFlight;
 	const now = deps.now ?? Date.now;
 	state.lastPollAt = now();
 	const task = (async (): Promise<void> => {
@@ -466,13 +538,14 @@ export function safeText(text: string): string {
 	return out;
 }
 
-const KNOWN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-
-/** The known clients: omp first, then the token file names in SUBSTRATE_TOKENS_DIR that are plain names. */
-export function knownClients(env: Env, readDir: ReadDir): string[] {
-	const dir = (env.SUBSTRATE_TOKENS_DIR ?? "").trim() || DEFAULT_TOKENS_DIR;
+/**
+ * The known clients: omp first, then the plain names from the server list and the token files.
+ * Null when both sources are missing: omp alone would read as full coverage.
+ */
+export function knownClients(tokenNames: string[] | null, serverClients: string[] | null): string[] | null {
+	if (tokenNames === null && serverClients === null) return null;
 	const others = new Set<string>();
-	for (const name of readDir(dir) ?? []) {
+	for (const name of [...(serverClients ?? []), ...(tokenNames ?? [])]) {
 		if (name !== SURFACE && KNOWN_NAME.test(name)) others.add(name);
 	}
 	return [SURFACE, ...[...others].sort()];
@@ -505,7 +578,10 @@ function isAuth(reason: string | null): boolean {
 	return reason === AUTH_REQUIRED || reason === AUTH_FAILED;
 }
 
-/** One row per known client, then any counted surface outside the list. Counters come from the last good snapshot. */
+/**
+ * One row per known client, then any counted surface outside the list. Counters come from the last good snapshot.
+ * With the known list unavailable, every counted surface is outside it.
+ */
 export function coverageRows(state: State, now: number): ClientRow[] {
 	const parsed = state.last?.metrics ?? null;
 	const countersOf = (name: string): Totals => {
@@ -514,13 +590,13 @@ export function coverageRows(state: State, now: number): ClientRow[] {
 	};
 	const emitting = (totals: Totals): boolean => totals.req + totals.emit + totals.tool > 0;
 	const rows: ClientRow[] = [];
-	for (const name of state.known) {
+	for (const name of state.known ?? []) {
 		const counters = countersOf(name);
 		let coverage: Coverage = "NOT_INSTRUMENTED";
 		if (emitting(counters)) coverage = inWindow(state.surfaceActiveAt[name], now) ? "OBSERVED" : "NO_ACTIVITY_IN_WINDOW";
 		rows.push({ name, coverage, counters });
 	}
-	const known = new Set(state.known);
+	const known = new Set(state.known ?? []);
 	for (const name of Object.keys(parsed?.surfaces ?? {}).sort()) {
 		const counters = countersOf(name);
 		if (!known.has(name) && emitting(counters)) rows.push({ name, coverage: "UNREGISTERED_CLIENT", counters });
@@ -533,9 +609,15 @@ const USAGE_CAPTION = `usage: IN_USE = an omp read or write counted by the subst
 /** The one hint line for an auth failure. It names where the token comes from and never includes its value. */
 function authHint(reason: string): string {
 	if (reason === AUTH_REQUIRED) {
-		return "hint: set SUBSTRATE_TOKEN, SUBSTRATE_TOKEN_FILE, or the omp file in SUBSTRATE_TOKENS_DIR";
+		return "hint: set SUBSTRATE_TOKEN or SUBSTRATE_TOKEN_FILE, or put the omp token in ~/.config/substrate/omp.token";
 	}
 	return "hint: the omp token was refused; check SUBSTRATE_TOKEN, SUBSTRATE_TOKEN_FILE, or the omp token file";
+}
+
+function planeCounts(rows: PlaneRow[]): PlaneCounts {
+	const counts: PlaneCounts = { total: rows.length, up: 0, down: 0, off: 0, unknown: 0 };
+	for (const row of rows) counts[row.state]++;
+	return counts;
 }
 
 /** Lines for /substrate: the probe state and usage definition, omp counters, client coverage, planes, cache and ledger. */
@@ -561,7 +643,11 @@ export function formatSummary(state: State, now: number): string[] {
 	const known = rows.filter((row) => row.coverage !== "UNREGISTERED_CLIENT");
 	const missing = known.filter((row) => row.coverage === "NOT_INSTRUMENTED").map((row) => safeText(row.name));
 	const banner = missing.length > 0 ? `; NOT_INSTRUMENTED: ${missing.join(", ")}; the headline covers observed clients only` : "";
-	lines.push(`coverage${basis}: ${known.length - missing.length} of ${known.length} known clients observed${banner}`);
+	lines.push(
+		state.known === null
+			? `coverage${basis}: known clients unavailable (no server list, tokens dir unreadable)`
+			: `coverage${basis}: ${known.length - missing.length} of ${known.length} known clients observed${banner}`,
+	);
 	for (const row of known) {
 		const shown =
 			row.coverage === "NOT_INSTRUMENTED"
@@ -572,11 +658,13 @@ export function formatSummary(state: State, now: number): string[] {
 	const unregistered = rows
 		.filter((row) => row.coverage === "UNREGISTERED_CLIENT")
 		.map((row) => `${safeText(row.name)} req ${row.counters.req}, emit ${row.counters.emit}, tool ${row.counters.tool}`);
-	if (unregistered.length > 0) lines.push(`unregistered (counted, not in the known list): ${unregistered.join("; ")}`);
-	const planes = Object.entries(snap.health.planes).map(
-		([name, plane]) => `${safeText(name)} ${plane.ok ? "ok" : "down"}${plane.breaker ? ` (${safeText(plane.breaker)})` : ""}`,
+	const unlisted = state.known === null ? "counted surfaces" : "unregistered (counted, not in the known list)";
+	if (unregistered.length > 0) lines.push(`${unlisted}: ${unregistered.join("; ")}`);
+	const counts = planeCounts(snap.health.planes);
+	const planes = snap.health.planes.map(
+		(plane) => `${safeText(plane.name)} ${plane.state}${plane.breaker ? ` (${safeText(plane.breaker)})` : ""}`,
 	);
-	lines.push(`planes${basis}: ${planes.length > 0 ? planes.join(", ") : "none reported"}`);
+	lines.push(`planes (${counts.up}/${counts.total} up)${basis}: ${planes.length > 0 ? planes.join(", ") : "none reported"}`);
 	lines.push(`cache: hits ${snap.health.cacheHits ?? "n/a"}, misses ${snap.health.cacheMisses ?? "n/a"}`);
 	lines.push(`ledger rows ${snap.health.ledgerRows ?? "n/a"}, anchors rows ${snap.health.anchorRows ?? "n/a"}`);
 	return lines;
@@ -587,10 +675,10 @@ function busReason(reason: string | null): string | null {
 	return reason === null ? null : reason.slice(0, BUS_REASON_MAX);
 }
 
-type BusFields = Pick<SubstrateBusStatus, "state"> & Partial<Omit<SubstrateBusStatus, "v" | "state">>;
+type BusFields = Pick<SubstrateBusStatus, "state"> & Partial<Omit<SubstrateBusStatus, "v" | "state" | "planesDown">>;
 
-function busFrame({ state, ...rest }: BusFields): SubstrateBusStatus {
-	return { v: 1, state, usage: "UNKNOWN", omp: null, coverage: null, planesDown: null, updatedAt: "", reason: null, ...rest };
+function busFrame({ state, planes = null, ...rest }: BusFields): SubstrateBusStatus {
+	return { v: 1, state, usage: "UNKNOWN", omp: null, coverage: null, planesDown: planes?.down ?? null, planes, updatedAt: "", reason: null, ...rest };
 }
 
 function ompTotals(snap: Snapshot): Totals {
@@ -598,8 +686,14 @@ function ompTotals(snap: Snapshot): Totals {
 	return { req: c.req, emit: c.emit, tool: c.tool };
 }
 
-/** Known clients only. Observed: counted, and not NOT_INSTRUMENTED. */
-function busCoverage(state: State, asOf: number): { observed: number; known: number } {
+/** The bar's plane counts, or null when the server reported no plane: 0/0 is not a count. */
+function busPlanes(snap: Snapshot): PlaneCounts | null {
+	return snap.health.planes.length > 0 ? planeCounts(snap.health.planes) : null;
+}
+
+/** Known clients only. Observed: counted, and not NOT_INSTRUMENTED. Null when the known list is unavailable. */
+function busCoverage(state: State, asOf: number): { observed: number; known: number } | null {
+	if (state.known === null) return null;
 	const rows = coverageRows(state, asOf).filter((row) => row.coverage !== "UNREGISTERED_CLIENT");
 	return { observed: rows.filter((row) => row.coverage !== "NOT_INSTRUMENTED").length, known: rows.length };
 }
@@ -621,7 +715,7 @@ export function busStatus(state: State, now: number): SubstrateBusStatus {
 			state: "error",
 			omp: ompTotals(snap),
 			coverage: state.lastCoverage,
-			planesDown: Object.values(snap.health.planes).filter((plane) => !plane.ok).length,
+			planes: busPlanes(snap),
 			updatedAt: hhmm(snap.at),
 			reason: busReason(probe.reason),
 		});
@@ -631,7 +725,7 @@ export function busStatus(state: State, now: number): SubstrateBusStatus {
 		usage: usageOf(state, now),
 		omp: ompTotals(snap),
 		coverage: busCoverage(state, now),
-		planesDown: Object.values(snap.health.planes).filter((plane) => !plane.ok).length,
+		planes: busPlanes(snap),
 		updatedAt: hhmm(probe.at),
 		reason: null,
 	});
@@ -654,8 +748,8 @@ function guard(task: () => Promise<void>): void {
 export default function (pi: OmpPi): void {
 	let state = createState();
 	let timer: ReturnType<typeof setInterval> | undefined;
-	const reloadKnown = (): void => {
-		state.known = knownClients(process.env, readTokenNames);
+	const reloadTokenNames = (): void => {
+		state.tokenNames = readTokenNames(tokensDir(process.env));
 	};
 
 	const publish = (): void => {
@@ -673,7 +767,7 @@ export default function (pi: OmpPi): void {
 
 	const poll = async (force: boolean): Promise<void> => {
 		if (!force && !shouldPoll(Date.now(), state.lastPollAt, POLL_MS)) return;
-		reloadKnown();
+		reloadTokenNames();
 		await refresh(state);
 		publish();
 	};
@@ -699,7 +793,7 @@ export default function (pi: OmpPi): void {
 		description: "Show Agent Substrate usage and server state",
 		handler: async (_args, ctx) => {
 			try {
-				reloadKnown();
+				reloadTokenNames();
 				await settleWithin(refresh(state), SUBSTRATE_WAIT_MS);
 				publish();
 				ctx.ui.notify(formatSummary(state, Date.now()).join("\n"), state.lastProbe?.ok ? "info" : "warning");

@@ -37,7 +37,7 @@ import { type EventQuery, MAX_QUERY_LIMIT } from "./greptime.ts";
 import { type LedgerNote, type LedgerReads, RECONCILE_REPORT_MAX, type ReconcileLedger } from "./cross-layer-reconcile.ts";
 import { redact } from "./redact.ts";
 import type { IndexStore } from "./index-store.ts";
-import { SURFACES } from "./types.ts";
+import { isGuestSurface, SURFACES } from "./types.ts";
 
 /** Ledger events one graph read may return. A full page is a truncated read: the pair is then `incomplete`. */
 export const PAIR_LEDGER_LIMIT = MAX_QUERY_LIMIT;
@@ -45,8 +45,8 @@ export const PAIR_LEDGER_LIMIT = MAX_QUERY_LIMIT;
 export const PAIR_INDEX_ROWS = 200;
 /** The cache surface a graph view is keyed under when the caller does not name one: the one `SubstrateService.getGraph` uses. */
 export const PAIR_DEFAULT_SURFACE = "unattributed";
-/** Every surface a graph view can be cached under: the anonymous default, then each named surface a caller can read as. */
-export const PAIR_SURFACES: readonly string[] = [PAIR_DEFAULT_SURFACE, ...SURFACES];
+/** Every surface a graph view can be cached under: the anonymous default, then each named surface a caller can read as. A guest has no graph view. */
+export const PAIR_SURFACES: readonly string[] = [PAIR_DEFAULT_SURFACE, ...SURFACES.filter((surface) => !isGuestSurface(surface))];
 /** The prefix of a `source_event` that names a session rather than a ledger event (`memory_write` stamps it). */
 const SESSION_REF_PREFIX = "session:";
 

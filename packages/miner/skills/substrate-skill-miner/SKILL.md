@@ -55,6 +55,9 @@ If the monitor printed nothing new, there is nothing to do: say so and stop.
      `source: <surface>:<session_id>` for another surface's session.
    Then numbered steps, the commands or files involved, and how to check the result.
 7. Report what you proposed (skill name, action, source) and what you skipped and why.
+8. When `SUBSTRATE_DATAPLANE` is on, record every `transcript <conversation_id>` line you were
+   given: `python3 -m substrate_miner mined <conversation_id>` if you staged a skill from it, else
+   `python3 -m substrate_miner skip <conversation_id> --reason nothing_reusable` (or `unreadable`).
 
 ## Never
 

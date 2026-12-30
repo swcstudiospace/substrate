@@ -12,6 +12,7 @@ import type { Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Client, createClient } from "@rivet-dev/agentos/client";
+import { z } from "zod";
 import { createApiServer } from "./api.ts";
 import { startSubstrateProxy } from "./substrate-proxy.ts";
 import { startTrackerProxy } from "./mcp-proxy.ts";
@@ -21,7 +22,7 @@ import type { SandboxNetwork } from "./sandbox-options.ts";
 import type { Skill, TrackerLocators } from "./seed.ts";
 import { LeaseStore, SubstrateClient } from "./substrate.ts";
 import { HostSync, LinearLink, NotionSync } from "./sync.ts";
-import { TaskService, TaskStore, parseApprovalTimeoutMs, reconcileSandboxes, SandboxStateStore, type VmHandle } from "./tasks.ts";
+import { TaskService, TaskStore, loadProxySecret, parseApprovalTimeoutMs, reconcileSandboxes, SandboxStateStore } from "./tasks.ts";
 import { createEnsureModelRoute, createHostVm } from "./vm.ts";
 import { createApprovals, TelegramError } from "./telegram.ts";
 
@@ -114,15 +115,13 @@ function loadSkills(root: string): Skill[] {
 	return skills;
 }
 
+const trackerConfigSchema = z.object({ notion: z.object({ dataSourceUrl: z.string() }), linear: z.object({ team: z.string() }) });
+
 /** Only the two tracker locators; the credential files beside this one are never read. */
 function loadTrackers(path: string): TrackerLocators {
-	const parsed = JSON.parse(readFileSync(path, "utf8")) as { notion?: { dataSourceUrl?: unknown }; linear?: { team?: unknown } };
-	const notionDataSourceUrl = parsed.notion?.dataSourceUrl;
-	const linearTeam = parsed.linear?.team;
-	if (typeof notionDataSourceUrl !== "string" || typeof linearTeam !== "string") {
-		fail(`${path} must hold notion.dataSourceUrl and linear.team`);
-	}
-	return { notionDataSourceUrl, linearTeam };
+	const parsed = trackerConfigSchema.safeParse(JSON.parse(readFileSync(path, "utf8")));
+	if (!parsed.success) fail(`${path} must hold notion.dataSourceUrl and linear.team`);
+	return { notionDataSourceUrl: parsed.data.notion.dataSourceUrl, linearTeam: parsed.data.linear.team };
 }
 
 const skills = loadSkills(skillsDir);
@@ -142,11 +141,14 @@ log(`[substrate-host] sync: notion ${notionSync ? "on" : "off"}, linear ${linear
 let client: Client<typeof registry> | null = null;
 let engineReady = false;
 
+// The loopback MCP proxies require it; kept across boots because stored sessions replay it.
+const proxySecret = loadProxySecret(join(storageDir, "proxy-secret"));
+
 const service = new TaskService({
 	substrate,
 	vmFor: (graphId) => {
 		if (!client) throw new Error("rivet client not started");
-		return client.vm.getOrCreate([graphId]) as unknown as VmHandle; // the actor handle carries every action; VmHandle names the slice TaskService drives
+		return client.vm.getOrCreate([graphId]);
 	},
 	store,
 	leases,
@@ -156,6 +158,7 @@ const service = new TaskService({
 	model,
 	skills,
 	trackers,
+	proxySecret,
 	sync: sync ?? undefined,
 	log,
 	approvalTimeoutMs,
@@ -249,11 +252,11 @@ log(`[substrate-host] interrupted turns resumed: ${resumed}`);
 
 // D-10: the tracker MCP proxy exists only on the evidence-selected vm_mcp route; elsewhere the seeded
 // notion/linear entries are inert (port neither exempted nor served) and the host does those writes.
-const trackerProxy: Server | null = trackerRoute(route) === "vm_mcp" ? startTrackerProxy({ log }) : null;
+const trackerProxy: Server | null = trackerRoute(route) === "vm_mcp" ? startTrackerProxy({ secret: proxySecret, log }) : null;
 // Phase 32: the VM's substrate entry points at this loopback proxy, which attaches the host's job
 // bearer (SUBSTRATE_TOKEN_SUBSTRATE, else the SubstrateClient order). The VM never holds the bearer.
 const substrateProxy: Server | null = substrate.bearer
-	? startSubstrateProxy({ upstream: `${mcpBase}/mcp`, bearer: substrate.bearer, log })
+	? startSubstrateProxy({ upstream: `${mcpBase}/mcp`, bearer: substrate.bearer, secret: proxySecret, log })
 	: null;
 if (!substrateProxy) log("[substrate-host] substrate mcp proxy off (no host bearer; substrate calls refused)");
 

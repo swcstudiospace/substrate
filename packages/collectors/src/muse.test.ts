@@ -21,6 +21,7 @@ import {
 	pointerBlock,
 	POLL_MS,
 	repoList,
+	watchRound,
 	type MuseState,
 } from "./muse.ts";
 
@@ -358,6 +359,16 @@ describe("muse writer", () => {
 		process.env.SUBSTRATE_URL = "http://127.0.0.1:9";
 		stubFetch({ brief: "", status: 200 });
 		expect(await fetchBrief("acme/widgets", "main")).toEqual({ ok: false, reason: "empty" });
+	});
+});
+
+describe("watch round", () => {
+	test("a pass that throws is journalled instead of ending the loop", async () => {
+		const { logs } = arm(tempGit());
+		await watchRound([], () => {
+			throw new Error("state gone");
+		});
+		expect(logs.join("")).toContain("pass failed: Error: state gone");
 	});
 });
 

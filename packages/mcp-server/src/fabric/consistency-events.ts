@@ -8,6 +8,7 @@
  * `SUBSTRATE_CONSISTENCY_EVENTS=on` they are appended to the ledger as well.
  */
 import type { NoteWriter } from "../cross-layer-reconcile.ts";
+import { envFlag } from "../env-flag.ts";
 
 export const CONSISTENCY_ACTION = "consistency.finding";
 export const CONSISTENCY_EVENTS_ENV = "SUBSTRATE_CONSISTENCY_EVENTS";
@@ -47,7 +48,7 @@ export function consistencyEvent(finding: ConsistencyFinding): ConsistencyEvent 
 	};
 }
 
-export const consistencyEventsOn = (env: Record<string, string | undefined> = process.env): boolean => (env[CONSISTENCY_EVENTS_ENV]?.trim().toLowerCase() ?? "") === "on";
+export const consistencyEventsOn = (env: Record<string, string | undefined> = process.env): boolean => envFlag(env[CONSISTENCY_EVENTS_ENV]);
 
 /** Appends each event. Returns how many were not stored, so the caller can say so; one failure never stops the rest. */
 export async function storeConsistencyEvents(events: readonly ConsistencyEvent[], writer: NoteWriter): Promise<number> {

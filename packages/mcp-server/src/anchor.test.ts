@@ -7,7 +7,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import { formatMemo, formatMemoV2, headsRoot, parseMemo } from "@substrate/ledger";
-import { GreptimeError, type GraphChainLeafRow, INGEST_LAG_MS } from "./greptime.ts";
+import { type GraphChainLeafRow, INGEST_LAG_MS } from "./greptime.ts";
+import { GreptimeError } from "./greptime-errors.ts";
 import {
 	ADDRESS_MEMO_LIMIT,
 	ANCHOR_LOOKBACK_MS,
@@ -15,12 +16,18 @@ import {
 	DEVNET_GENESIS_HASH,
 	MAX_HOURS_PER_RUN,
 	UsageError,
+	anchorPlaneOptions,
+	runOnAnchorPlane,
+	type AnchorPlane,
 	parseAnchorArgs,
 	runAnchorJob,
+	startAnchorPlane,
+	type AnchorPlaneOptions,
 	type AnchorDeps,
 	type AnchorEnv,
 	type ChainMember,
 } from "./anchor.ts";
+import { type FabricDataplaneSettings, loadFabricDataplaneSettings } from "./config.ts";
 import { headRecordsFromLeaves } from "./event.ts";
 import type { NewAnchor } from "./greptime.ts";
 import { NatsPlane, type NatsPort } from "./planes/nats.ts";
@@ -1303,5 +1310,81 @@ describe("fabric envelopes (XFD-66)", () => {
 			expect(sent).toHaveLength(mode === "off" ? 0 : 1);
 		}
 		expect(sent[0]?.msgId).toBe(String(digest(H10).root));
+	});
+});
+
+describe("FR-17: anchor plane options carry the configured stream", () => {
+	const settings = (over: Partial<FabricDataplaneSettings>): FabricDataplaneSettings => ({
+		...loadFabricDataplaneSettings({ SUBSTRATE_NATS: "shadow", SUBSTRATE_NATS_URL: "nats://127.0.0.1:4222" }),
+		...over,
+	});
+
+	test("the operator-named stream and its byte cap reach startNatsPlane", () => {
+		const options = anchorPlaneOptions(settings({ natsStream: "CONTINUUM_MACHINES", natsStreamMaxBytes: 1_073_741_824 }));
+		expect(options.mode).toBe("shadow");
+		expect(options.servers).toBe("nats://127.0.0.1:4222");
+		expect(options.stream).toBe("CONTINUUM_MACHINES");
+		expect(options.streamMaxBytes).toBe(1_073_741_824);
+	});
+
+	test("an unnamed stream stays undefined, so the plane default applies", () => {
+		const options = anchorPlaneOptions(settings({}));
+		expect(options.stream).toBeUndefined();
+		expect(options.streamMaxBytes).toBeUndefined();
+	});
+
+	test("the entry's plane start receives the operator-named stream", async () => {
+		const calls: AnchorPlaneOptions[] = [];
+		const plane = await startAnchorPlane(settings({ natsStream: "CONTINUUM_MACHINES" }), false, async (options) => {
+			calls.push(options);
+			return "plane";
+		});
+		expect(plane).toBe("plane");
+		expect(calls.map((options) => options.stream)).toEqual(["CONTINUUM_MACHINES"]);
+	});
+
+	test("a dry run never starts the plane, and a rejected start falls back to no plane", async () => {
+		let starts = 0;
+		const start = async (): Promise<string> => {
+			starts += 1;
+			throw new Error("connect refused");
+		};
+		expect(await startAnchorPlane(settings({}), true, start)).toBeNull();
+		expect(starts).toBe(0);
+		expect(await startAnchorPlane(settings({}), false, start)).toBeNull();
+		expect(starts).toBe(1);
+	});
+
+	test("a start that throws before returning a promise also falls back to no plane", async () => {
+		const start = (): Promise<string> => {
+			throw new Error("bad servers");
+		};
+		expect(await startAnchorPlane(settings({}), false, start)).toBeNull();
+	});
+
+	test("a rejected plane close never replaces the job's result or its error, and the plane closes either way", async () => {
+		let closes = 0;
+		const published: { subject: string; dedupeKey: string }[] = [];
+		const plane: AnchorPlane = {
+			publish: async (subject, _payload, options) => {
+				published.push({ subject, dedupeKey: options.dedupeKey });
+				return { ok: true };
+			},
+			close: async () => {
+				closes += 1;
+				throw new Error("close refused");
+			},
+		};
+		const code = await runOnAnchorPlane(plane, async (publish) => {
+			await publish?.("fabric.ledger.anchor.sent", { hour: "h", root: "r", count: 1, tx_sig: null }, "r");
+			return 1;
+		});
+		expect(code).toBe(1);
+		expect(published).toEqual([{ subject: "fabric.ledger.anchor.sent", dedupeKey: "r" }]);
+		expect(closes).toBe(1);
+		const jobError = new Error("job failed");
+		await expect(runOnAnchorPlane(plane, async () => { throw jobError; })).rejects.toBe(jobError);
+		expect(closes).toBe(2);
+		expect(await runOnAnchorPlane(null, async (publish) => publish === undefined)).toBe(true);
 	});
 });

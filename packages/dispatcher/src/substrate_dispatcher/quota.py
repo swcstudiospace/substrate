@@ -97,7 +97,7 @@ def make_slo_fetcher(
     """
     env = environ if environ is not None else os.environ
     url = slo_url(env.get("SUBSTRATE_MCP_URL") or DEFAULT_MCP_URL)
-    bearer = resolve_substrate_bearer(env)
+    bearer = resolve_substrate_bearer(dict(env))
 
     def fetch() -> dict[str, Any]:
         return fetch_slo_snapshot(url, bearer=bearer, transport=transport, timeout=timeout)

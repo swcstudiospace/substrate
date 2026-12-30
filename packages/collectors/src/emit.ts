@@ -42,9 +42,12 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { isRecord } from "../../cli/src/guards.ts";
 import { resolveBearer } from "../../cli/src/token.ts";
+import { collectorHost, holdRefused, httpPlane } from "./plane.ts";
 import { redact, redactValue } from "../../mcp-server/src/redact.ts";
 import type { EventInput } from "../../mcp-server/src/types.ts";
+import { REPORT_HEADER } from "../../mcp-server/src/dataplane/contracts.ts";
 import {
 	contentKey,
 	canonicalJson,
@@ -85,8 +88,12 @@ export const COUNTERS_KEY = "counters";
 export type EmitOutcome =
 	| { kind: "stored" }
 	| { kind: "refused"; status: number; error?: string | undefined }
-	/** `spooled` is set when the event was parked for replay: the live attempt failed, the event is not lost. */
-	| { kind: "failed"; status?: number; error?: string | undefined; spooled?: true };
+	/**
+	 * `spooled` is set when the event was parked for replay: the live attempt failed, the event is not lost.
+	 * `maybeReceived` is set when there was no answer but the connection got past connecting (reset, closed
+	 * early), so the server may hold the event. A timeout is reported by `error` instead.
+	 */
+	| { kind: "failed"; status?: number; error?: string | undefined; spooled?: true; maybeReceived?: true };
 
 export interface PostEventOptions {
 	/** Per-call bound; collectors pass 3000, hooks at most 1500. */
@@ -366,6 +373,19 @@ export function prepareEvent(event: EventInput, opts: { collector?: string; idem
 	return { event: stamped, key, body: JSON.stringify({ ...stamped, idempotency_key: key }) };
 }
 
+/** `fetch` error codes (Bun and Node names) that mean no request left this process. */
+const NEVER_CONNECTED: Record<string, true> = {
+	ConnectionRefused: true,
+	ECONNREFUSED: true,
+	ENOTFOUND: true,
+	EAI_AGAIN: true,
+	EHOSTUNREACH: true,
+	ENETUNREACH: true,
+	EADDRNOTAVAIL: true,
+	FailedToOpenSocket: true,
+	ERR_INVALID_URL: true,
+};
+
 /** A failure worth replaying: no answer at all, or a 5xx (503 `stored:false` included). A 4xx and any other status are not. */
 function retryable(outcome: { status?: number }): boolean {
 	return outcome.status === undefined || outcome.status >= 500;
@@ -414,11 +434,14 @@ export async function postEvent(event: EventInput, opts: PostEventOptions = {}):
 		// (D20-05), so herdr posts each event under its own surface token.
 		const base = baseUrl(opts.url);
 		const token = opts.token !== undefined ? opts.token.trim() : (resolveBearer(event.surface, process.env) ?? "");
-		if (spool !== null) prepared = prepareEvent(event, { collector, idempotencyKey: opts.idempotencyKey });
+		// The data plane holds a refused body for redrive, so it is fixed and keyed like a spooled one.
+		const plane = httpPlane(event.surface);
+		if (spool !== null || plane !== null) prepared = prepareEvent(event, { collector, idempotencyKey: opts.idempotencyKey });
 		const response = await fetch(`${base}/events`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json",
+				[REPORT_HEADER]: "1",
 				...(token ? { authorization: `Bearer ${token}` } : {}),
 			},
 			body: prepared !== null ? prepared.body : JSON.stringify(event),
@@ -428,14 +451,17 @@ export async function postEvent(event: EventInput, opts: PostEventOptions = {}):
 		const error = await serverError(response);
 		if (response.status >= 400 && response.status < 500) {
 			recordRefusal({ event: prepared?.event ?? event, collector, source, status: response.status, error });
+			if (plane !== null && prepared !== null) await holdRefused(plane, { host: collectorHost(), collector, status: response.status, error: error ?? `http ${response.status}`, body: prepared.body });
 			return { kind: "refused", status: response.status, error };
 		}
 		return failed({ kind: "failed", status: response.status, error });
 	} catch (cause) {
 		// AbortSignal.timeout() rejects with a DOMException named TimeoutError;
 		// anything else transport-shaped is an outage, without its details.
-		const name = (cause as { name?: unknown } | null)?.name;
-		return failed({ kind: "failed", error: name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable" });
+		const { name, code } = (cause ?? {}) as { name?: unknown; code?: unknown };
+		if (name === "TimeoutError" || name === "AbortError") return failed({ kind: "failed", error: "timeout" });
+		const connected = typeof code === "string" && !Object.hasOwn(NEVER_CONNECTED, code);
+		return failed({ kind: "failed", error: "unreachable", ...(connected ? { maybeReceived: true } : {}) });
 	}
 }
 
@@ -792,8 +818,8 @@ export function countSpoolDrops(dir: string = stateDir()): Record<string, number
 		for (const line of text.split("\n")) {
 			if (!line.includes('"dropped"')) continue;
 			try {
-				const row = JSON.parse(line) as { kind?: unknown; error?: unknown };
-				if (row.kind !== "dropped" || typeof row.error !== "string") continue;
+				const row: unknown = JSON.parse(line);
+				if (!isRecord(row) || row.kind !== "dropped" || typeof row.error !== "string") continue;
 				const match = /^spool-([a-z_]+)(?: more=(\d+))?/.exec(row.error);
 				if (!match?.[1]) continue;
 				counts[match[1]] = (counts[match[1]] ?? 0) + (match[2] === undefined ? 1 : Number(match[2]));

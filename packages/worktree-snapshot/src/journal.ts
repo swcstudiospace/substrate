@@ -35,6 +35,43 @@ export type Journal = {
 	operations: { op: string; path: string }[];
 };
 
+/** A journal as read from disk, once checked: the policy, operations and skip lists are still to be normalised. */
+type StoredJournal = Omit<Journal, "policy" | "operations" | "targetSkipped" | "safetySkipped"> & {
+	policy: object;
+	operations: unknown[];
+	targetSkipped?: unknown;
+	safetySkipped?: unknown;
+};
+
+function isStoredJournal(value: unknown): value is StoredJournal {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"version" in value &&
+		value.version === 1 &&
+		"state" in value &&
+		(value.state === "applying" || value.state === "rolling-back") &&
+		"id" in value &&
+		typeof value.id === "string" &&
+		isValidId(value.id) &&
+		"startedAt" in value &&
+		typeof value.startedAt === "string" &&
+		"targetTree" in value &&
+		isObjectId(value.targetTree) &&
+		"safetyTree" in value &&
+		isObjectId(value.safetyTree) &&
+		"safetyRef" in value &&
+		typeof value.safetyRef === "string" &&
+		"targetRef" in value &&
+		typeof value.targetRef === "string" &&
+		"policy" in value &&
+		typeof value.policy === "object" &&
+		value.policy !== null &&
+		"operations" in value &&
+		Array.isArray(value.operations)
+	);
+}
+
 function isInside(parent: string, child: string): boolean {
 	return child === parent || child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`);
 }
@@ -90,28 +127,13 @@ export function readJournal(dir: string): Journal | null {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
 		throw error;
 	}
-	let value: Partial<Journal> | null;
+	let value: unknown;
 	try {
-		value = JSON.parse(text) as Partial<Journal> | null;
+		value = JSON.parse(text);
 	} catch (cause) {
 		throw new SnapshotPolicyError("the restore journal is not valid JSON", { cause });
 	}
-	if (
-		value === null ||
-		typeof value !== "object" ||
-		value.version !== 1 ||
-		(value.state !== "applying" && value.state !== "rolling-back") ||
-		typeof value.id !== "string" ||
-		!isValidId(value.id) ||
-		typeof value.startedAt !== "string" ||
-		!isObjectId(value.targetTree) ||
-		!isObjectId(value.safetyTree) ||
-		typeof value.safetyRef !== "string" ||
-		typeof value.targetRef !== "string" ||
-		typeof value.policy !== "object" ||
-		value.policy === null ||
-		!Array.isArray(value.operations)
-	) {
+	if (!isStoredJournal(value)) {
 		throw new SnapshotPolicyError("the restore journal is malformed");
 	}
 	const stored = value.policy as Partial<ResolvedPolicy>;
@@ -125,7 +147,7 @@ export function readJournal(dir: string): Journal | null {
 		...(stored.ignoredAllowlist === undefined ? {} : { ignoredAllowlist: stored.ignoredAllowlist }),
 	});
 	const operations: { op: string; path: string }[] = [];
-	for (const operation of value.operations as unknown[]) {
+	for (const operation of value.operations) {
 		if (
 			typeof operation === "object" &&
 			operation !== null &&
@@ -138,7 +160,7 @@ export function readJournal(dir: string): Journal | null {
 		}
 	}
 	return {
-		...(value as Journal),
+		...value,
 		policy,
 		operations,
 		targetSkipped: parseSkipped(value.targetSkipped),

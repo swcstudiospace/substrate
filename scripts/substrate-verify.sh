@@ -7,10 +7,11 @@
 # Usage:
 #   scripts/substrate-verify.sh [--only=a,b] [--compose-file=F]
 #                               [--pg-url=U --greptime-url=U --dragonfly-url=U
-#                                --hindsight-url=U --lightrag-url=U --tei-url=U]
+#                                --hindsight-url=U --tei-url=U]
 set -euo pipefail
 
-ONLY="${SUBSTRATE_SERVICES:-timescale greptime dragonfly hindsight lightrag tei}"
+ALL_SERVICES="timescale greptime dragonfly hindsight tei"
+ONLY="${SUBSTRATE_SERVICES:-$ALL_SERVICES}"
 COMPOSE_FILE="${SUBSTRATE_COMPOSE_FILE:-docker-compose.substrate.yml}"
 PG_URL="${SUBSTRATE_PG_URL:-}"
 # Loopback-only defaults are composed at runtime so this file commits no endpoint
@@ -30,7 +31,6 @@ set_url() { # $1: variable name, $2: value — assignment without a KEY=value li
 loopback_default GREPTIME_URL http 4000
 loopback_default DRAGONFLY_URL redis 6379
 loopback_default HINDSIGHT_URL http 8888
-loopback_default LIGHTRAG_URL http 9621
 loopback_default TEI_URL http 8080
 
 for arg in "$@"; do
@@ -41,12 +41,24 @@ for arg in "$@"; do
     --greptime-url=*) set_url GREPTIME_URL "${arg#--greptime-url=}" ;;
     --dragonfly-url=*) set_url DRAGONFLY_URL "${arg#--dragonfly-url=}" ;;
     --hindsight-url=*) set_url HINDSIGHT_URL "${arg#--hindsight-url=}" ;;
-    --lightrag-url=*) set_url LIGHTRAG_URL "${arg#--lightrag-url=}" ;;
     --tei-url=*) set_url TEI_URL "${arg#--tei-url=}" ;;
     -h|--help) sed -n '1,12p' "$0"; exit 0 ;;
     *) echo "unknown flag: $arg (see --help)" >&2; exit 2 ;;
   esac
 done
+
+# A name nothing checks (a typo, or a removed service such as lightrag) must not pass with zero checks.
+IFS=$', \t\n' read -r -d '' -a SELECTED <<<"$ONLY" || true # commas too: SUBSTRATE_SERVICES takes the --only form
+if [ "${#SELECTED[@]}" -eq 0 ]; then # nothing but separators, e.g. `--only=`
+  echo "no service selected (want one of: $ALL_SERVICES)" >&2; exit 2
+fi
+for name in "${SELECTED[@]}"; do
+  case " $ALL_SERVICES " in
+    *" $name "*) ;;
+    *) echo "unknown service: $name (want one of: $ALL_SERVICES)" >&2; exit 2 ;;
+  esac
+done
+ONLY="${SELECTED[*]}"
 
 PASS=0; FAIL=0
 pass() { PASS=$((PASS+1)); printf 'PASS %s — %s\n' "$1" "$2"; }
@@ -103,18 +115,6 @@ if want hindsight; then
     fi
   else
     fail hindsight "container not running"
-  fi
-fi
-
-if want lightrag; then
-  if container_ok lightrag; then
-    if curl_ok "${LIGHTRAG_URL}/health"; then
-      pass lightrag "container running, GET ${LIGHTRAG_URL}/health ok"
-    else
-      fail lightrag "container running but GET ${LIGHTRAG_URL}/health failed"
-    fi
-  else
-    fail lightrag "container not running"
   fi
 fi
 

@@ -254,6 +254,31 @@ describe("the planning refresh's STATE reflect flush", () => {
 		expect(calls.some((call) => call.includes("/documents/upload") || call.includes("/documents/text"))).toBe(true);
 	});
 
+	test("a STATE.md reflection refused by a busy pipeline is sent again by the next pass", async () => {
+		const sleep = spyOn(Bun, "sleep").mockImplementation(async () => {});
+		try {
+			const store = memoryPlanningHashStore();
+			const env = { ...ON, SUBSTRATE_DOCS_STATE_FILE: docsState() };
+			const busy = planeFetch(
+				{
+					"/documents/upload": () => Response.json({ detail: "pipeline busy" }, { status: 409 }),
+					"/documents/text": () => Response.json({ detail: "pipeline busy" }, { status: 409 }),
+					"/documents/paginated": () => Response.json({ documents: [], pagination: { total_pages: 0, total_count: 0 } }),
+				},
+				[],
+			);
+			await server(env, store, [], [], busy).refresh();
+
+			const next = server(env, store, [], [], okPlane([]));
+			await next.refresh();
+			expect(next.batches.flat()).toEqual([STATE]);
+			const saved = JSON.parse(readFileSync(ingestState(), "utf8")) as Record<string, unknown>;
+			expect(saved.last_attempt).toMatchObject({ ok: true });
+		} finally {
+			sleep.mockRestore();
+		}
+	});
+
 	test("a failing plane keeps the pass green: hashes persist and the attempt is stamped", async () => {
 		const store = memoryPlanningHashStore();
 		const calls: string[] = [];

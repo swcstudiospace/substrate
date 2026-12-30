@@ -30,8 +30,8 @@ describe("attestation", () => {
 		for (const bad of [[], "x", [7], ["evt_short"], Array.from({ length: 51 }, () => id)]) expect(parseIds(bad).ok).toBe(false);
 	});
 
-	test("off unless exactly on", () => {
-		expect(eventSignFromEnv("on")).toBe(true);
-		for (const other of [undefined, "", "true"]) expect(eventSignFromEnv(other)).toBe(false);
+	test("on for 1, true, yes or on; off for anything else", () => {
+		for (const on of ["on", "1", "true", "yes", " TRUE "]) expect(eventSignFromEnv(on)).toBe(true);
+		for (const other of [undefined, "", "off", "0", "onn", "enabled", "2"]) expect(eventSignFromEnv(other)).toBe(false);
 	});
 });

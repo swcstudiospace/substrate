@@ -5,12 +5,12 @@
 
 > **Nothing in this document deploys anything.** Every step that installs, starts, stops, configures, writes environment, promotes a flag, backs up, or restores is **operator-run**, and is marked as such. The only agent-safe steps are the read-only health probes in §3 against an already-running sidecar, and the bindings regeneration in §4 inside a checkout. Reading this file changes no service, flag, or data.
 
-The substrate reaches the sidecar only through `substrate-mcp` (`packages/mcp-server/src/planes/anda.ts`), over HTTP/JSON-RPC. There is no native module, no FFI, and no second client. Reach below is placeholder, not a machine name:
+The substrate reaches the sidecars only through `substrate-mcp` (`packages/mcp-server/src/planes/anda.ts` for the Nexus, `planes/anda-brain.ts` for the Brain), over HTTP. There is no native module, no FFI, and no second client. Reach below is placeholder, not a machine name:
 
 | Piece | What it is | Placeholder reach |
 |---|---|---|
 | Cognitive Nexus | KIP engine over AndaDB (graph + BM25 + HNSW); the store | `http://<anda-forwarder>:<nexus-port>` |
-| Anda Brain | formation / recall / revise / feedback / forget + sleep, on top of the Nexus | `http://<anda-forwarder>:<brain-port>` |
+| Anda Brain | model formation, probe and sleep, in **its own store** beside the Nexus | `http://<anda-forwarder>:<brain-port>` |
 | `substrate-mcp` plane | the only caller; redactor + governance gate run here before any write | in-process |
 
 Spaces: one per surface, `sub-<surface>` (mirroring Hindsight banks), plus `sub-shared`. Cross-scope access is default-deny (Phase 100 T0 provenance contract); the plane resolves the Space from the authenticated principal, never from caller text. **A named Space must already exist before the Nexus will serve it** — spaces are host-provisioned (§3.5), never created by a request; a call against an unprovisioned Space is refused by the server and the plane reports `space-refused`.
@@ -46,13 +46,18 @@ Set by the operator in the service environment; **values are never committed, do
 | Name | Purpose |
 |---|---|
 | `ANDA_NEXUS_URL` | Base URL the plane uses for Cognitive Nexus (`/kip`) calls |
-| `ANDA_BRAIN_URL` | Base URL the plane uses for Anda Brain memory-interface calls |
+| `ANDA_BRAIN_URL` | Base URL of the Anda Brain sidecar; it never stands in for `ANDA_NEXUS_URL`, and no `ANDA_API_KEY` is sent to it |
+| `SUBSTRATE_ANDA_BRAIN` | The Brain: `off` (default) \| `shadow` (mirror observations, run maintenance) \| `enforce` (also serve probe hits in recall). It does not follow `SUBSTRATE_ANDA`, since the Brain spends model calls; `SUBSTRATE_ANDA=off` turns it off |
+| `SUBSTRATE_ANDA_BRAIN_TIMEOUT_MS` | Per-request bound of Brain calls, default 10000 (the probe inside a recall is bounded at 2000) |
+| `ANDA_BRAIN_TOKEN` | The CWT sent as a bearer to a Brain with `ED25519_PUBKEYS`; never printed |
+| `SUBSTRATE_ANDA_SLEEP` | `on`: every ten minutes, run the due Brain maintenance (`anda_sleep_runs` records it). With no Brain configured no job is registered |
 | `ANDA_API_KEY` | Credential the plane presents to the sidecar; operator-supplied, rotatable, never printed |
 | `SUBSTRATE_ANDA` | Master flag: `off` (default) \| `shadow` \| `enforce` — see ADR 0015 §6; promotion is operator-gated |
 | `SUBSTRATE_ANDA_RECALL` | Feature A (F2) mode: unset follows `SUBSTRATE_ANDA`; a named mode wins for recall composition alone — the feature's independent kill/promotion switch |
 | `SUBSTRATE_ANDA_LEDGER` | Feature B mode: unset follows `SUBSTRATE_ANDA`; a named mode wins for decision ledgering alone. The devnet send itself stays operator-gated — until a submitter is wired, above-threshold decisions record as Ledger-Deferred |
 | `SUBSTRATE_ANDA_LEDGER_THRESHOLD` | Feature B's salience threshold, 0..1 (default 0.5): a formed write scoring at or above it is ledgered |
 | `SUBSTRATE_ANDA_TIMEOUT_MS` | Optional per-call timeout bound for plane calls; leave unset unless tuning |
+| `SUBSTRATE_ANDA_EXACT_READ` | `on` | `off` (default): the MF16 verification read — the port's `exactRead(space, id)` fetches one element by its id. Needs a mode above that is not `off` |
 | `SUBSTRATE_ANDA_SPACE_PREFIX` | Optional override for the `sub-` Space prefix; leave unset for the standard mapping |
 
 With `SUBSTRATE_ANDA=off`, or the URLs unset, the plane is `unconfigured`: no client, no probes, no caller-visible change. `shadow` mirrors formation and fetches recall for comparison without serving it; `enforce` serves recall and fails writes closed. Lifecycle: `unconfigured → connecting → ready ↔ degraded → failed`.
@@ -95,13 +100,11 @@ The first version of the contract (ADR 0015 §2, and the first `tools/anda-contr
 - Revise: `UPDATE "<id>" SET ATTRIBUTES { text: "<text>" }`. Against Evidence the server refuses (`EvidenceCorrectionRequired`): evidence is corrected with new evidence, never rewritten.
 - Forget: `PURGE "<id>" CONFIRM "PURGE"`; a dry run is the same command under envelope `options.dry_run`, answering `no_effect` with a "PURGE would erase …" warning. A missing element is `NotFoundOrNotVisible` with the element's id in the message; a missing Space has the `MemorySpace "<id>" does not exist` form — that distinction is how the plane tells `space-refused` from a settled forget.
 - Attention: `FIND(?c, ?c.name, ?c.summary, ?c.due_at) WHERE { ?c CONCEPT {type: "Commitment"} }` (and `"Watch"`). Rows are projection tuples — the element first, then field values; attribute slots project as null, so read the attributes off the element. Concept fields live in attributes per the bundled cognitive-memory profile (a Commitment requires `summary` + `status`; timestamps need the `YYYY-MM-DDTHH:mm:ss.SSSZ` form).
+- Exact read (`SUBSTRATE_ANDA_EXACT_READ`): `FIND(?x) WHERE { ?x EVIDENCE {id: "E-1"} }`, or `?x CONCEPT {id: "C-1"}`; the matcher kind must match the id (`StructuralReferenceInvalid` otherwise). A missing or purged element is an empty result, a malformed id `InvalidIdentifier`.
 - Health: `GET /` answers `{name, version}`; the space count is a `LIST SPACES` envelope call (result: a bare array of spaces).
 - `DESCRIBE PRIMER` returns the primer document as a JSON object; its `contents` counts are inline (`{activity, assertion, concept, evidence, proposition}`).
 
-**Two named gaps** (the plane answers both with an honest `bad-response`, never an invention):
-
-- **Settlement counts are Brain-side.** The port's `maintain` report (`formed_since_last`, `corrections`, `commitments_due`, `archived`) exists nowhere on the pinned Nexus — the primer does not carry them. Closing this is Wave C / F4's Brain-side settlement surface.
-- **No whole-space export.** `EXPORT CAPSULE` is proposition-scoped only. The port's `exportDigest` therefore has no honest answer against this server; closing this is Wave D / F10's item.
+**One named gap.** `EXPORT CAPSULE` is proposition-scoped only, so the port's `exportDigest` has no honest answer against this server and answers `bad-response` (Wave D / F10). The Nexus also has no settlement: its client's `maintain` sends nothing, and settlement comes from the Brain (§3.6).
 
 **Provisioning Spaces (operator-run, part of promotion).** Before `SUBSTRATE_ANDA` leaves `off` for a deployment whose Nexus database is fresh, provision every `sub-<surface>` Space (plus `sub-shared` and `sub-unattributed`) into the Nexus data directory, with the Nexus service STOPPED (the tool takes the database writer lock and refuses a live server):
 
@@ -112,6 +115,27 @@ systemctl start <anda-nexus-unit>
 ```
 
 The tool (`tools/anda-provision/`) runs inside the pinned anda-db checkout's server crate, so the store it writes is built by the same code as the pinned server binary; each Space is created (idempotently) under the system principal with the bundled cognitive-memory profile installed and activated. Verify with the §3 probes: `LIST SPACES` shows the provisioned ids, and a `DESCRIBE PRIMER` against one answers instead of refusing. Only then promote `off → shadow`, re-probe (`bun run probe:anda`), and read parity before `enforce` (ADR 0015 §6).
+
+## 3.6 The Brain, and how it pairs with the Nexus
+
+`SUBSTRATE_ANDA_BRAIN` not `off` wraps the Nexus client (`withBrain`), so every existing caller gets both:
+
+- **Observe:** the Nexus first. An accepted observation is then mirrored to the Brain in the background (at most 32 in flight; an excess or failed mirror is logged and not replayed, and the Nexus still holds the evidence).
+- **Recall:** in `enforce`, the Brain's LLM-free probe runs alongside and its hits (entity type and name, no body text) follow the Nexus hits within the requested limit. A Brain failure changes nothing.
+- **Sleep:** maintenance runs in every `sub-*` space the Nexus lists that the Brain holds; the counts of each run's own settlement are summed. A failed space, or a Brain that is busy everywhere, records a refusal with its reason.
+
+The wire, verified against `anda_brain` 0.13.8 (`planes/anda-brain-live.test.ts`, run with `ANDA_BRAIN_BIN=<path to anda_brain>`):
+
+- Space ids are `[a-z0-9_]{1,64}`: `sub-claude-code` travels as `sub_claude_code`. A space is created on its first observation (`POST /admin/create_space`, tier 4); no host provisioning is needed.
+- Observe: `POST /v1/{space}/memory/sources` (`messages`, `idempotency_key`), then `POST /v1/{space}/memory` (`kip_memory: "2.0"`, `operation: "observe"`, `input.source_ref`).
+- Probe: `POST /v1/{space}/probe` (`query`, `limit`).
+- Forget (the `memory forget` job, layer `anda-brain`): the entry's observation is re-staged under its own key to get its `source_ref`, then `POST /v1/{space}/memory` (`operation: "forget"`, `mode: "semantic"`). The job is incomplete while the space is forming or in maintenance (retry), and stays incomplete when the Brain answers that derived memory could not be verified erased. Observations that are not memory entries (docs, playbooks, attention) are not reached by this job.
+- Maintenance: `GET /v1/{space}/formation_status`, `POST /v1/{space}/maintenance` (`trigger: "scheduled"`, `scope`), then `GET /v1/{space}/memory_status` → `last_settlement`.
+- `/healthz` → `anda.brain` is `ready` or `unreachable`, present only with a Brain configured: `GET /info` answers and the last guarded call was not refused. `GET /info` is open, so a bad token shows only after a call.
+- With no `ED25519_PUBKEYS` the Brain accepts any caller, so it must stay on loopback. With them, set `ANDA_BRAIN_TOKEN` to a CWT signed by a listed key, and renew it before it expires:
+  `anda-cli cwt --key @<private-key-file> --subject <MANAGERS principal> --audience '*' --scope '*' --expiration <seconds>`
+
+The Brain's agents act only through tool calls, so `MODEL_API_BASE` (sidecar environment) must name an OpenAI-compatible endpoint that returns real `tool_calls`. An endpoint that answers in text only forms nothing and reports no error. Before turning sleep on, confirm one observation forms something: `GET /v1/{space}/formation_status` shows `concepts` above 0.
 
 ## 4. Contract bindings — regeneration and stale check (checkout-only)
 

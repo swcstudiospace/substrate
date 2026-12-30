@@ -26,9 +26,12 @@ function stagedPayload(it: StagedItem): Record<string, unknown> {
 }
 
 describe("settings and parsers", () => {
-	test("off unless exactly on; the TTL is clamped and falls back to a day", () => {
+	test("on for 1/true/yes/on, off otherwise; the TTL is clamped and falls back to a day", () => {
 		expect(steeringPhasesFromEnv({}).enabled).toBe(false);
-		expect(steeringPhasesFromEnv({ SUBSTRATE_STEERING_PHASES: "true" }).enabled).toBe(false);
+		expect(steeringPhasesFromEnv({ SUBSTRATE_STEERING_PHASES: "enabled" }).enabled).toBe(false);
+		expect(steeringPhasesFromEnv({ SUBSTRATE_STEERING_PHASES: "2" }).enabled).toBe(false);
+		expect(steeringPhasesFromEnv({ SUBSTRATE_STEERING_PHASES: "true" }).enabled).toBe(true);
+		expect(steeringPhasesFromEnv({ SUBSTRATE_STEERING_PHASES: "1" }).enabled).toBe(true);
 		expect(steeringPhasesFromEnv({ SUBSTRATE_STEERING_PHASES: " ON " }).enabled).toBe(true);
 		expect(steeringPhasesFromEnv({ SUBSTRATE_STEERING_PHASES_TTL_S: "5" }).ttlS).toBe(60);
 		expect(steeringPhasesFromEnv({ SUBSTRATE_STEERING_PHASES_TTL_S: "99999999" }).ttlS).toBe(604_800);

@@ -33,6 +33,13 @@ describe("ledgerRunnerArgs", () => {
 		expect(ledgerRunnerArgs(verify.argv, verify.args)).toEqual(["verify-archive", "/mnt/ledger-archive", "--day", "2026-10-12"]);
 	});
 
+	test("maps hour-leaves to the runner's argv and refuses it without an hour", () => {
+		const leaves = split(["hour-leaves", "2026-12-20T00:00:00Z"]);
+		expect(ledgerRunnerArgs(leaves.argv, leaves.args)).toEqual(["hour-leaves", "2026-12-20T00:00:00Z"]);
+		const bare = split(["hour-leaves"]);
+		expect(ledgerRunnerArgs(bare.argv, bare.args)).toBeNull();
+	});
+
 	test("maps export-period and verify-period to the runner's argv, the day as given", () => {
 		const exported = split(["export-period", "2020-01-01"]);
 		expect(ledgerRunnerArgs(exported.argv, exported.args)).toEqual(["export-period", "2020-01-01"]);

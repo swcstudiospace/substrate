@@ -7,6 +7,7 @@
  */
 import { RECALL_EVENTS_DDL, RECALL_EVENTS_TABLE } from "./recall-telemetry.ts";
 import { CLICKHOUSE_TABLE_PREFIX } from "./planes/clickhouse.ts";
+import { TOOL_EVENTS_DDL, TOOL_EVENTS_TABLE } from "./tool-telemetry.ts";
 
 export interface ClickHouseMigration {
 	/** `NNNN-name`, ascending and never reused. */
@@ -18,7 +19,10 @@ export interface ClickHouseMigration {
 	down: readonly string[];
 }
 
-export const CLICKHOUSE_MIGRATIONS: readonly ClickHouseMigration[] = [{ id: "0001-recall-events", phase: "expand", up: [RECALL_EVENTS_DDL], down: [`DROP TABLE IF EXISTS ${RECALL_EVENTS_TABLE}`] }];
+export const CLICKHOUSE_MIGRATIONS: readonly ClickHouseMigration[] = [
+	{ id: "0001-recall-events", phase: "expand", up: [RECALL_EVENTS_DDL], down: [`DROP TABLE IF EXISTS ${RECALL_EVENTS_TABLE}`] },
+	{ id: "0002-tool-events", phase: "expand", up: [TOOL_EVENTS_DDL], down: [`DROP TABLE IF EXISTS ${TOOL_EVENTS_TABLE}`] },
+];
 
 const TARGET = new RegExp(`^(?:CREATE TABLE(?: IF NOT EXISTS)?|DROP TABLE(?: IF EXISTS)?|ALTER TABLE) (${CLICKHOUSE_TABLE_PREFIX}[a-z0-9_]+)\\b`, "i");
 const EXPANDS = /^CREATE TABLE |^ALTER TABLE \S+ ADD (?:COLUMN|INDEX) /i;

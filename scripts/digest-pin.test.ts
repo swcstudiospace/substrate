@@ -15,12 +15,6 @@ const ROOT = join(import.meta.dir, "..");
 
 /** Image references with neither a recorded digest nor a dated exception fail this suite. */
 const EXCEPTIONS: Readonly<Record<string, string>> = {
-	"docker.dragonflydb.io/dragonflydb/dragonfly:v2.1": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
-	"ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
-	"ghcr.io/hkuds/lightrag:v1.5.7": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
-	"timescale/timescaledb:2.15.3-pg16": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
-	"greptime/greptimedb:v1.1.4": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
-	"hindsight-api:0.9.1": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
 	"linuxserver/webtop:ubuntu-xfce": "2026-12-22: desktop image, --pull never; no digest recorded in repo",
 	"node:24-bookworm-slim": "2026-12-22: sandbox base image built locally; no digest recorded in repo",
 	"substrate-superset-twin:6.1.0": "2026-12-24: the tag compose builds from infra/superset; never pulled",
@@ -28,7 +22,7 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
 
 const PINNED = /@sha256:[0-9a-f]{64}$/;
 /** A registry/path/name token carrying a `:tag` or `@digest` — the shape of an image reference. Bare official images (`postgres:16`) have no `/`. */
-const IMAGE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]+)?(?:\/[A-Za-z0-9._-]+)*(?:(?::[A-Za-z0-9._-]+)|(?:@[a-z0-9]+:[^\s"']+))?$/;
+const IMAGE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]+)?(?:\/[A-Za-z0-9._-]+)*(?::[A-Za-z0-9._-]+)?(?:@[a-z0-9]+:[^\s"']+)?$/;
 /** Flags whose value is never an image (paths, mounts, hosts, env): both `--flag=value` and `--flag value` forms are skipped. */
 const NON_IMAGE_FLAGS = new Set(["--mount", "--volume", "-v", "--add-host", "--env", "-e", "--label", "-l", "--name", "--network", "--publish", "-p", "--workdir", "-w", "--user", "-u", "--entrypoint", "--env-file", "--hostname", "--dns", "--device", "--tmpfs", "--restart", "--pull", "--health-cmd", "--model-id", "--memory", "-m", "--memory-swap", "--shm-size", "--cpus", "--stop-timeout", "--health-interval", "--health-timeout", "--health-retries", "--health-start-period", "--platform", "--runtime", "--security-opt", "--cap-add", "--cap-drop", "--sysctl", "--ulimit", "--log-opt", "--dns-opt", "--group-add", "--expose", "--cidfile", "--gpus", "--ip", "--ip6", "--mac-address", "--device-cgroup-rule", "--stop-signal", "--attach", "-a", "--storage-opt", "--label-file", "--secret", "--cgroup-parent", "--device-read-bps", "--device-write-bps", "--device-read-iops", "--device-write-iops", "--oom-score-adj", "--blkio-weight", "--blkio-weight-device", "--cpu-period", "--cpu-quota", "--cpu-rt-period", "--cpu-rt-runtime", "--cpu-shares", "-c", "--cpu-count", "--cpu-percent", "--cpuset-cpus", "--cpuset-mems", "--kernel-memory", "--memory-reservation", "--memory-swappiness", "--pids-limit", "--cgroupns", "--ipc", "--pid", "--uts", "--userns", "--log-driver", "--dns-search", "--domainname", "--link", "--network-alias", "--annotation", "--volume-driver"]);
 
@@ -238,15 +232,9 @@ const SCANNED = [
 
 /** The exact exception set at phase 137. Exceptions only shrink: adding one requires editing this baseline in the same change, so a new unpinned reference cannot slip in by appending to EXCEPTIONS alone. */
 const EXPECTED_EXCEPTIONS: readonly string[] = [
-	"docker.dragonflydb.io/dragonflydb/dragonfly:v2.1",
-	"ghcr.io/hkuds/lightrag:v1.5.7",
-	"ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu",
-	"greptime/greptimedb:v1.1.4",
-	"hindsight-api:0.9.1",
 	"linuxserver/webtop:ubuntu-xfce",
 	"node:24-bookworm-slim",
 	"substrate-superset-twin:6.1.0",
-	"timescale/timescaledb:2.15.3-pg16",
 ];
 
 describe("digest-pin inventory (XFD-87)", () => {
@@ -365,6 +353,12 @@ describe("digest-pin inventory (XFD-87)", () => {
 		expect(imageReferences(`TIMESCALE_IMAGE="\${TIMESCALE_IMAGE:-timescale/timescaledb:2.15.3-pg16}"`)).toContain("timescale/timescaledb:2.15.3-pg16");
 		expect(imageReferences(`INDEX_IMAGE="\${INDEX_IMAGE:-hindsight-api:0.9.1}"`)).toContain("hindsight-api:0.9.1");
 		expect(imageReferences(`ADDR="\${ADDR:-127.0.0.1:5432}"`)).not.toContain("127.0.0.1:5432");
+	});
+
+	test("a default carrying both a tag and a digest is inventoried, not dropped", () => {
+		const ref = "greptime/greptimedb:v1.1.4@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8";
+		expect(imageReferences(`EXAMPLE_IMAGE="\${EXAMPLE_IMAGE:-${ref}}"`)).toContain(ref);
+		expect(imageReferences(`docker run ${ref}`)).toContain(ref);
 	});
 
 	test("a systemd template unit name is not an image reference", () => {

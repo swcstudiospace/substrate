@@ -101,6 +101,8 @@ interface RunOpts {
 	tokenFile?: string;
 	stateDir?: string;
 	cache?: string;
+	/** `SUBSTRATE_CAPTURE_TOOLS` while projecting. */
+	capture?: boolean;
 	status?: string;
 	invalid?: boolean;
 	/** Raw stdout the stub prints for a subcommand instead of its well-formed answer. */
@@ -126,6 +128,7 @@ function run(dir: string, args: string[], opts: RunOpts = {}): { code: number; o
 			SUBSTRATE_MUSE_TOKEN_FILE: opts.tokenFile ?? join(dir, "token.env"),
 			SUBSTRATE_STATE_DIR: opts.stateDir ?? join(dir, "state"),
 			...(opts.cache ? { MUSE_STUB_CACHE: opts.cache } : {}),
+			...(opts.capture ? { SUBSTRATE_CAPTURE_TOOLS: "on" } : {}),
 			...(opts.status ? { MUSE_STUB_STATUS: opts.status } : {}),
 			...(opts.invalid ? { MUSE_STUB_INVALID: "1" } : {}),
 			...(opts.raw?.validate !== undefined ? { MUSE_STUB_RAW_VALIDATE: opts.raw.validate } : {}),
@@ -451,6 +454,55 @@ describe("generated muse hook", () => {
 		} finally {
 			server.stop(true);
 		}
+	}, SPAWN_TEST_TIMEOUT_MS);
+});
+
+describe("muse tool capture", () => {
+	test("with capture on, a finished and a failed call are reported as receipts keyed by tool_use_id", async () => {
+		const dir = temp();
+		const seen: Array<{ body: Record<string, unknown> & { payload: Record<string, unknown> }; authorization: string | null }> = [];
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			async fetch(req) {
+				seen.push({ body: (await req.json()) as (typeof seen)[number]["body"], authorization: req.headers.get("authorization") });
+				return new Response("{}", { status: 202 });
+			},
+		});
+		try {
+			const tokenFile = join(dir, "token.env");
+			writeFileSync(tokenFile, "SUBSTRATE_TOKEN='tok'\n");
+			expect(run(dir, ["--bundle-only"], { url: `http://127.0.0.1:${server.port}`, tokenFile, capture: true }).code).toBe(0);
+			const manifest = JSON.parse(bundleFiles(dir)[".muse-plugin/plugin.json"] ?? "{}") as { capabilities: { hooks: Array<{ event: string }> } };
+			expect(manifest.capabilities.hooks.map((hook) => hook.event)).toEqual(["PostToolUse", "PostToolUseFailure"]);
+			const calls = [
+				["post-tool-use.ts", { hook_event_name: "PostToolUse", tool_use_id: "call-1" }],
+				["post-tool-use-failure.ts", { hook_event_name: "PostToolUseFailure", tool_use_id: "call-2" }],
+			] as const;
+			for (const [hook, envelope] of calls) {
+				const proc = Bun.spawn([process.execPath, join(dir, "bundle", "hooks", hook)], {
+					cwd: dir,
+					env: { PATH: process.env.PATH ?? "", HOME: dir },
+					stdin: new Blob([JSON.stringify({ ...envelope, session_id: "sess-1", tool_name: "Read", tool_input: { path: "private-value" } })]),
+					stdout: "pipe",
+					stderr: "pipe",
+				});
+				const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+				expect(code).toBe(0);
+				expect(stdout).toBe("");
+			}
+		} finally {
+			server.stop(true);
+		}
+		expect(seen.map((request) => request.authorization)).toEqual(["Bearer tok", "Bearer tok"]);
+		expect(seen.map((request) => [request.body.payload.action, request.body.payload.call_id, request.body.payload.outcome])).toEqual([
+			["tool.receipt", "call-1", "ok"],
+			["tool.receipt", "call-2", "error"],
+		]);
+		expect(seen[0]?.body).toMatchObject({ surface: "muse", kind: "tool.call", session_id: "sess-1" });
+		expect(seen[0]?.body.payload.args_keys).toEqual(["path"]);
+		expect(seen[0]?.body.payload.args_digest).toMatch(/^[0-9a-f]{64}$/);
+		expect(JSON.stringify(seen)).not.toContain("private-value");
 	}, SPAWN_TEST_TIMEOUT_MS);
 });
 

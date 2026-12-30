@@ -10,8 +10,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { BreakerOpenError, CircuitBreaker, type PlaneGate, type PlaneSample } from "@substrate/observability";
 import { normalizeEvent } from "./event.ts";
 import {
-	AppendOnlyViolation,
-	assertAppendOnly,
 	chainTip,
 	COVERAGE_MAX_UNCOVERED,
 	DEFAULT_QUERY_LIMIT,
@@ -23,7 +21,6 @@ import {
 	GreptimeBreakerOpen,
 	METRIC_SAMPLES_TABLE,
 	MetricHistoryInputError,
-	GreptimeError,
 	GreptimeUnavailable,
 	HEALTH_TABLE,
 	IDEMPOTENCY_LOOKUP_LIMIT,
@@ -34,11 +31,14 @@ import {
 	MAX_QUERY_LIMIT,
 	MAX_RECENT_EVENTS,
 	queryLimit,
-	quote,
 	sqlOp,
 	ttlOf,
 } from "./greptime.ts";
-import { ConfigError, loadConfig, loadLedgerSettings, type GreptimeConfig } from "./config.ts";
+import { AppendOnlyViolation, assertAppendOnly, quote } from "./sql-literal.ts";
+import { GreptimeError } from "./greptime-errors.ts";
+import { loadConfig, type GreptimeConfig } from "./config.ts";
+import { ConfigError } from "./config-error.ts";
+import { loadLedgerSettings } from "./ledger-settings.ts";
 import { SURFACES, type EventInput, type SubstrateEvent } from "./types.ts";
 import { MAX_METRIC_BATCH, MAX_METRIC_POINTS, METRIC_SERIES, type MetricSampleRow } from "./metrics-history.ts";
 import { defined } from "./test-support.ts";
@@ -125,6 +125,40 @@ describe("quote", () => {
 	test("leaves a backslash alone where the server does not treat it as an escape", () => {
 		expect(quote("C:\\new", false)).toBe("'C:\\new'");
 		expect(quote("C:\\new", true)).toBe("'C:\\\\new'");
+	});
+});
+
+describe("anchors_evm rows", () => {
+	/**
+	 * GreptimeDB's row identity, read from the DDL the client sends: primary key tags plus the TIME INDEX, last write wins.
+	 */
+	function stubKeyedTable(): Map<string, string> {
+		const rows = new Map<string, string>();
+		let key: string[] = [];
+		stubFetch((sql) => {
+			const time = /"(\w+)" TIMESTAMP TIME INDEX/.exec(sql);
+			const tags = /PRIMARY KEY \(([^)]*)\)/.exec(sql);
+			if (sql.startsWith("CREATE TABLE") && time !== null && tags !== null) key = [time[1] ?? "", ...(tags[1] ?? "").replaceAll('"', "").split(", ")];
+			const insert = /^INSERT INTO "anchors_evm" \(([^)]*)\) VALUES \((.*)\)$/.exec(sql);
+			if (insert !== null) {
+				const columns = (insert[1] ?? "").replaceAll('"', "").split(", ");
+				const values = (insert[2] ?? "").split(", ");
+				rows.set(key.map((column) => values[columns.indexOf(column)]).join("|"), values[columns.indexOf("tx_hash")] ?? "");
+			}
+			return affected;
+		});
+		return rows;
+	}
+
+	test("two hours of one chain are two rows, and re-inserting an hour replaces its row", async () => {
+		const rows = stubKeyedTable();
+		const client = new GreptimeClient(config);
+		await client.ensureEvmAnchorsTable();
+		const row = { period_start: "2026-12-01T10:00:00.000Z", chain_id: 80002, memo: "m", tx_hash: "first", sender: "s", nonce: 1, from_block: 1, block_number: null, anchored_at: "2026-12-01T11:00:00.000Z" };
+		await client.insertEvmAnchor(row);
+		await client.insertEvmAnchor({ ...row, period_start: "2026-12-01T11:00:00.000Z", tx_hash: "second" });
+		await client.insertEvmAnchor({ ...row, tx_hash: "replaced" });
+		expect([...rows.values()]).toEqual(["'replaced'", "'second'"]);
 	});
 });
 
@@ -1413,11 +1447,20 @@ describe("queryEvents", () => {
 		);
 	});
 
+	test("narrows by an action name under the key action", async () => {
+		const { sql } = stubFetch();
+		await new GreptimeClient(config).queryEvents({ payloadPair: { key: "action", value: "docs.canary" } });
+		expect(selectStatement(sql)).toContain(`"payload" LIKE '%"action":"docs.canary"%'`);
+	});
+
 	test("refuses a payload pair that is not a lowercase key and a lowercase hex value, before any read", async () => {
 		const { sql } = stubFetch();
 		const client = new GreptimeClient(config);
 		await expect(client.queryEvents({ payloadPair: { key: "head_key'--", value: "ab".repeat(20) } })).rejects.toThrow(/not a lowercase key/);
 		await expect(client.queryEvents({ payloadPair: { key: "head_key", value: "AB".repeat(20) } })).rejects.toThrow(/not a lowercase key/);
+		// An action name is a value only under `action`, and never carries a wildcard.
+		await expect(client.queryEvents({ payloadPair: { key: "head_key", value: "docs.canary" } })).rejects.toThrow(/not a lowercase key/);
+		await expect(client.queryEvents({ payloadPair: { key: "action", value: "docs%" } })).rejects.toThrow(/not a lowercase key/);
 		expect(selectStatement(sql)).toBe("");
 	});
 
@@ -2022,6 +2065,19 @@ describe("anchors", () => {
 			statement.includes('FROM "event_ingest"') ? records(["ingested_at"], []) : defaultReply(statement),
 		);
 		expect(await new GreptimeClient(config).firstIngestMs()).toBeNull();
+	});
+});
+
+describe("insertAndaWriteJournal", () => {
+	test("writes a null receipt as SQL NULL and a present one quoted", async () => {
+		const row = { at: "2026-12-27T00:00:00.000Z", writer: "substrate-host", surface: "claude-code", session: "", method: "revise", space: "sub-claude-code", kind: "write" as const, outcome: "ok" as const, receipt: null };
+		const absent = stubFetch();
+		await new GreptimeClient(config).insertAndaWriteJournal(row);
+		expect(insertStatement(absent.sql)).toMatch(/'ok', NULL\)$/);
+
+		const present = stubFetch();
+		await new GreptimeClient(config).insertAndaWriteJournal({ ...row, receipt: "rcpt-1" });
+		expect(insertStatement(present.sql)).toMatch(/'ok', 'rcpt-1'\)$/);
 	});
 });
 

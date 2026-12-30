@@ -109,6 +109,15 @@ describe("resolveBearer", () => {
 		expect(resolveBearer("cursor", envOf({ SUBSTRATE_TOKENS_DIR: mkdtempSync(join(tmpdir(), "tok-")) }))).toBeNull();
 	});
 
+	test("with no tokens dir configured, the user's own token file is the last resort", () => {
+		const own = join("/home/u", ".config", "substrate", "cursor.token");
+		const onlyOwn = (path: string): string | null => (path === own ? "tok-own" : null);
+		expect(resolveBearer("cursor", envOf({ HOME: "/home/u" }), onlyOwn)).toBe("tok-own");
+		const both = (path: string): string | null => (path === join(DEFAULT_TOKENS_DIR, "cursor") ? "tok-shared" : onlyOwn(path));
+		expect(resolveBearer("cursor", envOf({ HOME: "/home/u" }), both)).toBe("tok-shared");
+		expect(resolveBearer("cursor", envOf({ HOME: "/home/u", SUBSTRATE_TOKENS_DIR: "/d" }), onlyOwn)).toBeNull();
+	});
+
 	test("zcode: env beats the per-surface file beats the tokens dir", () => {
 		const dir = mkdtempSync(join(tmpdir(), "tok-zcode-"));
 		const file = join(dir, "per-surface");

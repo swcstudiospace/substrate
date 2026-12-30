@@ -1,6 +1,7 @@
 /**
  * The two Superset routes (v1.19 phase 133, XFD-48 and XFD-49). Both answer 404 while `SUBSTRATE_SUPERSET` is off, and both need
- * the same bearer as the rest of the API: an untokened caller is refused even on a server that lets untokened callers in, because
+ * the same bearer as the rest of the API
+ * (or, where enabled, the HTTP Basic sign-ins of `sign-in.ts`): an untokened caller is refused even on a server that lets untokened callers in, because
  * a guest token must be issued to somebody.
  *
  *   POST /superset/alert              a fired Superset alert, as its webhook sends it

@@ -5,12 +5,15 @@
  * completeness for plane calls, and the retention table with a dry-run expiry
  * listing. Every builder is pure and report-only: nothing is priced, routed,
  * deleted or sent. The router-matrix leg of the residency inventory (XFD-22,
- * phase 131) is parked, so egress is read from the endpoint classes the boot
- * already names, not from a placement policy.
+ * phase 131) is read from `PLACEMENT`: every data class lists each store it may
+ * name with that store's class and egress.
  */
-import type { EndpointClass } from "../db-endpoints.ts";
+import type { SubstrateConfig } from "../config.ts";
+import { PLACEMENT, TODAY, type DataClass, type PlacementPolicy, type Residency, type StoreName } from "../dataplane-router.ts";
+import { classifyEndpoint, hasEndpointTarget, type EndpointClass } from "../db-endpoints.ts";
 import { LEDGER_TTL, type RetentionPlan } from "../loop-retention.ts";
 import type { PlaneCallResult, PlaneProbeResult, PlaneSnapshot } from "../planes/plane-kit.ts";
+import { SPACETIME_URL } from "../planes/spacetime.ts";
 import { DB_PLANES, FABRIC_RESOURCES, RESOURCE_OF_PLANE, type FabricFacts, type FabricResourceName } from "./types.ts";
 
 /** One plane's usage reading: requests served, and bytes in each direction when measured. */
@@ -58,10 +61,10 @@ export function buildShowbackRows(readings: readonly ShowbackReading[]): Showbac
  * The showback row a plane snapshot already counts: every served call
  * (succeeded or failed) is a request; skipped calls served nothing (an off
  * plane increments `skipped` on every call) and are never counted. Bytes
- * stay `null` because the snapshot measures none. Pure.
+ * the plane did not measure read `null`, never zero. Pure.
  */
 export function showbackRowFromSnapshot(plane: string, snapshot: PlaneSnapshot): ShowbackRow {
-	return showbackRow({ plane, requests: snapshot.succeeded + snapshot.failed, bytesIn: null, bytesOut: null });
+	return showbackRow({ plane, requests: snapshot.succeeded + snapshot.failed, bytesIn: snapshot.bytesIn ?? null, bytesOut: snapshot.bytesOut ?? null });
 }
 
 // ── Data-residency inventory (XFD-86, minimal) ──────────────────────────────
@@ -69,15 +72,21 @@ export function showbackRowFromSnapshot(plane: string, snapshot: PlaneSnapshot):
 /** Whether a store holds the only copy of its data (`authoritative`) or a rebuildable mirror (`derived`). */
 export type StoreClass = "authoritative" | "derived";
 
+/** Every store the inventory knows: the fabric registry, every store `PLACEMENT` names, and the planes beside them. */
+export type ResidencyStore = FabricResourceName | StoreName | "r2" | "iceberg" | "superset";
+
 /**
- * The classification of every row of the existing store registry
- * (`FABRIC_RESOURCES`): the ledger and the index hold state nothing else can
- * rebuild; the cache, the mirrored planes and the warehouse are derived.
+ * The classification of every store: the ledger, the index (with its NATS
+ * outbox table) and the R2 ledger archive hold state nothing else can rebuild;
+ * every cache, mirrored plane, hosted copy and dashboard store is derived.
  */
-export const STORE_CLASSIFICATION: Readonly<Record<FabricResourceName, StoreClass>> = {
+export const STORE_CLASSIFICATION: Readonly<Record<ResidencyStore, StoreClass>> = {
 	dragonfly: "derived",
 	"timescaledb-index": "authoritative",
+	timescaledb: "authoritative",
+	"nats-outbox": "authoritative",
 	greptime: "authoritative",
+	r2: "authoritative",
 	lightrag: "derived",
 	hindsight: "derived",
 	anda: "derived",
@@ -85,7 +94,61 @@ export const STORE_CLASSIFICATION: Readonly<Record<FabricResourceName, StoreClas
 	databend: "derived",
 	"tailscale-proxy": "derived",
 	corpus: "derived",
+	qdrant: "derived",
+	redpanda: "derived",
+	clickhouse: "derived",
+	nats: "derived",
+	iceberg: "derived",
+	superset: "derived",
+	"timescaledb-cloud": "derived",
+	"dragonfly-cloud": "derived",
+	"databend-cloud": "derived",
+	"spacetimedb-cloud": "derived",
 };
+
+/** A store was routed to or listed without anyone deciding whether it is authoritative or derived. */
+export class UnclassifiedStoreError extends Error {
+	constructor(store: string) {
+		super(`store ${store} has no residency classification`);
+		this.name = "UnclassifiedStoreError";
+	}
+}
+
+/** The class of `store`; throws {@link UnclassifiedStoreError} rather than guessing one. Pure. */
+export function classifyStore(store: string): StoreClass {
+	if (!Object.hasOwn(STORE_CLASSIFICATION, store)) throw new UnclassifiedStoreError(store);
+	return STORE_CLASSIFICATION[store as ResidencyStore];
+}
+
+/** The stores the fabric registry has no row for; their endpoint classes come from {@link storeEndpointsOf}. */
+export const UNREGISTERED_STORES = ["qdrant", "redpanda", "clickhouse", "nats", "r2", "iceberg", "superset", "timescaledb-cloud", "dragonfly-cloud", "databend-cloud", "spacetimedb-cloud"] as const satisfies readonly ResidencyStore[];
+export type UnregisteredStore = (typeof UNREGISTERED_STORES)[number];
+
+/** A configured store's endpoint class, or null when it is configured but its URL names no class. A store that is not configured has no entry. */
+export type StoreEndpoints = Partial<Record<UnregisteredStore, EndpointClass | null>>;
+
+/** The endpoint classes of the stores outside the fabric registry, from the boot settings. No URL leaves this function. */
+export function storeEndpointsOf(config: Pick<SubstrateConfig, "extraPlanes" | "fabricDataplane" | "superset" | "spacetime" | "spacetimeControl" | "cloudPlanes" | "dbEndpoints">, icebergCatalogUrl: string | null): StoreEndpoints {
+	const { allow, cloudSuffixes, classes } = config.dbEndpoints;
+	const out: StoreEndpoints = {};
+	const named = (store: UnregisteredStore, url: string | null | undefined) => {
+		if (url === null || url === undefined || url === "") return;
+		out[store] = hasEndpointTarget(url) ? classifyEndpoint("tei", url, allow, cloudSuffixes) : null;
+	};
+	named("qdrant", config.extraPlanes.qdrant.url);
+	named("redpanda", config.extraPlanes.redpanda.proxyUrl);
+	named("clickhouse", config.extraPlanes.clickhouse.url);
+	if (config.fabricDataplane.nats !== "off") named("nats", config.fabricDataplane.natsUrl);
+	named("r2", config.fabricDataplane.r2?.endpoint);
+	named("iceberg", icebergCatalogUrl);
+	named("superset", config.superset?.url);
+	if (config.spacetime !== null || config.spacetimeControl !== null) named("spacetimedb-cloud", SPACETIME_URL);
+	if (config.cloudPlanes.index !== null) out["timescaledb-cloud"] = config.cloudPlanes.index.endpointClass;
+	const databend = config.cloudPlanes.databend;
+	if (databend !== null && databend.mode !== "off") out["databend-cloud"] = databend.endpointClass;
+	if (classes.dragonfly === "cloud-tls") out["dragonfly-cloud"] = "cloud-tls";
+	return out;
+}
 
 /** Where data of one endpoint class can leave the host. `unknown` is fail-closed: the class was never named, so no egress is invented. */
 export type EgressClass = "none-loopback" | "tailscale" | "direct-internet" | "unconfigured" | "unknown";
@@ -99,6 +162,7 @@ export function egressOf(endpointClass: EndpointClass | null | undefined): Egres
 		case "proxy":
 			return "tailscale";
 		case "direct":
+		case "cloud-tls":
 			return "direct-internet";
 		default:
 			return "unknown";
@@ -107,19 +171,27 @@ export function egressOf(endpointClass: EndpointClass | null | undefined): Egres
 
 /** One store in the residency inventory: its class, its resource and where its data can egress. */
 export interface ResidencyRow {
-	resource: FabricResourceName;
+	resource: FabricResourceName | UnregisteredStore;
 	storeClass: StoreClass;
 	egress: EgressClass;
 }
 
+/** What the inventory reads: the endpoint classes and configuration the boot already names. `FabricFacts` satisfies it. */
+export interface ResidencyFacts extends Pick<FabricFacts, "endpoints" | "hindsightEndpoint" | "lightragEndpoint" | "corpusQuarantine" | "corpusDrift" | "storeEndpoints"> {
+	services?: Partial<Record<keyof FabricFacts["services"], { configured: boolean }>>;
+	tei: { endpointClass: EndpointClass | null };
+	anda: { endpointClass: EndpointClass | null };
+	databend: { endpointClass: EndpointClass | null };
+	corpus: { enabled: boolean; unread: FabricFacts["corpus"]["unread"]; readings: FabricFacts["corpus"]["readings"] };
+}
+
 /**
- * The residency inventory over the existing registry: one row per fabric
- * resource, classified authoritative/derived, with the egress its configured
- * endpoint class allows (`unconfigured` while no endpoint is set). The
- * router-matrix leg (placement by XFD-22) is parked; this reads only the
- * endpoint classes the boot already gathered. Pure.
+ * The residency inventory: one row per fabric resource and per store outside
+ * that registry, classified authoritative/derived, with the egress its
+ * configured endpoint class allows (`unconfigured` while no endpoint is set,
+ * `unknown` when the facts carry no {@link StoreEndpoints} to say). Pure.
  */
-export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
+export function residencyInventory(facts: ResidencyFacts): ResidencyRow[] {
 	const egressByResource = new Map<FabricResourceName, EgressClass>();
 	// Only a named (non-null) class sets egress here. A configured store whose class is absent/null
 	// (never named by the boot, or unclassifiable at config time) falls through to the configured
@@ -157,7 +229,7 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 	if (anyProxy) egressByResource.set("tailscale-proxy", egressOf("proxy"));
 	// Corpus `enabled` only means SUBSTRATE_CORPUS=on; it does not prove a loopback source, so egress is unknown, never none-loopback.
 	if (facts.corpus.enabled) egressByResource.set("corpus", "unknown");
-	return FABRIC_RESOURCES.map((resource) => {
+	const registered: ResidencyRow[] = FABRIC_RESOURCES.map((resource) => {
 		let egress = egressByResource.get(resource);
 		if (egress === undefined) {
 			// `tailscale-proxy`/`corpus` are not service readings: with no proxy plane / corpus disabled they are
@@ -178,6 +250,49 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 		}
 		return { resource, storeClass: STORE_CLASSIFICATION[resource], egress };
 	});
+	const { storeEndpoints } = facts;
+	const unregistered: ResidencyRow[] = UNREGISTERED_STORES.map((resource) => {
+		let egress: EgressClass = "unknown";
+		if (storeEndpoints !== undefined) {
+			const endpointClass = storeEndpoints[resource];
+			egress = endpointClass === undefined ? "unconfigured" : endpointClass === null ? "unknown" : egressOf(endpointClass);
+		}
+		return { resource, storeClass: STORE_CLASSIFICATION[resource], egress };
+	});
+	return [...registered, ...unregistered];
+}
+
+/** The names `PLACEMENT` uses that the inventory lists under another row: the outbox is a table of the index. */
+const INVENTORY_ROW_OF: Partial<Record<StoreName, ResidencyRow["resource"]>> = { timescaledb: "timescaledb-index", "nats-outbox": "timescaledb-index" };
+
+/** One data class under placement: its residency, the class of its primary store today, and every store it may name with its egress. */
+export interface PlacementResidencyRow {
+	dataClass: DataClass;
+	residency: Residency;
+	storeClass: StoreClass;
+	stores: { store: StoreName; storeClass: StoreClass; egress: EgressClass }[];
+}
+
+/** The residency view per `PLACEMENT` data class. Throws {@link UnclassifiedStoreError} on a store nobody classified. Pure. */
+export function placementResidency(inventory: readonly ResidencyRow[], placement: Readonly<Record<string, PlacementPolicy>> = PLACEMENT): PlacementResidencyRow[] {
+	const egress = new Map(inventory.map((row) => [row.resource, row.egress]));
+	return Object.values(placement).map(({ dataClass, residency, stores }) => ({
+		dataClass,
+		residency,
+		storeClass: classifyStore(TODAY[dataClass][0] ?? ""),
+		stores: stores.map((store) => ({ store, storeClass: classifyStore(store), egress: egress.get(INVENTORY_ROW_OF[store] ?? (store as ResidencyRow["resource"])) ?? "unknown" })),
+	}));
+}
+
+/** The served residency view: the inventory and the same facts per data class. */
+export interface ResidencyView {
+	stores: ResidencyRow[];
+	placement: PlacementResidencyRow[];
+}
+
+export function residencyView(facts: ResidencyFacts): ResidencyView {
+	const stores = residencyInventory(facts);
+	return { stores, placement: placementResidency(stores) };
 }
 
 // ── Audit-record completeness (XFD-88) ──────────────────────────────────────
@@ -280,6 +395,8 @@ export const RETENTION_TABLE: readonly RetentionRow[] = [
 	{ plane: "tei", ttl: null, gate: "none" },
 	{ plane: "tailscale-proxy", ttl: null, gate: "none" },
 	{ plane: "corpus", ttl: null, gate: "none" },
+	{ plane: "r2", ttl: null, gate: "none" },
+	{ plane: "iceberg", ttl: null, gate: "none" },
 ];
 
 /** One expiry candidate as injected by the caller: a plane, an id and its age in days. */

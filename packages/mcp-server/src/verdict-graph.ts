@@ -8,6 +8,7 @@
  *
  * Pure: the input check, the fold, the integrity rules a write must pass against the current graph, and the traversal. The service reads the chain, scopes what a caller may see and writes the note.
  */
+import { envFlag } from "./env-flag.ts";
 import { redact } from "./redact.ts";
 
 export const VERDICT_RECORD_ACTION = "verdict.record";
@@ -15,9 +16,9 @@ export const VERDICT_SESSION = "verdict-provenance";
 export const VERDICT_SUMMARY_MAX = 240;
 export const TRACE_NODE_CAP = 200;
 
-/** `SUBSTRATE_VERDICTS`: off unless exactly `on`. */
+/** `SUBSTRATE_VERDICTS`: on for a truthy flag (`1`, `true`, `yes`, `on`), off otherwise. */
 export function verdictsFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 export const SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;

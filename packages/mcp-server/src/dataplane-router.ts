@@ -121,7 +121,7 @@ export function isCloudStore(store: StoreName): store is CloudStoreName {
 const local = (dataClass: DataClass, ...candidates: StoreName[]): PlacementPolicy => ({ dataClass, residency: "local-only", stores: [...candidates, ...TODAY[dataClass]] });
 const derived = (dataClass: DataClass, ...candidates: StoreName[]): PlacementPolicy => ({ dataClass, residency: "derived-cloud-ok", stores: [...candidates, ...TODAY[dataClass]] });
 
-/** Today's placement. `presence` is local-only: the SpacetimeDB spike (XFD-26) is a no-go until its criteria are measured. */
+/** Today's placement. `presence` is local-only: the SpacetimeDB live board (ADR 0030) is a write-only mirror, never a route. */
 export const PLACEMENT: Readonly<Record<DataClass, PlacementPolicy>> = {
 	"vector-recall": local("vector-recall", "qdrant"),
 	"cdc-stream": local("cdc-stream", "redpanda"),

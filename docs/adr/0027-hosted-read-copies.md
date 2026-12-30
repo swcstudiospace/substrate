@@ -30,8 +30,8 @@ cloud URL from becoming the system of record.
    or the cache is off. Observed on a scratch Dragonfly 2.2.1 on 2026-12-22: it reports
    `maxmemory_policy:noeviction` normally and `maxmemory_policy:eviction` under `--cache_mode=true`.
 5. **Warehouse twin (XFD-25).** `databend:sync --target=cloud` writes a second, derived copy with its own URL and credentials.
-6. **SpacetimeDB: no-go for now (XFD-26).** `docs/spacetimedb-spike.json` holds the criteria. Latency and cost are unmeasured,
-   and an unmeasured criterion is not a pass. Presence stays local-only.
+6. **SpacetimeDB: no-go for now (XFD-26).** Latency and cost are unmeasured, and an unmeasured criterion is not a pass.
+   Presence stays local-only. Amended by ADR 0030: a write-only live mirror is allowed, and the spike record is retired.
 
 ## Consequences
 

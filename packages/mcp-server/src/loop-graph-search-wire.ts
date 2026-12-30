@@ -15,12 +15,13 @@
  * or `on` (any case, surrounding space ignored); anything else, unset
  * included, is off.
  */
+import { envFlag } from "./env-flag.ts";
 import { blastRadius, shortestPath, type BlastRadiusDirection, type GraphSearchEdge, type GraphSearchNode } from "./loop-graph-search.ts";
 
 
 /** Whether graph search is enabled under `env`. Unset or any other value is off. */
 export function isLoopGraphSearchEnabled(env: Record<string, string | undefined> = process.env): boolean {
-	return /^(1|true|yes|on)$/i.test(env.SUBSTRATE_LOOP_GRAPHSEARCH?.trim() ?? "");
+	return envFlag(env.SUBSTRATE_LOOP_GRAPHSEARCH);
 }
 
 /** One gated graph search: a blast radius, or a shortest path. */

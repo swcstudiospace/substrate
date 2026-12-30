@@ -11,7 +11,7 @@ import type { EndpointClass } from "../db-endpoints.ts";
 import { IndexStore, indexPoolSettingsFromEnv, indexSqlOptions } from "../index-store.ts";
 import { CloudPlane } from "./cloud.ts";
 // readOnlySql is exported for the plane's own transaction wrapper below.
-import { PlaneArgumentError, type PlaneBreakerSettings, type PlaneCallResult } from "./plane-kit.ts";
+import { PLANE_DEFAULT_DEADLINE_MS, PlaneArgumentError, type PlaneBreakerSettings, type PlaneCallAuditor, type PlaneCallResult } from "./plane-kit.ts";
 
 /** A statement or client call the read copy refuses to send. Names the rule, never the statement. */
 export class CloudWriteRefused extends PlaneArgumentError {
@@ -144,16 +144,27 @@ export function readOnlySql(sql: SQL): SQL {
 
 /** The transport the plane needs: run `work` inside one read-only transaction. */
 export interface ReadCopyPort {
-	transaction<T>(work: (sql: SQL) => Promise<T>): Promise<T>;
+	/** An aborted `signal` means nobody waits any more: the work must not start. */
+	transaction<T>(work: (sql: SQL) => Promise<T>, signal?: AbortSignal): Promise<T>;
 	close(): Promise<void>;
 }
 
-/** The live port. Lazy: no connection opens until the first transaction. */
-export function sqlReadCopyPort(url: string): ReadCopyPort {
-	const options = indexSqlOptions(indexPoolSettingsFromEnv());
+/**
+ * The live port. Lazy: no connection opens until the first transaction. A running statement cannot be cancelled from the
+ * client, so the server ends it: `statement_timeout` is the plane's deadline, or the pool's setting when that is shorter.
+ */
+export function sqlReadCopyPort(url: string, deadlineMs: number = PLANE_DEFAULT_DEADLINE_MS): ReadCopyPort {
+	const settings = indexPoolSettingsFromEnv();
+	const configured = settings.statementTimeoutMs;
+	const options = indexSqlOptions({ ...settings, statementTimeoutMs: configured > 0 ? Math.min(configured, deadlineMs) : deadlineMs });
 	const sql = new SQL(url, { ...options, connection: { ...options.connection, default_transaction_read_only: "on" } });
 	return {
-		transaction: async <T>(work: (tx: SQL) => Promise<T>): Promise<T> => (await sql.begin("read only", (tx: SQL) => work(tx))) as T,
+		transaction: async <T>(work: (tx: SQL) => Promise<T>, signal?: AbortSignal): Promise<T> =>
+			(await sql.begin("read only", async (tx: SQL) => {
+				// The wait for a pool connection can outlast the deadline; send nothing then.
+				signal?.throwIfAborted();
+				return work(tx);
+			})) as T,
 		close: () => sql.close({ timeout: 1 }),
 	};
 }
@@ -165,6 +176,7 @@ export interface TimescaleCloudOptions {
 	breaker?: PlaneBreakerSettings | undefined;
 	now?: (() => number) | undefined;
 	reprobeMs?: number | undefined;
+	audit?: PlaneCallAuditor | undefined;
 }
 
 export class TimescaleCloudPlane extends CloudPlane {
@@ -176,20 +188,27 @@ export class TimescaleCloudPlane extends CloudPlane {
 			name: "timescaledb-cloud",
 			mode: "enforce",
 			// An empty copy answers every read with nothing, which would hide the local rows, so it does not count as up.
-			probePort: () =>
+			probePort: (signal) =>
 				options.port.transaction(async (sql) => {
 					const rows: unknown[] = await readOnlySql(sql)`select 1 as present from graph_index limit 1`;
 					if (rows.length === 0) throw new Error("the hosted index copy is empty");
-				}),
+				}, signal),
 			closePort: () => options.port.close(),
 		});
 		this.port = options.port;
 	}
 
+	/** The newest graph update the copy holds, or null when it cannot be read. */
+	async watermark(): Promise<string | null> {
+		const result = await this.read(() => this.port.transaction(async (sql) => (await readOnlySql(sql)`select max(updated) as at from graph_index`) as Array<{ at: Date | string | null }>));
+		const at = result.ok ? (result.value[0]?.at ?? null) : null;
+		return at === null ? null : new Date(at).toISOString();
+	}
+
 	/** Runs `work` against only `recentGraphs` (F-4): the sole read ADR 0027 allows from the copy. Any other member throws {@link CloudWriteRefused} at call time. */
 	async readIndex<T>(work: (index: Pick<IndexStore, "recentGraphs">) => Promise<T>): Promise<PlaneCallResult<T>> {
 		let refused: CloudWriteRefused | null = null;
-		const result = await this.read(() =>
+		const result = await this.read((signal) =>
 			this.port.transaction(async (sql): Promise<T | null> => {
 				try {
 					const store = new IndexStore("", { sql: readOnlySql(sql) });
@@ -202,7 +221,7 @@ export class TimescaleCloudPlane extends CloudPlane {
 					refused = cause;
 					return null;
 				}
-			}),
+			}, signal),
 		);
 		if (refused !== null) throw refused;
 		return result as PlaneCallResult<T>;

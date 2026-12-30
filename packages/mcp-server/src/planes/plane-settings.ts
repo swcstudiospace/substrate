@@ -2,6 +2,7 @@
  * The v1.18 plane flags, read once at boot (NF1, NF3, NF4, NF5, NF7, NF8). Every value is off or unset by default. A plane
  * whose mode is not off must name a valid URL: boot refuses otherwise, naming the variable and never echoing the value.
  */
+import { envFlag } from "../env-flag.ts";
 import { loadIcebergSettings } from "./iceberg.ts";
 import { type PlaneMode, parsePlaneMode, parsePlaneUrl } from "./plane-kit.ts";
 
@@ -17,7 +18,6 @@ export interface ExtraPlaneSettings {
 	router: boolean;
 }
 
-const on = (raw: string | undefined): boolean => (raw?.trim().toLowerCase() ?? "") === "on";
 const nonEmpty = (raw: string | undefined): string | undefined => (raw !== undefined && raw.trim() !== "" ? raw.trim() : undefined);
 
 /** Throws {@link import("./plane-kit.ts").PlaneConfigError} naming the flag only. */
@@ -31,9 +31,9 @@ export function loadExtraPlaneSettings(env: Record<string, string | undefined>):
 		qdrant: { mode: qdrantMode, url: qdrantMode === "off" ? null : parsePlaneUrl("SUBSTRATE_QDRANT_URL", env.SUBSTRATE_QDRANT_URL), apiKey: nonEmpty(env.SUBSTRATE_QDRANT_API_KEY) },
 		redpanda: { mode: redpandaMode, proxyUrl: redpandaMode === "off" ? null : parsePlaneUrl("SUBSTRATE_REDPANDA_PROXY_URL", env.SUBSTRATE_REDPANDA_PROXY_URL) },
 		clickhouse: { mode: clickhouseMode, url: clickhouseMode === "off" ? null : parsePlaneUrl("SUBSTRATE_CLICKHOUSE_URL", env.SUBSTRATE_CLICKHOUSE_URL), user: nonEmpty(env.SUBSTRATE_CLICKHOUSE_USER), password: nonEmpty(env.SUBSTRATE_CLICKHOUSE_PASSWORD) },
-		vectorSync: on(env.SUBSTRATE_VECTOR_SYNC),
-		cdcRelay: on(env.SUBSTRATE_CDC_RELAY),
-		router: on(env.SUBSTRATE_DATAPLANE_ROUTER),
+		vectorSync: envFlag(env.SUBSTRATE_VECTOR_SYNC),
+		cdcRelay: envFlag(env.SUBSTRATE_CDC_RELAY),
+		router: envFlag(env.SUBSTRATE_DATAPLANE_ROUTER),
 	};
 }
 

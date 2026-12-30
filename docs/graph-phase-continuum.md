@@ -10,12 +10,14 @@ you never write it directly.
 |---------|---------|
 | `SUBSTRATE_GPC=shadow` | Records each edge in Databend and on JetStream; refuses nothing |
 | `SUBSTRATE_GPC=enforce` | Also refuses illegal transitions; needs `GREPTIME_URL` and `DATABEND_URL` |
-| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Sends one span per attempt to Langfuse (`https`, or `http` on loopback) |
+| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Sends one span per attempt to Langfuse (`https`, or `http` on loopback). A refused export is counted (`export_failed`) and sent again on the graph's next sync |
 
 The JetStream record needs `SUBSTRATE_NATS` set to `shadow` or `enforce`; without it the flow reads `unavailable`.
 
 Run `shadow` first and read `graph_continuum` for the graphs you care about: its `refusals` are exactly what
 `enforce` would reject.
+
+`enforce` in production rests on owner ruling FR-42 (Forensic W4), which is held outside this repository and is not verified here (see ADR 0028); this document does not record or verify which mode a deployment runs.
 
 ## Reading a graph
 

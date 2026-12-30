@@ -47,6 +47,9 @@
  *           functions in the sources module.
  *   cache     only when the cache env is set: a bounded SCAN counts distinct
  *           keys per class under `substrate:*` -> wh_cache_snapshot.
+ *   receipts only with SUBSTRATE_PG_URL: tool_call_receipts -> wh_tool_call_receipts,
+ *           from the newest copied recorded_at on (with a short overlap), one
+ *           row per receipt_id; skipped while the source table does not exist.
  *   dlq       this script's own DLQ files (the directory and file prefix are
  *           derived from the DLQ path the writer uses, by dirname/basename
  *           only) -> wh_sync_dlq, an audit mirror kept out of prune.
@@ -79,13 +82,13 @@
  * adds the DDL plan to the summary: every warehouse statement, compared with
  * the DDL recorded in scripts/databend-ddl.recorded.json.
  *
- *   bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
+ *   bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|receipts|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
  */
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative, basename } from "node:path";
-import { readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration } from "../packages/mcp-server/src/planes/databend-sources.ts";
-import { EPOCH_ISO, IDENTIFIER, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, assertIdentifier, buildInsertSql, buildInsertSqlBatches, contentHashOf, eventWarehouseRow, qualifiedTable, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
+import { hasToolReceiptsSource, readToolReceiptsSource, readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration, countSourceRows } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { EPOCH_ISO, IDENTIFIER, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, assertIdentifier, buildInsertSql, buildInsertSqlBatches, contentHashOf, escapeSqlString, eventWarehouseRow, qualifiedTable, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
 import { ledgerChainSql } from "../packages/mcp-server/src/planes/databend.ts";
 import { parseCloudSuffixes } from "../packages/mcp-server/src/db-endpoints.ts";
 import { loadCloudPlaneSettings } from "../packages/mcp-server/src/planes/cloud-settings.ts";
@@ -104,7 +107,7 @@ export const DEFAULT_LIMIT = 500;
 export const DEFAULT_MAX_FILES = 500;
 export const DEFAULT_DATABEND_TIMEOUT_MS = 30_000;
 
-export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "hindsight" | "cache" | "dlq" | "all";
+export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "hindsight" | "cache" | "dlq" | "receipts" | "all";
 
 export interface SyncOptions {
 	target: "local" | "cloud";
@@ -124,7 +127,7 @@ export interface DatabendConfig {
 	timeoutMs: number;
 }
 
-interface Totals {
+export interface Totals {
 	seen: number;
 	written: number;
 	skipped: number;
@@ -156,8 +159,8 @@ export function parseSyncArgs(argv: readonly string[]): SyncOptions {
 			options.target = value;
 		} else if (arg === "--source" || arg.startsWith("--source=")) {
 			const value = arg === "--source" ? argv[++i] : arg.slice("--source=".length);
-			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "hindsight" || value === "cache" || value === "dlq" || value === "all") options.source = value;
-			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|hindsight|cache|dlq|all`);
+			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "hindsight" || value === "cache" || value === "dlq" || value === "receipts" || value === "all") options.source = value;
+			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|hindsight|cache|dlq|receipts|all`);
 		} else if (arg === "--limit" || arg.startsWith("--limit=")) {
 			const value = arg === "--limit" ? argv[++i] : arg.slice("--limit=".length);
 			const limit = Number(value);
@@ -202,7 +205,7 @@ function databendReachFromEnv(env: Record<string, string | undefined>): Pick<Dat
 /** The memory-recent view name, built in two parts so this script never spells the locked prefix. */
 export const MEMORY_RECENT_VIEW = "wh_v_memory" + "_recent";
 /** The warehouse view names, in DDL order. Mirrors WH_VIEWS in the plane client module. */
-export const WH_VIEWS = [MEMORY_RECENT_VIEW, "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources", "wh_v_anda_sessions", "wh_v_anda_decisions_daily", "wh_v_swarm_handoffs", "wh_v_sync_dlq_trend", "wh_v_graph_progress", "wh_v_resource_stale", "wh_v_corpus_lag", "wh_v_anchor_trend", "wh_v_handoff_formation", "wh_v_anda_settlement_lag", "wh_v_anda_nexus_trend", "wh_v_anda_recall_perf", "wh_v_contradictions", "wh_v_memory_clusters", "wh_v_memory_health"] as const;
+export const WH_VIEWS = [MEMORY_RECENT_VIEW, "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources", "wh_v_anda_sessions", "wh_v_anda_decisions_daily", "wh_v_swarm_handoffs", "wh_v_sync_dlq_trend", "wh_v_graph_progress", "wh_v_resource_stale", "wh_v_corpus_lag", "wh_v_anchor_trend", "wh_v_handoff_formation", "wh_v_anda_settlement_lag", "wh_v_anda_nexus_trend", "wh_v_anda_recall_perf", "wh_v_contradictions", "wh_v_memory_clusters", "wh_v_memory_health", "wh_v_tool_calls_daily"] as const;
 
 /**
  * The SQL twin of `normalizeAssertion` (memory-contradiction.ts): lowercase, ASCII letters, digits and whitespace only,
@@ -234,6 +237,8 @@ export function buildSchemaSql(database: string): string[] {
 			"graph_id STRING, edge_id STRING, from_node STRING, to_node STRING, edge_kind STRING, content_hash STRING, ingested_at TIMESTAMP",
 		wh_graph_steps:
 			"graph_id STRING, step_id STRING, node_id STRING, step_state STRING, updated_at TIMESTAMP, step BIGINT, linear_sub_issue_id STRING, notion_page STRING, content_hash STRING, ingested_at TIMESTAMP",
+		wh_tool_call_receipts:
+			"receipt_id STRING, call_id STRING, tool STRING, member STRING, outcome STRING, started_at TIMESTAMP, duration_ms DOUBLE, args_digest STRING, args_keys STRING, result_digest STRING, summary STRING, surface STRING, session_id STRING, repo STRING, graph_id STRING, node_id STRING, event_id STRING, event_hash STRING, recorded_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 		wh_phase_state:
 			"phase_id STRING, artifact_kind STRING, source_path STRING, title STRING, updated_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 		wh_anda_decisions:
@@ -360,6 +365,8 @@ export function buildSchemaSql(database: string): string[] {
 		// rejection rate are per recall, per feedback verdict and per write, and the warehouse holds no bank for them: they read NULL here,
 		// and the index store supplies them to the live scorecard port.
 		wh_v_memory_health: `WITH mem AS (SELECT scope AS bank, count(*) AS entry_count, max(created_at) AS newest_at FROM ${database}.wh_memory GROUP BY scope), pairs AS (SELECT scope AS bank, older_id AS entry_id FROM ${database}.wh_v_contradictions UNION ALL SELECT scope AS bank, newer_id AS entry_id FROM ${database}.wh_v_contradictions), contra AS (SELECT bank, count(DISTINCT entry_id) AS contradicted_entries FROM pairs GROUP BY bank) SELECT mem.bank AS bank, mem.entry_count AS entry_count, mem.newest_at AS newest_created_at, GREATEST(0, datediff('day', mem.newest_at, now())) AS staleness_days, coalesce(contra.contradicted_entries, 0) AS contradicted_entries, CASE WHEN mem.entry_count > 0 THEN CAST(coalesce(contra.contradicted_entries, 0) AS DOUBLE) / mem.entry_count ELSE NULL END AS contradiction_rate, CAST(NULL AS DOUBLE) AS hit_rate, CAST(NULL AS DOUBLE) AS utility, CAST(NULL AS DOUBLE) AS write_rejection_rate FROM mem LEFT JOIN contra ON mem.bank = contra.bank`,
+		// CDP-164-01: calls and errors per day, surface, member and tool.
+		wh_v_tool_calls_daily: `SELECT to_date(started_at) AS day, surface, member, tool, count(*) AS calls, sum(if(outcome = 'error', 1, 0)) AS errors FROM ${database}.wh_tool_call_receipts GROUP BY day, surface, member, tool`,
 	};
 	return [
 		`CREATE DATABASE IF NOT EXISTS ${database}`,
@@ -374,7 +381,9 @@ export function buildSchemaSql(database: string): string[] {
 		`ALTER TABLE ${database}.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS sources_used STRING`,
 		`ALTER TABLE ${database}.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS latency_ms BIGINT`,
 		`ALTER TABLE ${database}.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS hit_count BIGINT`,
-		...Object.entries(views).map(([view, sql]) => `CREATE OR REPLACE VIEW ${database}.${view} AS ${sql}`),
+		// Never CREATE OR REPLACE: it makes a new view object, and Databend drops every grant on the old one
+		// (Superset's reader, infra/superset/reader-grants.sql). ALTER VIEW applies a changed definition in place.
+		...Object.entries(views).flatMap(([view, sql]) => [`CREATE VIEW IF NOT EXISTS ${database}.${view} AS ${sql}`, `ALTER VIEW ${database}.${view} AS ${sql}`]),
 	];
 }
 
@@ -432,6 +441,54 @@ export function graphStepWarehouseRow(row: WarehouseRow, ingestedAt: string): Wa
 		content_hash: contentHashOf("wh_graph_steps", [graphId, stepId, stepState, String(step)]),
 		ingested_at: ingestedAt,
 	};
+}
+
+/**
+ * W5-F8: the warehouse keys present in `existing` but absent from the
+ * source's current key set. wh_graph_edges / wh_graph_steps are state
+ * tables, not an append-only event log: their sources (the index store's
+ * graph_edges / graph_steps) hold only what current graph registrations
+ * supplied, so a warehouse row whose key vanished from the source is
+ * residue, not history. The GPC-era registrations supply no edge/step
+ * sets, which is how the warehouse came to answer relationship queries
+ * from a 2026-12-13 graph while its sources stood empty. The same mirror
+ * keeps wh_memory to the governed store's current population (W5-F11):
+ * the warehouse had accumulated a prior store generation's entries
+ * (169 rows against the live store's 17), so two planes answered under
+ * one name. wh_memory's mirror runs only on a provably complete read
+ * (fewer rows returned than the read limit).
+ */
+export function staleKeys(current: ReadonlySet<string>, existing: readonly string[]): string[] {
+	return existing.filter((key) => !current.has(key));
+}
+
+/**
+ * Why a mirror prune must not run on this source read, or null when the read
+ * is provably complete. `limit` bounds a single-page read (memory): a full
+ * page may leave rows unread. `sourceTotal` is a fresh count of the row set
+ * the read selects (countSourceRows shares the read's FROM clause and any
+ * predicate on it): a read that returned a different number of rows was
+ * truncated or raced a writer, and pruning against it would delete warehouse
+ * rows for live source entries it never saw. An empty read is the extreme
+ * case — it would mark every warehouse key stale — and is named apart.
+ */
+export async function pruneSkipReason(read: number, limit: number | null, sourceTotal: () => Promise<number>): Promise<string | null> {
+	if (limit !== null && read >= limit) return "skipped:read-at-limit";
+	const total = await sourceTotal();
+	if (total === read) return null;
+	return read === 0 ? "skipped:empty-read-unconfirmed" : "skipped:read-count-mismatch";
+}
+
+/** The DELETE statements for one table's stale keys, INSERT_BATCH_ROWS keys per statement, each key escaped. The table (`table` or `database.table`) and key column must be bare identifiers. Pure. */
+export function buildStaleDeleteSql(table: string, keyColumn: string, stale: readonly string[]): string[] {
+	const target = qualifiedTable(table);
+	assertIdentifier(keyColumn, "column");
+	const statements: string[] = [];
+	for (let i = 0; i < stale.length; i += INSERT_BATCH_ROWS) {
+		const list = stale.slice(i, i + INSERT_BATCH_ROWS).map((key) => `'${escapeSqlString(key)}'`).join(", ");
+		statements.push(`DELETE FROM ${target} WHERE ${keyColumn} IN (${list})`);
+	}
+	return statements;
 }
 
 /** The phase artifact kinds the phase-state source mirrors. */
@@ -535,10 +592,9 @@ export function andaDecisionWarehouseRow(row: WarehouseRow, ingestedAt: string):
  * `worst_recall_at_k` (null when unscored) plus the `scored` marker.
  * `sources_used` rides along verbatim (the ledger stores the used sources
  * comma-joined), so the sources view can group by the exact stored value.
- * `hit_count` and `latency_ms` ride along null-safe (the ledger recall-run
- * table carries hit_count today and no latency column yet, so latency lands
- * null until the ledger stores it); neither joins the content hash, so a
- * later latency backfill never re-inserts history.
+ * `hit_count` and `latency_ms` ride along null-safe (ledger rows recorded
+ * without a latency land null); neither joins the content hash, so a latency
+ * backfill of the warehouse never re-inserts history.
  */
 export function andaRecallWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
 	const runId = String(row.run_id ?? "");
@@ -991,7 +1047,7 @@ async function ensureSchema(config: DatabendConfig): Promise<void> {
 // except the initial Databend reachability probe in main().
 // ---------------------------------------------------------------------------
 
-interface SyncState {
+export interface SyncState {
 	config: DatabendConfig | null;
 	dryRun: boolean;
 	ingestedAt: string;
@@ -1029,6 +1085,68 @@ async function loadExisting(state: SyncState, table: string): Promise<Set<string
 	}
 	state.existingByTable.set(table, existing);
 	return existing;
+}
+
+/**
+ * Mirror pass for the warehouse state tables (W5-F8 graph, W5-F11 memory):
+ * delete warehouse rows whose natural key is absent from the source's
+ * current set. Callers run it only when pruneSkipReason clears the source
+ * read. Every distinct warehouse key is read with keyset pagination (each
+ * page starts after the previous page's last key), so no stale key hides
+ * past the first DEDUPE_LIMIT rows and no page re-sorts the keys already
+ * read. An empty-string key is a key like any other: absent from the source
+ * set, it is deleted too. The database, table and key column are checked
+ * as bare identifiers before any SQL is built. Fail-open like the rest of
+ * the sync: a failed key read or delete batch is DLQ'd and counted, never
+ * fatal; a failed key read deletes nothing. Returns the number of stale
+ * keys deleted.
+ */
+export async function deleteStaleRows(state: SyncState, table: string, keyColumn: string, current: ReadonlySet<string>): Promise<number> {
+	if (!state.config || state.dryRun) return 0;
+	const qualified = qualifiedTable(`${state.config.database}.${table}`);
+	assertIdentifier(keyColumn, "column");
+	const existing: string[] = [];
+	try {
+		for (let after: string | null = null; ; ) {
+			const where = after === null ? "" : ` WHERE ${keyColumn} > '${escapeSqlString(after)}'`;
+			const rows = await queryDatabend(state.config, `SELECT DISTINCT ${keyColumn} FROM ${qualified}${where} ORDER BY ${keyColumn} LIMIT ${DEDUPE_LIMIT}`);
+			for (const row of rows) {
+				const key = row[keyColumn];
+				if (typeof key === "string") existing.push(key);
+			}
+			const last = rows[rows.length - 1]?.[keyColumn];
+			if (rows.length < DEDUPE_LIMIT || typeof last !== "string") break;
+			after = last;
+		}
+	} catch (cause) {
+		state.totals.failed++;
+		writeDlq(state, { source: "mirror", table, error: `mirror key read failed: ${errorText(cause)}` });
+		return 0;
+	}
+	const stale = staleKeys(current, existing);
+	const statements = buildStaleDeleteSql(qualified, keyColumn, stale);
+	let deleted = 0;
+	for (let index = 0; index < statements.length; index++) {
+		try {
+			await queryDatabend(state.config, statements[index] as string);
+			deleted += Math.min(INSERT_BATCH_ROWS, stale.length - index * INSERT_BATCH_ROWS);
+		} catch (cause) {
+			state.totals.failed++;
+			writeDlq(state, { source: "mirror", table, error: `mirror delete failed: ${errorText(cause)}` });
+		}
+	}
+	return deleted;
+}
+
+/**
+ * Record why a mirror prune was skipped: in the run details, and on stderr,
+ * so a prune that never clears its completeness guard (a read that keeps
+ * missing its source count) is visible in the run log rather than only in a
+ * detail string.
+ */
+function notePruneSkip(state: SyncState, detailKey: string, reason: string): void {
+	state.details[detailKey] = reason;
+	process.stderr.write(`databend-sync: ${detailKey} ${reason}\n`);
 }
 
 /**
@@ -1267,6 +1385,18 @@ async function syncMemory(state: SyncState, options: SyncOptions): Promise<void>
 	});
 	state.totals.seen += memoryRows.length;
 	await insertRows(state, "memory", "wh_memory", memoryRows);
+	// W5-F11: mirror wh_memory to the governed store's current population,
+	// but only when the read above is provably complete — the source read
+	// is bounded by options.limit, so a full page means the store may hold
+	// more than was read, and a read whose size differs from the store count
+	// over the same row set raced a writer; either could delete live rows.
+	const memorySkip = await pruneSkipReason(entries.length, options.limit, () => countSourceRows(pgUrl, "memory_entries"));
+	if (memorySkip === null) {
+		const prunedMemory = await deleteStaleRows(state, "wh_memory", "entry_id", new Set(memoryRows.map((row) => String(row.entry_id))));
+		if (prunedMemory > 0) state.details.memory_pruned = String(prunedMemory);
+	} else {
+		notePruneSkip(state, "memory_prune", memorySkip);
+	}
 
 	// Graph rows: title/status/surface/updated_at are mapped from the graph
 	// table's own columns (linear identifier else node id, state, claimed_by,
@@ -1307,6 +1437,107 @@ async function syncGraph(state: SyncState, options: SyncOptions) {
 	const stepRows: WarehouseRow[] = steps.map((row) => graphStepWarehouseRow(row, ingestedAt));
 	state.totals.seen += stepRows.length;
 	await insertRows(state, "graph", "wh_graph_steps", stepRows);
+	// W5-F8: mirror the two state tables — prune warehouse rows whose keys
+	// the source no longer holds (see staleKeys). readAllPages reads every
+	// page (a failed page throws before this pass); the read must match a
+	// count over the same row set the read selects before it may prune (an
+	// empty or short read never does). Event tables are never pruned here; they
+	// are append-only by design.
+	const edgesSkip = await pruneSkipReason(edgeRows.length, null, () => countSourceRows(pgUrl, "graph_edges"));
+	if (edgesSkip === null) {
+		const prunedEdges = await deleteStaleRows(state, "wh_graph_edges", "edge_id", new Set(edgeRows.map((row) => String(row.edge_id))));
+		if (prunedEdges > 0) state.details.graph_edges_pruned = String(prunedEdges);
+	} else {
+		notePruneSkip(state, "graph_edges_prune", edgesSkip);
+	}
+	const stepsSkip = await pruneSkipReason(stepRows.length, null, () => countSourceRows(pgUrl, "graph_steps"));
+	if (stepsSkip === null) {
+		const prunedSteps = await deleteStaleRows(state, "wh_graph_steps", "step_id", new Set(stepRows.map((row) => String(row.step_id))));
+		if (prunedSteps > 0) state.details.graph_steps_pruned = String(prunedSteps);
+	} else {
+		notePruneSkip(state, "graph_steps_prune", stepsSkip);
+	}
+}
+
+const TOOL_RECEIPTS_TABLE = "wh_tool_call_receipts";
+/** How far behind the newest copied receipt a run reads again: `recorded_at` is a transaction's start, so a slower writer can commit an earlier one. */
+const RECEIPT_OVERLAP_MS = 5 * 60_000;
+
+/** The reads of the authoritative receipt table: whether it exists, and its rows from `since` on in (recorded_at, receipt_id) order. */
+export interface ToolReceiptsSource {
+	present(): Promise<boolean>;
+	read(since: string | null, limit: number, offset: number): Promise<readonly WarehouseRow[]>;
+}
+
+export function toolReceiptWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const receiptId = String(row.receipt_id ?? "");
+	return {
+		receipt_id: receiptId,
+		call_id: String(row.call_id ?? ""),
+		tool: scrubCapped(String(row.tool ?? "")),
+		member: String(row.member ?? ""),
+		outcome: String(row.outcome ?? ""),
+		started_at: toIsoTimestamp(row.started_at),
+		duration_ms: Number(row.duration_ms ?? 0) || 0,
+		args_digest: String(row.args_digest ?? ""),
+		args_keys: scrubCapped(String(row.args_keys ?? "")),
+		result_digest: String(row.result_digest ?? ""),
+		summary: scrubCapped(String(row.summary ?? "")),
+		surface: String(row.surface ?? ""),
+		session_id: String(row.session_id ?? ""),
+		repo: String(row.repo ?? ""),
+		graph_id: String(row.graph_id ?? ""),
+		node_id: String(row.node_id ?? ""),
+		event_id: String(row.event_id ?? ""),
+		event_hash: String(row.event_hash ?? ""),
+		recorded_at: toIsoTimestamp(row.recorded_at),
+		content_hash: contentHashOf(TOOL_RECEIPTS_TABLE, [receiptId]),
+		ingested_at: ingestedAt,
+	};
+}
+
+/**
+ * CDP-164-01: copies receipts into the warehouse from the newest copied `recorded_at` on, oldest first, one row per
+ * receipt id. The ids already held in that window are read first, so a re-run adds nothing. A failed batch ends the
+ * run: inserting anything later would move the watermark past the rows it lost.
+ */
+export async function syncToolReceipts(state: SyncState, limit: number, source: ToolReceiptsSource): Promise<void> {
+	if (!(await source.present())) {
+		state.details.receipts = "skipped:no-tool-receipts-table";
+		return;
+	}
+	let since: string | null = null;
+	const held = new Set<string>();
+	if (state.config && !state.dryRun) {
+		const table = `${state.config.database}.${TOOL_RECEIPTS_TABLE}`;
+		const [row] = await queryDatabend(state.config, `SELECT to_unix_timestamp(max(recorded_at)) AS newest FROM ${table}`);
+		if (row?.newest !== null && row?.newest !== undefined) {
+			since = new Date(Number(row.newest) * 1000 - RECEIPT_OVERLAP_MS).toISOString();
+			for (const known of await queryDatabend(state.config, `SELECT content_hash FROM ${table} WHERE recorded_at >= '${since}'`)) held.add(String(known.content_hash));
+		}
+	}
+	state.existingByTable.set(TOOL_RECEIPTS_TABLE, held);
+	// One insert statement per page, so no later batch lands after a failed one.
+	const pageSize = Math.min(limit, INSERT_BATCH_ROWS);
+	for (let offset = 0; ; offset += pageSize) {
+		const page = await source.read(since, pageSize, offset);
+		state.totals.seen += page.length;
+		const failed = state.totals.failed;
+		await insertRows(state, "receipts", TOOL_RECEIPTS_TABLE, page.map((row) => toolReceiptWarehouseRow(row, state.ingestedAt)));
+		if (state.totals.failed > failed || page.length < pageSize) return;
+	}
+}
+
+async function syncReceipts(state: SyncState, options: SyncOptions): Promise<void> {
+	const pgUrl = process.env.SUBSTRATE_PG_URL?.trim();
+	if (!pgUrl) {
+		state.details.receipts = "skipped:no-substrate-pg-url";
+		return;
+	}
+	await syncToolReceipts(state, options.limit, {
+		present: () => hasToolReceiptsSource(pgUrl),
+		read: (since, limit, offset) => readToolReceiptsSource(pgUrl, since, limit, offset),
+	});
 }
 
 async function syncEvents(state: SyncState, options: SyncOptions): Promise<void> {
@@ -1666,7 +1897,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 		return 2;
 	}
 	if (options.help) {
-		process.stdout.write("usage: bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
+		process.stdout.write("usage: bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|receipts|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
 		return 0;
 	}
 
@@ -1714,6 +1945,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 	if (options.source === "hindsight" || options.source === "all") runs.push({ label: "hindsight", run: () => syncHindsight(state, options) });
 	if (options.source === "cache" || options.source === "all") runs.push({ label: "cache", run: () => syncCache(state) });
 	if (options.source === "dlq" || options.source === "all") runs.push({ label: "dlq", run: () => syncDlq(state) });
+	if (options.source === "receipts" || options.source === "all") runs.push({ label: "receipts", run: () => syncReceipts(state, options) });
 	for (const { label, run } of runs) {
 		try {
 			await run();

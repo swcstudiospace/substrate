@@ -23,7 +23,10 @@
  * with `SUBSTRATE_LEDGER_TTL` — the one `ALTER` this client will ever send.
  */
 import { BreakerOpenError, callPlane, type PlaneGate } from "@substrate/observability";
-import { DEFAULT_LEDGER_SETTINGS, isGreptimeDuration, type GreptimeConfig, type LedgerSettings } from "./config.ts";
+import type { GreptimeConfig } from "./config.ts";
+import { GreptimeError } from "./greptime-errors.ts";
+import { DEFAULT_LEDGER_SETTINGS, DEFAULT_METRICS_HISTORY_TTL, isGreptimeDuration, parseMetricsHistoryTtl, type LedgerSettings } from "./ledger-settings.ts";
+import { AppendOnlyViolation, assertAppendOnly, quote } from "./sql-literal.ts";
 import { redact, redactKnown } from "./redact.ts";
 // phase-G5:begin
 import { seqOf } from "./event-seq.ts";
@@ -32,7 +35,6 @@ import { IDEMPOTENCY_KEY_PATTERN, IDEMPOTENCY_PAYLOAD_KEY, type StoredLeaf } fro
 import { type ArchiveGateWiring, type PeriodArchiveOutcome, ttlWindowMs, verifyTtlWindow } from "./ledger-period-archive.ts";
 import type { SubstrateEvent } from "./types.ts";
 import { HOUR_MS, hourEnd, hourIso, hourStart, isClosed } from "@substrate/ledger";
-import { DEFAULT_METRICS_HISTORY_TTL, parseMetricsHistoryTtl } from "./config.ts";
 import {
 	MAX_METRIC_BATCH,
 	MAX_METRIC_POINTS,
@@ -47,25 +49,6 @@ import {
 /** The per-call budget every ledger statement is given unless the client is built with its own (`GreptimeClientOptions.timeoutMs`). */
 export const DEFAULT_TIMEOUT_MS = 5000;
 
-export class GreptimeError extends Error {
-	/**
-	 * The store said the table does not exist. Decided from the text the store sent, before
-	 * any credential scrub, because scrubbing a configured user such as `found` replaces that
-	 * word inside `Table not found` with the redaction marker and the wording is gone from `message`.
-	 */
-	readonly missingTable: boolean;
-
-	constructor(message: string, options: { missingTable?: boolean } = {}) {
-		super(message);
-		this.missingTable = options.missingTable === true;
-	}
-}
-
-/**
- * The ledger did not answer, or answered broken: unreachable, timed out, a 5xx,
- * or refused by an open breaker. Only these charge the breaker — a SQL error is
- * the statement's fault and the store is fine.
- */
 export class GreptimeUnavailable extends GreptimeError {}
 
 /** An open breaker refused the call: the plane was not asked. Still `GreptimeUnavailable` to every existing caller. */
@@ -93,8 +76,6 @@ export interface GreptimeClientOptions {
 	fetch?: typeof fetch;
 }
 
-/** A statement the ledger client refuses to send. See `assertAppendOnly`. */
-export class AppendOnlyViolation extends GreptimeError {}
 /**
  * An event the ledger will not take yet: it carries a backslash and the server's quoting dialect is not known, so it is refused before
  * anything is sent. Retrying the same event refuses the same way, so a caller must answer with a refusal and not park it for another attempt.
@@ -199,11 +180,17 @@ export const DEFAULT_QUERY_LIMIT = 50;
 export const MAX_RECENT_EVENTS = 200;
 
 /**
- * The JSON pair a read may narrow by in the payload text: a lowercase key and a 40-character lowercase hex
- * value (a git SHA). Both fixed shapes, so neither can carry a quote or a LIKE wildcard other than `_`.
+ * The JSON pair a read may narrow by in the payload text: a lowercase key with a 40-character lowercase hex value (a git
+ * SHA), or the key `action` with an action name. No value shape can carry a quote or a LIKE wildcard, and `_` in a key
+ * matches any character, which only widens the match to a field named like the key with the same exact value.
  */
 export const PAYLOAD_KEY_PATTERN = /^[a-z_]{1,64}$/;
-export const PAYLOAD_VALUE_PATTERN = /^[0-9a-f]{40}$/;
+const PAYLOAD_SHA_PATTERN = /^[0-9a-f]{40}$/;
+const PAYLOAD_ACTION_PATTERN = /^(?=.{1,64}$)[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+
+export function isPayloadValue(key: string, value: string): boolean {
+	return PAYLOAD_SHA_PATTERN.test(value) || (key === "action" && PAYLOAD_ACTION_PATTERN.test(value));
+}
 
 /** A ledger read. Values are expected already normalised — see `Substrate.queryEvents`. */
 export interface EventQuery {
@@ -416,118 +403,29 @@ class ChainTipCache {
 interface GreptimeResponse {
 	output?: Array<{
 		records?: {
-			schema?: { column_schemas?: Array<{ name: string }> };
-			rows?: unknown[][];
-		};
-		affectedrows?: number;
-	}>;
-	error?: string;
+			schema?: { column_schemas?: Array<{ name: string }> | null } | null;
+			rows?: unknown[][] | null;
+		} | null;
+	} | null> | null;
+	error?: unknown;
 }
 
-/**
- * The statement's SQL structure under one reading of `\` inside a string literal (`backslashEscapes`): comments removed, and every
- * string literal and quoted identifier blanked to an empty placeholder of its own kind.
- *
- * `assertAppendOnly` has to reason about SQL structure, and an event summary is
- * arbitrary agent text: it may well contain a `;`, a `--` or an apostrophe. One
- * left-to-right pass decides what every character is, so a `'` inside a line
- * comment or a block comment never opens a literal, and a `"` or backtick
- * identifier that holds a `'` or `;` is never mistaken for a literal. Blanking
- * them first means the guard can neither be fooled by that text nor trip over
- * it and drop a legitimate event.
- */
-function sqlStructure(statement: string, backslashEscapes: boolean): string {
-	let out = "";
-	let i = 0;
-	while (i < statement.length) {
-		const ch = statement[i];
-		if (ch === "-" && statement[i + 1] === "-") {
-			const newline = statement.indexOf("\n", i);
-			i = newline === -1 ? statement.length : newline;
-			out += " ";
-		} else if (ch === "/" && statement[i + 1] === "*") {
-			const close = statement.indexOf("*/", i + 2);
-			i = close === -1 ? statement.length : close + 2;
-			out += " ";
-		} else if (ch === "'") {
-			i = skipQuoted(statement, i, "'", backslashEscapes);
-			out += "''";
-		} else if (ch === '"' || ch === "`") {
-			i = skipQuoted(statement, i, ch, false);
-			out += ch + ch;
-		} else {
-			out += ch;
-			i++;
-		}
-	}
-	return out;
-}
-
-/**
- * The index just past the quote that closes the one at `start`. A doubled quote
- * is an escaped quote and does not close; a string literal also honours `\`
- * escapes, as the ledger's dialect does, while an identifier does not.
- */
-function skipQuoted(statement: string, start: number, quote: string, backslashEscapes: boolean): number {
-	let i = start + 1;
-	while (i < statement.length) {
-		const ch = statement[i];
-		if (backslashEscapes && ch === "\\") {
-			i += 2;
-		} else if (ch === quote) {
-			if (statement[i + 1] !== quote) return i + 1;
-			i += 2;
-		} else {
-			i++;
-		}
-	}
-	return statement.length;
-}
-
-/**
- * The only verbs this client will send.
- *
- * Deny-by-default rather than a list of dangerous words: the point is that no
- * future code path — nor any SQL that reaches here from a tool argument — can
- * rewrite or remove a row that is already in the ledger. `create` is needed by
- * `migrate`, and is safe because every DDL here is `IF NOT EXISTS`.
- */
-const APPEND_ONLY_VERBS = new Set(["select", "insert", "create", "show", "describe", "explain", "with"]);
-
-/** Reject anything that could mutate the ledger, or smuggle a second statement past the verb check. */
-export function assertAppendOnly(statement: string): void {
-	// Whether `\` escapes inside a literal depends on the server's dialect, which is not known here. The two readings disagree on a
-	// backslash before a quote: `'a\'; DELETE …` is one literal under escapes, and a closed literal then a `;` without. Each reading
-	// must pass, so the guard is not fooled by the one it did not check.
-	for (const backslashEscapes of [true, false]) {
-		const structure = sqlStructure(statement, backslashEscapes).trim();
-		// Greptime's HTTP API accepts `;`-separated batches, so a single trailing
-		// semicolon is all that may follow the one statement we are sending.
-		if (structure.replace(/;\s*$/, "").includes(";")) {
-			throw new AppendOnlyViolation("refusing a batched statement: the ledger takes one statement per call");
-		}
-		const verb = structure.match(/^[a-zA-Z]+/)?.[0].toLowerCase() ?? "";
-		if (!APPEND_ONLY_VERBS.has(verb)) {
-			throw new AppendOnlyViolation(`refusing ${verb || "an empty statement"}: the event ledger is append-only`);
-		}
-	}
-}
-
-/**
- * SQL string literal. Greptime's HTTP API takes no bind parameters, so quoting
- * is ours to get right.
- *
- * `backslashEscapes` says whether the server reads `\` inside a literal as an
- * escape character; `GreptimeClient.probeDialect` asks it rather than guessing.
- * The default is the safe one: doubling a backslash against a server that does
- * not escape stores a wrong value, while failing to double it against one that
- * does leaves a way out of the literal.
- */
-export function quote(value: string | number | null, backslashEscapes = true): string {
-	if (value === null) return "NULL";
-	if (typeof value === "number") return Number.isFinite(value) ? String(value) : "NULL";
-	const escaped = backslashEscapes ? value.replace(/\\/g, "\\\\") : value;
-	return `'${escaped.replace(/'/g, "''")}'`;
+/** Checks what `sql()` reads of an answer: `error`, and the columns and rows of the first output. */
+function isGreptimeResponse(value: unknown): value is GreptimeResponse {
+	if (typeof value !== "object" || value === null) return false;
+	if (!("output" in value) || value.output === undefined || value.output === null) return true;
+	if (!Array.isArray(value.output)) return false;
+	const first: unknown = value.output[0];
+	if (typeof first !== "object" || first === null || !("records" in first)) return true;
+	const records = first.records;
+	if (records === undefined || records === null) return true;
+	if (typeof records !== "object") return false;
+	if ("rows" in records && records.rows !== undefined && records.rows !== null && !(Array.isArray(records.rows) && records.rows.every(Array.isArray))) return false;
+	if (!("schema" in records) || typeof records.schema !== "object" || records.schema === null) return true;
+	if (!("column_schemas" in records.schema)) return true;
+	const columns = records.schema.column_schemas;
+	if (columns === undefined || columns === null) return true;
+	return Array.isArray(columns) && columns.every((column: unknown) => typeof column === "object" && column !== null && "name" in column && typeof column.name === "string");
 }
 
 /**
@@ -620,6 +518,30 @@ export interface AndaSleepRunRow {
 	commitments_due: number | null;
 }
 
+/**
+ * One row of `anda_write_journal` (FR-31b): one settled Nexus write attempt, attributed. Written by the
+ * Anda client hook after the write settles, so every accretion through the substrate host carries its
+ * writer, surface and time. Counts and identifiers only, never memory text.
+ */
+export interface AndaWriteJournalRow {
+	at: string;
+	/** Who wrote: the observe input's actor where the write carries one; the host's own name otherwise. */
+	writer: string;
+	/** The surface the space names (`sub-<surface>`), or the space itself when it names none. */
+	surface: string;
+	/** The caller's session where the write path knows one; empty when it does not. */
+	session: string;
+	/** The port method: `observe`, `revise`, `forget` or `executeKip`. */
+	method: string;
+	space: string;
+	/** `write` for a mutating call (an executeKip with a write verb included); `unclassified` for an executeKip whose verb is neither a known read nor a known write. */
+	kind: "write" | "unclassified";
+	/** `ok`, or the nexus's closed refusal reason. */
+	outcome: string;
+	/** The nexus receipt id where the write issued one; null otherwise. */
+	receipt: string | null;
+}
+
 /** One row of `graph_chain_leaves`: an event's place in its (graph, session) chain for one hour (D73-02). */
 export interface GraphChainLeafRow {
 	period_start: string;
@@ -661,6 +583,96 @@ function parseAnchorRow(row: Record<string, unknown>): AnchorRow {
 		slot: Number(row.slot),
 		anchored_at: isoTime(row.anchored_at),
 		stale_hashes: row.stale_hashes === null || row.stale_hashes === undefined ? null : Number(row.stale_hashes),
+	};
+}
+
+/**
+ * One row of `anchors_evm`: one hour's memo on one EVM testnet (SUBSTRATE_EVM_ANCHOR). Written before the send with an empty
+ * `tx_hash` and a null `block_number`, then replaced (same hour and chain) as the hash and the block become known.
+ */
+export interface EvmAnchorRow {
+	period_start: string;
+	chain_id: number;
+	memo: string;
+	tx_hash: string;
+	/** Lowercase address that signs, and its nonce: how a transaction whose hash was lost is found again. */
+	sender: string;
+	nonce: number;
+	/** Head block when the send was first recorded. */
+	from_block: number;
+	block_number: number | null;
+	anchored_at: string;
+}
+
+/**
+ * One row of `anchors_zk` (SUBSTRATE_ZK_PROOF): the SP1 Groth16 proof of one anchored hour's root. Written with an empty
+ * `tx_sig` before the send, so a failed send does not prove again, then replaced (same hour) once the signature is known.
+ */
+export interface ZkAnchorRow {
+	period_start: string;
+	root: string;
+	event_count: number;
+	program_id: string;
+	/** Lowercase hex, no prefix. */
+	proof: string;
+	prover: string;
+	tx_sig: string;
+	prove_ms: number;
+	proved_at: string;
+}
+
+const ZK_ANCHOR_COLUMNS = `"period_start", "root", "event_count", "program_id", "proof", "prover", "tx_sig", "prove_ms", "proved_at"`;
+
+function parseZkAnchorRow(row: Record<string, unknown>): ZkAnchorRow {
+	return {
+		period_start: isoTime(row.period_start),
+		root: String(row.root),
+		event_count: Number(row.event_count),
+		program_id: String(row.program_id),
+		proof: String(row.proof),
+		prover: String(row.prover),
+		tx_sig: String(row.tx_sig ?? ""),
+		prove_ms: Number(row.prove_ms),
+		proved_at: isoTime(row.proved_at),
+	};
+}
+
+/** One row of `anchors_soon` (SUBSTRATE_SOON_ANCHOR): one hour's memo on the operator-run SOON chain with this genesis. */
+export interface SoonAnchorRow {
+	period_start: string;
+	genesis: string;
+	memo: string;
+	tx_sig: string;
+	signer: string;
+	anchored_at: string;
+}
+
+const SOON_ANCHOR_COLUMNS = `"period_start", "genesis", "memo", "tx_sig", "signer", "anchored_at"`;
+
+function parseSoonAnchorRow(row: Record<string, unknown>): SoonAnchorRow {
+	return {
+		period_start: isoTime(row.period_start),
+		genesis: String(row.genesis),
+		memo: String(row.memo),
+		tx_sig: String(row.tx_sig),
+		signer: String(row.signer),
+		anchored_at: isoTime(row.anchored_at),
+	};
+}
+
+const EVM_ANCHOR_COLUMNS = `"period_start", "chain_id", "memo", "tx_hash", "sender", "nonce", "from_block", "block_number", "anchored_at"`;
+
+function parseEvmAnchorRow(row: Record<string, unknown>): EvmAnchorRow {
+	return {
+		period_start: isoTime(row.period_start),
+		chain_id: Number(row.chain_id),
+		memo: String(row.memo),
+		tx_hash: String(row.tx_hash),
+		sender: String(row.sender),
+		nonce: Number(row.nonce),
+		from_block: Number(row.from_block),
+		block_number: row.block_number === null || row.block_number === undefined ? null : Number(row.block_number),
+		anchored_at: isoTime(row.anchored_at),
 	};
 }
 
@@ -1045,11 +1057,14 @@ export class GreptimeClient {
 			throw new GreptimeError(`greptime ${status}: ${this.clippedBody(text, 500)}`, { missingTable: MISSING_TABLE.test(text.slice(0, 500)) });
 		}
 
-		let body: GreptimeResponse;
+		let body: unknown;
 		try {
-			body = JSON.parse(text) as GreptimeResponse;
+			body = JSON.parse(text);
 		} catch {
 			throw new GreptimeError(`greptime returned non-JSON: ${this.clippedBody(text, 200)}`, { missingTable: MISSING_TABLE.test(text.slice(0, 200)) });
+		}
+		if (!isGreptimeResponse(body)) {
+			throw new GreptimeError(`greptime returned an unexpected body: ${this.clippedBody(text, 200)}`, { missingTable: MISSING_TABLE.test(text.slice(0, 200)) });
 		}
 		if (body.error) {
 			const reported = `greptime: ${body.error}`;
@@ -1189,6 +1204,14 @@ export class GreptimeClient {
 			);
 		} catch (cause) {
 			warnings.push(`anda_sleep_runs not created in append_mode: ${String(cause)}`);
+		}
+
+		try {
+			await this.sql(
+				`CREATE TABLE IF NOT EXISTS "anda_write_journal" ("ts" TIMESTAMP TIME INDEX, "writer" STRING, "surface" STRING, "session" STRING, "method" STRING, "space" STRING, "kind" STRING, "outcome" STRING, "receipt" STRING) WITH ('append_mode' = 'true')`,
+			);
+		} catch (cause) {
+			warnings.push(`anda_write_journal not created in append_mode: ${String(cause)}`);
 		}
 
 		await this.sql(`
@@ -1874,10 +1897,10 @@ export class GreptimeClient {
 		// phase-G9:end
 		if (query.payloadPair !== undefined) {
 			const { key, value } = query.payloadPair;
-			if (!PAYLOAD_KEY_PATTERN.test(key) || !PAYLOAD_VALUE_PATTERN.test(value)) {
-				throw new GreptimeError("refusing a payload filter that is not a lowercase key and a 40-character lowercase hex value");
+			if (!PAYLOAD_KEY_PATTERN.test(key) || !isPayloadValue(key, value)) {
+				throw new GreptimeError("refusing a payload filter that is not a lowercase key with a 40-character hex value or an action name");
 			}
-			// Plain LIKE: `_` in the key matches any character, which can only widen the match to a field named like the key with the same exact 40-character SHA. The value is hex, so it carries no wildcard.
+			// Plain LIKE: see the patterns for why neither part can widen it past the pair asked for.
 			where.push(`"payload" LIKE ${this.q(`%"${key}":"${value}"%`)}`);
 		}
 
@@ -2089,6 +2112,20 @@ export class GreptimeClient {
 	}
 
 	/**
+	 * Ids of events whose payload names an artefact digest, the store's own and the retention records' notes apart
+	 * (CF-GOVERNANCE-14 asks before it reclaims bytes). A failed query throws: unreadable is never "unreferenced".
+	 */
+	async eventsMentioning(digest: string): Promise<string[]> {
+		if (!/^(?:sha256:)?[0-9a-f]{64}$/.test(digest)) throw new GreptimeError("refusing to search for a value that is not a sha256 digest");
+		await this.probeDialect().catch(() => undefined);
+		const rows = await this.sql(
+			`SELECT "id" FROM "agent_events" WHERE "payload" LIKE ${this.q(`%${digest}%`)}` +
+				` AND "payload" NOT LIKE ${this.q(`%"action":"artefact.stored"%`)} AND "payload" NOT LIKE ${this.q(`%"action":"governance.artefact_retention.%`)} LIMIT 20`,
+		);
+		return rows.map((row) => String(row["id"]));
+	}
+
+	/**
 	 * One closed hour's members in position order, with their hashes.
 	 *
 	 * An event belongs to the hour holding its first ingest record, and its
@@ -2211,6 +2248,114 @@ export class GreptimeClient {
 	}
 
 	/**
+	 * Created on first use, not by `migrate`, so a deployment with SUBSTRATE_EVM_ANCHOR off has no such table. A row's identity
+	 * in GreptimeDB is the primary key tags plus the TIME INDEX, so this keeps one row per (`chain_id`, `period_start`): another
+	 * hour or chain is another row, and a re-insert of the same pair replaces it (last write wins).
+	 */
+	async ensureEvmAnchorsTable(): Promise<void> {
+		await this.sql(
+			`CREATE TABLE IF NOT EXISTS "anchors_evm" ("period_start" TIMESTAMP TIME INDEX, "chain_id" BIGINT, "memo" STRING, "tx_hash" STRING, "sender" STRING, "nonce" BIGINT, "from_block" BIGINT, "block_number" BIGINT, "anchored_at" TIMESTAMP, PRIMARY KEY ("chain_id"))`,
+		);
+	}
+
+	/** One chain's rows for the hours in `[windowStartMs, windowEndMs)`; none while the table does not exist. */
+	async evmAnchorsBetween(windowStartMs: number, windowEndMs: number, chainId: number): Promise<EvmAnchorRow[]> {
+		const at = (ms: number): string => this.q(new Date(ms).toISOString());
+		return this.readEvmAnchors(`"period_start" >= ${at(windowStartMs)} AND "period_start" < ${at(windowEndMs)} AND "chain_id" = ${this.q(chainId)}`);
+	}
+
+	async evmAnchorForPeriod(periodStartMs: number, chainId: number): Promise<EvmAnchorRow | null> {
+		const rows = await this.readEvmAnchors(`"period_start" = ${this.q(new Date(periodStartMs).toISOString())} AND "chain_id" = ${this.q(chainId)}`);
+		return rows[0] ?? null;
+	}
+
+	private async readEvmAnchors(where: string): Promise<EvmAnchorRow[]> {
+		try {
+			return (await this.sql(`SELECT ${EVM_ANCHOR_COLUMNS} FROM "anchors_evm" WHERE ${where} ORDER BY "period_start" ASC`)).map(parseEvmAnchorRow);
+		} catch (cause) {
+			if (cause instanceof GreptimeError && !(cause instanceof GreptimeUnavailable) && cause.missingTable) return [];
+			throw cause;
+		}
+	}
+
+	async insertEvmAnchor(row: EvmAnchorRow): Promise<void> {
+		const v = (value: string | number | null): string => this.q(value);
+		await this.sql(
+			`INSERT INTO "anchors_evm" (${EVM_ANCHOR_COLUMNS}) VALUES (${v(row.period_start)}, ${v(row.chain_id)}, ${v(row.memo)}, ${v(row.tx_hash)}, ` +
+				`${v(row.sender)}, ${v(row.nonce)}, ${v(row.from_block)}, ${v(row.block_number)}, ${v(row.anchored_at)})`,
+		);
+	}
+
+	/** Created on first use, like `anchors_evm`, so a deployment with SUBSTRATE_ZK_PROOF off has no such table. One row per hour. */
+	async ensureZkAnchorsTable(): Promise<void> {
+		await this.sql(
+			`CREATE TABLE IF NOT EXISTS "anchors_zk" ("period_start" TIMESTAMP TIME INDEX, "root" STRING, "event_count" BIGINT, "program_id" STRING, "proof" STRING, "prover" STRING, "tx_sig" STRING, "prove_ms" BIGINT, "proved_at" TIMESTAMP)`,
+		);
+	}
+
+	/** Proof rows for the hours in `[windowStartMs, windowEndMs)`; none while the table does not exist. */
+	async zkAnchorsBetween(windowStartMs: number, windowEndMs: number): Promise<ZkAnchorRow[]> {
+		const at = (ms: number): string => this.q(new Date(ms).toISOString());
+		return this.readZkAnchors(`"period_start" >= ${at(windowStartMs)} AND "period_start" < ${at(windowEndMs)}`);
+	}
+
+	async zkAnchorForPeriod(periodStartMs: number): Promise<ZkAnchorRow | null> {
+		const rows = await this.readZkAnchors(`"period_start" = ${this.q(new Date(periodStartMs).toISOString())}`);
+		return rows[0] ?? null;
+	}
+
+	private async readZkAnchors(where: string): Promise<ZkAnchorRow[]> {
+		try {
+			return (await this.sql(`SELECT ${ZK_ANCHOR_COLUMNS} FROM "anchors_zk" WHERE ${where} ORDER BY "period_start" ASC`)).map(parseZkAnchorRow);
+		} catch (cause) {
+			if (cause instanceof GreptimeError && !(cause instanceof GreptimeUnavailable) && cause.missingTable) return [];
+			throw cause;
+		}
+	}
+
+	async insertZkAnchor(row: ZkAnchorRow): Promise<void> {
+		const v = (value: string | number): string => this.q(value);
+		await this.sql(
+			`INSERT INTO "anchors_zk" (${ZK_ANCHOR_COLUMNS}) VALUES (${v(row.period_start)}, ${v(row.root)}, ${v(row.event_count)}, ${v(row.program_id)}, ` +
+				`${v(row.proof)}, ${v(row.prover)}, ${v(row.tx_sig)}, ${v(row.prove_ms)}, ${v(row.proved_at)})`,
+		);
+	}
+
+	/** Created on first use. One row per (`genesis`, `period_start`): a reset SOON chain starts a fresh series. */
+	async ensureSoonAnchorsTable(): Promise<void> {
+		await this.sql(
+			`CREATE TABLE IF NOT EXISTS "anchors_soon" ("period_start" TIMESTAMP TIME INDEX, "genesis" STRING, "memo" STRING, "tx_sig" STRING, "signer" STRING, "anchored_at" TIMESTAMP, PRIMARY KEY ("genesis"))`,
+		);
+	}
+
+	/** One SOON chain's rows for the hours in `[windowStartMs, windowEndMs)`; none while the table does not exist. */
+	async soonAnchorsBetween(windowStartMs: number, windowEndMs: number, genesis: string): Promise<SoonAnchorRow[]> {
+		const at = (ms: number): string => this.q(new Date(ms).toISOString());
+		return this.readSoonAnchors(`"period_start" >= ${at(windowStartMs)} AND "period_start" < ${at(windowEndMs)} AND "genesis" = ${this.q(genesis)}`);
+	}
+
+	async soonAnchorForPeriod(periodStartMs: number, genesis: string): Promise<SoonAnchorRow | null> {
+		const rows = await this.readSoonAnchors(`"period_start" = ${this.q(new Date(periodStartMs).toISOString())} AND "genesis" = ${this.q(genesis)}`);
+		return rows[0] ?? null;
+	}
+
+	private async readSoonAnchors(where: string): Promise<SoonAnchorRow[]> {
+		try {
+			return (await this.sql(`SELECT ${SOON_ANCHOR_COLUMNS} FROM "anchors_soon" WHERE ${where} ORDER BY "period_start" ASC`)).map(parseSoonAnchorRow);
+		} catch (cause) {
+			if (cause instanceof GreptimeError && !(cause instanceof GreptimeUnavailable) && cause.missingTable) return [];
+			throw cause;
+		}
+	}
+
+	async insertSoonAnchor(row: SoonAnchorRow): Promise<void> {
+		const v = (value: string): string => this.q(value);
+		await this.sql(
+			`INSERT INTO "anchors_soon" (${SOON_ANCHOR_COLUMNS}) VALUES (${v(row.period_start)}, ${v(row.genesis)}, ${v(row.memo)}, ${v(row.tx_sig)}, ${v(row.signer)}, ${v(row.anchored_at)})`,
+		);
+	}
+
+	/**
 	 * The first recorded link row for one Feature B idempotency key, or null when the decision has never
 	 * been recorded. First wins: `decideAndLedger` treats a hit as a replay, so a later duplicate row (a
 	 * record retried after a lost reply) never rewrites what the decision settled as.
@@ -2255,6 +2400,14 @@ export class GreptimeClient {
 			`INSERT INTO "anda_sleep_runs" ("ts", "run_id", "scope", "phase", "reason", "formed_since_last", "corrections", "archived", "commitments_due") VALUES (` +
 				`${this.q(row.at)}, ${this.q(row.run_id)}, ${this.q(row.scope)}, ${this.q(row.phase)}, ${this.q(row.reason)}, ${this.q(row.formed_since_last)}, ` +
 				`${this.q(row.corrections)}, ${this.q(row.archived)}, ${this.q(row.commitments_due)})`,
+		);
+	}
+
+	/** Record one settled Nexus write attempt (FR-31b's `anda_write_journal` sink). Append-only. */
+	async insertAndaWriteJournal(row: AndaWriteJournalRow): Promise<void> {
+		await this.sql(
+			`INSERT INTO "anda_write_journal" ("ts", "writer", "surface", "session", "method", "space", "kind", "outcome", "receipt") VALUES (` +
+				`${this.q(row.at)}, ${this.q(row.writer)}, ${this.q(row.surface)}, ${this.q(row.session)}, ${this.q(row.method)}, ${this.q(row.space)}, ${this.q(row.kind)}, ${this.q(row.outcome)}, ${this.q(row.receipt)})`,
 		);
 	}
 
@@ -2514,7 +2667,7 @@ export class GreptimeClient {
 		if (intervalMs <= 0) return { ...this.probe };
 		const now = this.clock();
 		if (this.probe.lastProbeAt !== null && now - this.probe.lastProbeAt < intervalMs) return { ...this.probe };
-		if (this.probeInFlight) return this.probeInFlight;
+		if (this.probeInFlight !== null) return this.probeInFlight;
 		this.probeInFlight = (async () => {
 			try {
 				await this.writeProbe(timeoutMs);

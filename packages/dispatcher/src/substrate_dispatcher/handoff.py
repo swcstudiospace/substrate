@@ -28,7 +28,8 @@ fail-open ``events_emit`` path the rest of the dispatcher uses.
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 # The shared fail-open ``events_emit`` path and its Log type: one emission
 # convention for the whole dispatcher, not a second one.
@@ -178,7 +179,8 @@ def drift_findings(mcp: Any, *, repo: str, path: Any, branch: str | None, log: L
     if not isinstance(report, dict) or not isinstance(report.get("findings"), list):
         log(f"coord_drift_scan: unexpected reply for {repo}; launching anyway: {str(report)[:200]}")
         return None
-    return report["findings"]
+    findings: list[dict[str, Any]] = report["findings"]
+    return findings
 
 
 def post_handoff(

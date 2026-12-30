@@ -34,6 +34,8 @@ export const FILE_CHANGE_KINDS = ["file.edit", "file-change"] as const;
 export const DEFAULT_DEBOUNCE_WINDOW_MS = 60_000;
 /** Bounded ingest attempts per doc before the DLQ record. */
 export const DEFAULT_REFRESH_MAX_ATTEMPTS = 5;
+/** The longest one ingest attempt may take before it counts as failed. */
+export const DEFAULT_REFRESH_ATTEMPT_TIMEOUT_MS = 120_000;
 /** Retry pacing, mirroring the phase-76 event buffer discipline (`event-buffer.ts`). */
 export const REFRESH_BACKOFF = { base: 2_000, cap: 300_000 } as const;
 /** The longest failure reason kept on a DLQ record: enough to read, never a dump. */
@@ -76,7 +78,7 @@ export interface SingleDocRefreshPlan {
  * (`packages/cli/src/corpus/ingest.ts`) adapted to a single-doc plan; it is
  * the single writer — this module performs no other ingest-shaped write.
  */
-export type IngestFn = (plan: SingleDocRefreshPlan) => Promise<void>;
+export type IngestFn = (plan: SingleDocRefreshPlan, signal?: AbortSignal) => Promise<void>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
@@ -288,6 +290,7 @@ export interface RefresherOptions {
 	ingest: IngestFn;
 	deadLetter: DeadLetterStore;
 	maxAttempts?: number;
+	attemptTimeoutMs?: number;
 	backoff?: { base: number; cap: number };
 	sleep?: (ms: number) => Promise<void>;
 	now?: () => number;
@@ -299,13 +302,16 @@ export interface RefresherOptions {
  * Backoff follows the `event-buffer.ts` discipline (`outboxBackoffMs`); when
  * the budget is spent the doc is recorded to the reused `DeadLetterStore`
  * with reason `exhausted`, carrying doc key, cursor, attempts, and the last
- * reason for replay. Never throws for ingest failures: every doc ends
- * `refreshed` or `dead-lettered`.
+ * reason for replay. An attempt that outlives `attemptTimeoutMs` has its
+ * signal aborted and counts as failed, so a hung ingest cannot stall later
+ * docs. Never throws for ingest failures: every doc ends `refreshed` or
+ * `dead-lettered`.
  */
 export class DocRefresher {
 	private readonly ingest: IngestFn;
 	private readonly deadLetter: DeadLetterStore;
 	private readonly maxAttempts: number;
+	private readonly attemptTimeoutMs: number;
 	private readonly backoff: { base: number; cap: number };
 	private readonly sleep: (ms: number) => Promise<void>;
 	private readonly now: () => number;
@@ -315,6 +321,7 @@ export class DocRefresher {
 		this.ingest = options.ingest;
 		this.deadLetter = options.deadLetter;
 		this.maxAttempts = options.maxAttempts ?? DEFAULT_REFRESH_MAX_ATTEMPTS;
+		this.attemptTimeoutMs = options.attemptTimeoutMs ?? DEFAULT_REFRESH_ATTEMPT_TIMEOUT_MS;
 		this.backoff = options.backoff ?? { base: REFRESH_BACKOFF.base, cap: REFRESH_BACKOFF.cap };
 		this.sleep = options.sleep ?? (async (ms: number) => {
 			const { promise, resolve } = Promise.withResolvers<void>();
@@ -325,6 +332,21 @@ export class DocRefresher {
 		this.random = options.random ?? Math.random;
 	}
 
+	private async attempt(plan: SingleDocRefreshPlan): Promise<void> {
+		const abort = new AbortController();
+		const { promise: expired, reject } = Promise.withResolvers<never>();
+		const timer = setTimeout(() => {
+			const cause = new Error(`ingest exceeded ${this.attemptTimeoutMs} ms`);
+			reject(cause);
+			abort.abort(cause);
+		}, this.attemptTimeoutMs);
+		try {
+			await Promise.race([this.ingest(plan, abort.signal), expired]);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
 	async refreshDoc(docKey: string, cursor: number): Promise<RefreshOutcome> {
 		const enqueuedAt = this.now();
 		let attempts = 0;
@@ -332,7 +354,7 @@ export class DocRefresher {
 		for (;;) {
 			attempts += 1;
 			try {
-				await this.ingest({ docKey, cursor });
+				await this.attempt({ docKey, cursor });
 				return { docKey, outcome: "refreshed", cursor, attempts };
 			} catch (cause) {
 				lastReason = reasonOf(cause);

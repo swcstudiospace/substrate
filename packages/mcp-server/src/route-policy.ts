@@ -8,9 +8,11 @@
  * - `global`: the handler reads or writes no repository data, and the reason says why.
  *
  * The declarations are checked against the handlers by tests, which request each one as a scoped caller. Every name below is a
- * route path (`server.ts`) or a registered tool name (`mcp.ts`), and nothing here is a prefix match except `/steering/`, which is
- * not declared at all.
+ * route path (`server.ts`) or a registered tool name (`mcp.ts`), and nothing here is a prefix match except
+ * `/insights/<id>`, which shares one declaration; `/steering/` is not declared at all.
  */
+
+import { routeKey } from "./insights/route.ts";
 
 export type Declaration = { kind: "repo-gated"; by: string } | { kind: "global"; reason: string };
 
@@ -30,7 +32,7 @@ export const REST_ROUTE_POLICY: Readonly<Record<string, Declaration>> = {
 	"/corpus/proof": GATED("corpusProofReply: the named repository must be granted before the tree is read"),
 	"/corpus/plan": GATED("corpusPlanReply: every repository the plan reads must be granted"),
 	"/corpus/ingest": GATED("corpusIngestReply: every repository the ingest writes must be granted"),
-	"/corpus/status": GATED("corpusStatusReply: refused to a scoped caller, since the status spans every repository"),
+	"/corpus/status": GATED("corpusStatusReply: refused to a scoped caller unless every repository the status counts is granted, since the status spans every repository"),
 	"/corpus/reconcile": GATED("corpusReconcileReply: refused to a scoped caller, since it reads and writes every repository"),
 	"/cross-repo/fanout": GATED("crossRepoFanoutReply: every repository the operation names must be granted to the caller's surface and listed in its session allowlist"),
 	"/cross-repo/status": GATED("crossRepoStatusReply: the operation is returned only when every repository it names is granted to the caller's surface and session"),
@@ -40,6 +42,10 @@ export const REST_ROUTE_POLICY: Readonly<Record<string, Declaration>> = {
 	"/events/query": GATED("queryEventsFor: a named repository must be granted, and only granted rows are returned"),
 	"/docs/search": GATED("scopedDocsRefusal: refused to a scoped caller, since the docs corpus spans every repository"),
 	"/docs/lightrag/query": GATED("scopedDocsRefusal: refused to a scoped caller, since the LightRAG corpus spans every repository"),
+	// insights:begin
+	"/insights": GLOBAL("the insight catalogue: ids, titles and source names; it reads no repository data"),
+	"/insights/:id": GATED("runInsight: authority first, a named repository must be granted, and each source port reads under the caller's own repository and memory-scope grants"),
+	// insights:end
 	"/.well-known/agent-card.json": GLOBAL("the public capability card; it names no repository"),
 	"/healthz": GLOBAL("liveness of the process; it reads no repository data"),
 	"/livez": GLOBAL("liveness of the process; it reads no repository data"),
@@ -49,6 +55,9 @@ export const REST_ROUTE_POLICY: Readonly<Record<string, Declaration>> = {
 	"/superset/view": GLOBAL("an ops dashboard over aggregate warehouse views; they carry no repository content"),
 	"/slo/history": GLOBAL("service-level aggregates over time; they carry no repository content"),
 	"/rag/state": GLOBAL("the RAG state machine snapshot; it names no repository"),
+	"/context/append": GLOBAL("writes only the caller's own surface and session context window; it names no repository"),
+	"/presence/publish": GATED("presencePublish: the named repository must be granted to the caller's surface; the entry is keyed by the authenticated surface"),
+	"/nudges": GATED("nextAction: the named repository must be granted to the caller's surface before any signal is read"),
 	"/mcp": GLOBAL("the MCP transport; each tool it carries is checked against MCP_TOOL_POLICY before it runs"),
 };
 
@@ -56,11 +65,25 @@ export const REST_ROUTE_POLICY: Readonly<Record<string, Declaration>> = {
 export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	memory_brief: GATED("scopedBriefRefusal: the named repository, and a named graph's repository, must be granted"),
 	memory_recall: GATED("scopedRepoRefusal: the named repository must be granted"),
+	recall_phase_scoped: GATED("scopedRepoRefusal: the named repository must be granted"),
 	memory_search: GATED("scopedRepoRefusal for a named repository; memoryReplyInGrant filters the entries before the reply (derived hits are not yet filtered, RS-07)"),
 	memory_verify: GATED("memoryVerify: the reader's repository must be granted before the index is read"),
 	memory_feedback: GATED("recordRecallFeedback: the writer must hold a memory write grant, and the recall id must have been issued to that writer; any other id answers unknown-recall"),
+	memory_bank_link: GATED("linkBanks: a memory write grant and ownership of from_bank; refused before anything is written"),
+	memory_bank_list: GATED("listTopology: a memory write grant; a non-operator sees only banks it owns or may read"),
 	memory_receipt_verify: GATED("memoryReceiptVerify: the entry's repository must be granted to the reader (canRead) before its content or receipt verdict is returned"),
 	session_context: GATED("scopedRepoRefusal: the named repository must be granted"),
+	context_append: GLOBAL("writes only the caller's own surface and session context window; it names no repository"),
+	context_window: GLOBAL("reads only the caller's own surface and session context window; it names no repository"),
+	context_peek: GATED("followAccess: the target must be live in the caller's own repository-scoped registry view and shadow-granted; every refusal answers the same not-found"),
+	next_action: GATED("nextAction: the named repository must be granted to the caller's surface before any signal is read"),
+	mesh_describe: GLOBAL("static data product metadata; it holds no repository data"),
+	memory_space_describe: GLOBAL("the memory-space registry file beside the server and the bank/space names the code derives from it; configuration metadata, it holds no repository data"),
+	registered_clients_describe: GLOBAL("the client registry file (infra/identity/clients.json): ids, surfaces, verbatim states and delivery kinds; configuration metadata, it holds no repository data"),
+	dataplane_describe: GLOBAL("the data plane's feature descriptions and input schemas; they hold no repository data"),
+	dataplane_get: GATED("FeatureEngine.get and list: a record's repository, and a repository named by the filter, must be granted; a listing is narrowed to granted repositories"),
+	dataplane_act: GATED("FeatureEngine.create and act: the record's repository must be granted before anything runs"),
+	dataplane_query: GATED("FeatureEngine.query: a repository the input names must be granted, and records and events are narrowed to granted repositories"),
 	events_emit: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted"),
 	// phase-G16:begin
 	events_emit_batch: GATED("scopedWriteRefusal on every event of the batch: each named repository, or named graph's repository, must be granted, or the whole batch is refused naming the event"),
@@ -173,7 +196,7 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	coord_handoff: GATED("scopedWriteRefusal: the named repository and any named graph's repository must be granted and agree"),
 	coord_handoff_list: GATED("scopedGraphRefusal: the graph's repository must be granted before its packets are read"),
 	coord_reap_leases: GATED("reapExpiredLeases: reaps granted repositories only; an unnamed reap reaps each granted one in turn"),
-	corpus_status: GATED("corpusStatusReply: refused to a scoped caller, since the status spans every repository"),
+	corpus_status: GATED("corpusStatusReply: refused to a scoped caller unless every repository the status counts is granted, since the status spans every repository"),
 	corpus_ingest: GATED("corpusIngestReply: every repository the ingest writes must be granted"),
 	cross_repo_fanout: GATED("crossRepoFanoutReply: every repository the operation names must be granted to the caller's surface and listed in its session allowlist"),
 	cross_repo_status: GATED("crossRepoStatusReply: the operation is returned only when every repository it names is granted to the caller's surface and session"),
@@ -221,6 +244,7 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	graph_resume: GATED("graphResume: the graph's repository must be granted (scopedGraphRefusal); ids, states, phases and transition numbers only"),
 	// phase-F21:end
 	graph_continuum: GATED("graphContinuum: the graph's repository must be granted (scopedGraphRefusal); node ids, kernel states, refused transitions and store agreement only"),
+	graph_continuum_report: GATED("graphContinuumReport: the graph's repository must be granted (scopedGraphRefusal); refusal counts by code and store agreement over a caller-named window only"),
 	// phase-F22:begin
 	fsm_contract_publish: GATED("fsmContractPublish: operator-only, refused before anything is stored"),
 	fsm_contract_status: GATED("fsmContractStatus: ids, digests and counts of a table the operator named or bound; no repository content"),
@@ -264,11 +288,17 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	warehouse_search: GLOBAL("read-only text search of the derived Databend warehouse; no repository content"),
 	warehouse_coverage: GLOBAL("read-only coverage counts of the derived Databend warehouse; no repository content"),
 	docs_rag_state: GLOBAL("the RAG state machine snapshot; it names no repository"),
+	// insights:begin
+	insight_list: GLOBAL("the insight catalogue: ids, titles and source names; it reads no repository data"),
+	insight_run: GATED("runInsight: authority first, a named repository must be granted, and each source port reads under the caller's own repository and memory-scope grants"),
+	// insights:end
 };
 
 /** The declaration for a REST path, or undefined when the path is not declared (refused to a scoped caller). */
 export function restDeclaration(path: string): Declaration | undefined {
-	return Object.hasOwn(REST_ROUTE_POLICY, path) ? REST_ROUTE_POLICY[path] : undefined;
+	// The one templated route: every insight shares the `/insights/:id` declaration.
+	const key = routeKey(path);
+	return Object.hasOwn(REST_ROUTE_POLICY, key) ? REST_ROUTE_POLICY[key] : undefined;
 }
 
 /** The declaration for a tool name, or undefined when the tool is not declared (refused to a scoped caller). */

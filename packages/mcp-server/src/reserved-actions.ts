@@ -48,8 +48,8 @@ import { DRILL_DIVERGENCE_ACTION } from "./drills.ts";
 import { EVENT_GATE_ACTION } from "./event-gate.ts";
 import { EVENT_SCHEMA_ACTION } from "./event-schema.ts";
 import { PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EXPIRED_ACTION, PHASE_STAGED_ACTION } from "./steering-phase.ts";
-import { HUDDLE_CLOSED_ACTION, HUDDLE_HELD_ACTION, HUDDLE_OPENED_ACTION, HUDDLE_TURN_ACTION } from "./huddle.ts";
-import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_WAKE_ACTION } from "./room-record.ts";
+import { HUDDLE_CLOSED_ACTION, HUDDLE_HELD_ACTION, HUDDLE_OPENED_ACTION, HUDDLE_TURN_ACTION, HUDDLE_WAKE_ACTION } from "./huddle.ts";
+import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_WAKE_ACTION, ROOM_WATCH_ACTION, ROOM_WATCHED_ACTION } from "./room-record.ts";
 
 export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	// A huddle's state is read from these notes alone (v1.20 HC-30).
@@ -57,6 +57,7 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	HUDDLE_TURN_ACTION,
 	HUDDLE_HELD_ACTION,
 	HUDDLE_CLOSED_ACTION,
+	HUDDLE_WAKE_ACTION,
 	ANCHOR_SIGNER_ROTATE_ACTION,
 	EVENT_ACK_ACTION,
 	CONSUMER_CHECKPOINT_ACTION,
@@ -123,7 +124,18 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	ROOM_POST_ACTION,
 	ROOM_POST_FAILED_ACTION,
 	ROOM_WAKE_ACTION,
+	ROOM_WATCH_ACTION,
+	ROOM_WATCHED_ACTION,
 	ROOM_MESSAGE_ACTION,
+	// Client doors never carry the anchor job's notes: run sealing and forget commitments read them as on-chain proof.
+	"anchor",
+	// The data plane's flag evidence (CF-SUBSTRATE-02) and writer evidence (CF-SUBSTRATE-01): the server's own counts.
+	"substrate.flag.comparison",
+	"substrate.authority.write",
+	// The data plane's server-written notes: a court ruling hint, a loop checkpoint segment and a dependency notice.
+	"court.ruled",
+	"loops.checkpoint.segment",
+	"loops.dependency.notice",
 ]);
 
 /**

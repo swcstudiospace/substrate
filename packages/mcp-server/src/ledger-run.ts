@@ -3,6 +3,7 @@
  * The `substrate ledger` runner (`index-sweep-run.ts` precedent, uplift-3 N6).
  *
  *   bun packages/mcp-server/src/ledger-run.ts coverage [--json]
+ *   bun packages/mcp-server/src/ledger-run.ts hour-leaves <YYYY-MM-DDTHH:00:00Z>
  *   bun packages/mcp-server/src/ledger-run.ts archive [--until YYYY-MM-DD] [--out DIR] [--page-size N] [--json]
  *   bun packages/mcp-server/src/ledger-run.ts verify-archive <dir> [--day YYYY-MM-DD] [--json]
  *
@@ -12,6 +13,8 @@
  *
  * `coverage` prints the anchor's coverage and exits 2 when more eligible
  * hours are uncovered than `SUBSTRATE_LEDGER_MAX_UNCOVERED_HOURS` allows.
+ * `hour-leaves` prints the hour's member event hashes, exactly as the anchor
+ * job reads them, and their RFC 6962 root, for checking an anchor independently.
  * `archive` first resends any `note-pending-<day>.json` left by an earlier run,
  * then writes every closed day up to `--until` (yesterday by default) that has
  * no manifest yet into `--out` (or `SUBSTRATE_LEDGER_ARCHIVE_DIR`) and records
@@ -27,7 +30,9 @@
  * unless `SUBSTRATE_LEDGER_ARCHIVE_ALLOW_ROOTFS=1` — the disk floor, an
  * uncovered-hours breach, a verify mismatch).
  */
+import { merkleRootHex } from "@substrate/ledger";
 import { loadConfig } from "./config.ts";
+import { envFlag } from "./env-flag.ts";
 import { GreptimeClient } from "./greptime.ts";
 import {
 	ArchiveRefused,
@@ -104,6 +109,17 @@ if (command.command === "coverage") {
 	}
 }
 
+if (command.command === "hour-leaves") {
+	try {
+		const leaves = (await greptime.hourLeaves(Date.parse(command.hour))).map((leaf) => leaf.hash);
+		process.stdout.write(`${JSON.stringify({ hour: command.hour, count: leaves.length, root: merkleRootHex(leaves), leaves })}\n`);
+		process.exit(0);
+	} catch (cause) {
+		process.stderr.write(`[ledger] hour-leaves failed: ${reasonOf(cause)}\n`);
+		process.exit(1);
+	}
+}
+
 // export-period / verify-period: one UTC day through the archive bucket's ports, resolved and refused by periodPorts.
 if (command.command === "export-period" || command.command === "verify-period") {
 	const period = periodPorts(
@@ -141,7 +157,7 @@ const releaseSha = releaseShaOf(process.cwd());
 const floorRaw = process.env.SUBSTRATE_DEPLOY_MIN_FREE_GB?.trim() ?? "";
 const minFreeGb = /^\d{1,4}$/.test(floorRaw) ? Number(floorRaw) : undefined;
 // A deliberate local test on a one-disk machine; the unit never sets it.
-const allowRootfs = /^(1|true|yes)$/i.test(process.env.SUBSTRATE_LEDGER_ARCHIVE_ALLOW_ROOTFS?.trim() ?? "");
+const allowRootfs = envFlag(process.env.SUBSTRATE_LEDGER_ARCHIVE_ALLOW_ROOTFS);
 const emitNote = (input: EventInput): Promise<NoteOutcome> => substrate.emit(input);
 let code = 0;
 // Days archived earlier whose note the ledger refused: sent again before

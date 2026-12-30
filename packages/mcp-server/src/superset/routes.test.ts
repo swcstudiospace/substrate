@@ -2,7 +2,8 @@
 import type { AddressInfo } from "node:net";
 import { afterAll, describe, expect, test } from "bun:test";
 import { FABRIC_OUTBOX_DEPTH_METRIC, PLANE_BREAKER_METRIC } from "@substrate/observability";
-import { ConfigError, loadConfig } from "../config.ts";
+import { loadConfig } from "../config.ts";
+import { ConfigError } from "../config-error.ts";
 import { createObservability } from "../observe.ts";
 import { createHttpServer } from "../server.ts";
 import { Substrate } from "../service.ts";
@@ -53,7 +54,8 @@ describe("the flag", () => {
 		expect(loadConfig(on).superset?.url).toBe("https://s.example");
 		for (const name of ["SUBSTRATE_SUPERSET_URL", "SUBSTRATE_SUPERSET_USER", "SUBSTRATE_SUPERSET_PASSWORD"]) expect(() => loadConfig({ ...on, [name]: "" })).toThrow(ConfigError);
 		expect(() => loadConfig({ ...on, SUBSTRATE_SUPERSET_URL: "http://hunter2.example" })).toThrow(/^SUBSTRATE_SUPERSET_URL must be/);
-		expect(loadConfig({ ...on, SUBSTRATE_SUPERSET: "true" }).superset).toBeNull();
+		expect(loadConfig({ ...on, SUBSTRATE_SUPERSET: "enabled" }).superset).toBeNull();
+		expect(loadConfig({ ...on, SUBSTRATE_SUPERSET: "true" }).superset?.url).toBe("https://s.example");
 		// Credentials are verbatim: whitespace is part of the password, not trimmed away.
 		expect(loadConfig({ ...on, SUBSTRATE_SUPERSET_PASSWORD: " hunter2 " }).superset?.password).toBe(" hunter2 ");
 	});

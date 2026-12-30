@@ -76,7 +76,7 @@ export function isGraphMode(mode: LightragQueryMode): boolean {
  */
 export function lightragOp(method: string, url: string): string {
 	const path = url.replace(/^[a-z]+:\/\/[^/]+/i, "").replace(/\?.*$/, "");
-	if (path === "/query") return "query";
+	if (path === "/query" || path === "/query/data") return "query";
 	if (path === "/health") return "health";
 	if (path === "/documents/upload" || path === "/documents/text" || path === "/documents/texts") return "upload";
 	if (path === "/documents/scan") return "scan";
@@ -1182,7 +1182,7 @@ export async function probeLightrag(
 export const LIGHTRAG_SNIPPET_CAP = 1200;
 
 export type LightragToolOutcome =
-	| { ok: true; chunks: RagLightragChunk[]; mode: LightragQueryMode; fingerprint?: LightragQueryFingerprint }
+	| { ok: true; chunks: RagLightragChunk[]; mode: LightragQueryMode; fingerprint?: LightragQueryFingerprint; /** Why the answer is partial, when it is (the document index without its semantic ranking). */ partial?: string }
 	| { ok: false; reason: string; detail?: string; fingerprint?: LightragQueryFingerprint; timedOut?: boolean };
 
 /** E25: provenance counts of one successful tool query, for the fabric's recall rules. */

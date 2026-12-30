@@ -140,7 +140,35 @@ describe("ingestStateReflectDocument", () => {
 		expect(store.current.last_good_state_reflect?.track_id).toBe("trk-2");
 	});
 
-	test("409 while the pipeline is busy fails without a second upload and keeps last-good", async () => {
+	test("409 with a busy delete waits, deletes again and uploads once the delete lands", async () => {
+		const calls: string[] = [];
+		const waits: number[] = [];
+		let uploads = 0;
+		let deletes = 0;
+		const fetch = fakeFetch(
+			{
+				"/documents/upload": () => {
+					uploads += 1;
+					return uploads < 3 ? Response.json({ detail: "same name" }, { status: 409 }) : Response.json({ status: "success", track_id: "trk-1" });
+				},
+				"/documents/paginated": listing([{ id: "doc-state", file_path: "STATE.md" }]),
+				"/documents/delete_document": () => {
+					deletes += 1;
+					return Response.json({ status: deletes === 1 ? "busy" : "deletion_started" });
+				},
+				"/documents/track_status/trk-1": okTrack(["doc-1"]),
+				"/documents/scan": okScan,
+				"/documents/pipeline_status": idlePipeline,
+			},
+			calls,
+		);
+		const outcome = await ingestStateReflectDocument(CONFIG, doc(), fetch, memoryStore(), { ...opts, sleep: async (ms) => void waits.push(ms) });
+		expect(outcome).toEqual({ ok: true, track_id: "trk-1", doc_ids: ["doc-1"] });
+		expect(deletes).toBe(2);
+		expect(waits.length).toBeGreaterThan(0);
+	});
+
+	test("409 while the pipeline stays busy gives up after bounded waits, marked busy, and keeps last-good", async () => {
 		const calls: string[] = [];
 		const fetch = fakeFetch(
 			{
@@ -150,16 +178,42 @@ describe("ingestStateReflectDocument", () => {
 			},
 			calls,
 		);
+		const waits: number[] = [];
+		const outcome = await ingestStateReflectDocument(CONFIG, doc(), fetch, memoryStore(), { ...opts, sleep: async (ms) => void waits.push(ms) });
+		expect(outcome).toMatchObject({ ok: false, reason: expect.stringContaining("busy"), busy: true, last_good: null });
+		expect(calls.filter((call) => call === "POST /documents/upload")).toHaveLength(waits.length + 1);
+		expect(waits.reduce((total, ms) => total + ms, 0)).toBeLessThanOrEqual(60_000);
+	});
+
+	test("a 409 with nothing listed is a busy pipeline: the same document is uploaded again after a wait", async () => {
+		const calls: string[] = [];
+		let uploads = 0;
+		const fetch = fakeFetch(
+			{
+				"/documents/upload": () => {
+					uploads += 1;
+					return uploads === 1 ? Response.json({ detail: "pipeline busy" }, { status: 409 }) : Response.json({ status: "success", track_id: "trk-1" });
+				},
+				"/documents/paginated": listing([]),
+				"/documents/track_status/trk-1": okTrack(["doc-1"]),
+				"/documents/scan": okScan,
+				"/documents/pipeline_status": idlePipeline,
+			},
+			calls,
+		);
 		const outcome = await ingestStateReflectDocument(CONFIG, doc(), fetch, memoryStore(), opts);
-		expect(outcome).toMatchObject({ ok: false, reason: expect.stringContaining("busy"), last_good: null });
-		expect(calls.filter((call) => call === "POST /documents/upload")).toHaveLength(1);
+		expect(outcome).toEqual({ ok: true, track_id: "trk-1", doc_ids: ["doc-1"] });
+		expect(calls).not.toContain("DELETE /documents/delete_document");
 	});
 
 	test("409 with nothing listed under the name deletes nothing", async () => {
 		const calls: string[] = [];
-		const fetch = fakeFetch({ "/documents/upload": () => Response.json({ detail: "same name" }, { status: 409 }), "/documents/paginated": listing([]) }, calls);
+		const fetch = fakeFetch({ "/documents/upload": () => Response.json({ detail: "same name" }, { status: 409 }), "/documents/paginated": listing([]), "/documents/pipeline_status": idlePipeline }, calls);
 		const outcome = await ingestStateReflectDocument(CONFIG, doc(), fetch, memoryStore(), opts);
 		expect(outcome).toMatchObject({ ok: false, reason: expect.stringContaining("409") });
+		// An idle pipeline that refuses twice is a conflict, not a wait: nothing is left pending.
+		expect(outcome).not.toHaveProperty("busy");
+		expect(calls.filter((call) => call === "POST /documents/upload")).toHaveLength(2);
 		expect(calls).not.toContain("DELETE /documents/delete_document");
 	});
 

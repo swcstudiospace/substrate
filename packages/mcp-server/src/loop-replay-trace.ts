@@ -9,6 +9,7 @@
  * Pure: events in, replay out. The service reads the ledger and the checkpoint; the cross-check of a checkpoint against the replay lives here so it is testable without either.
  */
 import { createHash } from "node:crypto";
+import { envFlag } from "./env-flag.ts";
 import { isLoopPhaseState, isValidTransition } from "./loop-phase-states.ts";
 
 export interface ReplayInput {
@@ -131,9 +132,9 @@ export function checkCheckpoint(events: readonly ReplayInput[], checkpoint: { st
 	return { through_seq: checkpoint.cursor, matches: differing.length === 0, differing: differing.slice(0, 20) };
 }
 
-/** `SUBSTRATE_LOOP_REPLAY`: off unless exactly `on`. */
+/** `SUBSTRATE_LOOP_REPLAY`: on for `1`, `true`, `yes` or `on` (any case); off otherwise. */
 export function loopReplayFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 export const REPLAY_PAGE_DEFAULT = 50;

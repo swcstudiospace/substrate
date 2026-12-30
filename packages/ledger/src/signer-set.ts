@@ -24,8 +24,8 @@ export const ROTATION_MAX_BACKDATE_MS = 24 * 3_600_000;
 export const ROTATION_MAX_FUTURE_MS = 30 * 24 * 3_600_000;
 
 const BASE58_PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: rejects C0 control characters and DEL in untrusted signer-set labels
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+// Rejects C0 control characters and DEL in untrusted signer-set labels: Unicode Cc without C1.
+const CONTROL_CHARS = /[^\P{Cc}\x80-\x9f]/u;
 const EVENT_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
 export type SignerSetRule =
@@ -212,12 +212,12 @@ export interface RotationPayload {
 /**
  * Validate a rotation payload. Throws `SignerSetError`; returns a fresh object in declared key order.
  * A payload read back from the ledger carries the reserved `_ik` key when it was written under an
- * idempotency mode; pass `stored: true` to drop it. A writer's payload never carries it.
+ * idempotency mode, and `substrate_writer` when the server stamped its writer; pass `stored: true` to drop them.
  */
 export function parseRotationPayload(input: unknown, options: { stored?: boolean } = {}): RotationPayload {
 	let value = input;
-	if (options.stored && isPlainObject(value) && Object.hasOwn(value, "_ik")) {
-		const { _ik: _dropped, ...rest } = value;
+	if (options.stored && isPlainObject(value)) {
+		const { _ik: _key, substrate_writer: _writer, ...rest } = value;
 		value = rest;
 	}
 	if (!isPlainObject(value)) throw new SignerSetError("not_object", "payload", "must be a JSON object");

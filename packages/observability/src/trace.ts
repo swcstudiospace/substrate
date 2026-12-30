@@ -143,6 +143,8 @@ export class Tracer {
 			parent?: SpanContext | null;
 			/** When the work began, for a span recorded after the fact. Default: now. */
 			startEpochMs?: number;
+			/** Overrides the inherited or ratio decision; an unsampled span and its children are never exported. */
+			sampled?: boolean;
 		} = {},
 	): Span {
 		const parent = options.parent ?? null;
@@ -150,7 +152,7 @@ export class Tracer {
 		const context: SpanContext = {
 			traceId,
 			spanId: newSpanId(this.random),
-			sampled: parent ? parent.sampled : shouldSample(traceId, this.sampleRatio),
+			sampled: options.sampled ?? (parent ? parent.sampled : shouldSample(traceId, this.sampleRatio)),
 		};
 
 		const record: SpanRecord = {

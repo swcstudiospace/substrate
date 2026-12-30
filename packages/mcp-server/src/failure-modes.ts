@@ -13,6 +13,7 @@
  * Pure: the input check, the distillation, the fold and the pre-flight.
  */
 import { createHash } from "node:crypto";
+import { envFlag } from "./env-flag.ts";
 import { contentWords, jaccard } from "./gate-precedent.ts";
 import { redact } from "./redact.ts";
 
@@ -21,9 +22,9 @@ export const FAILURE_SESSION = "failure-library";
 export const FAILURE_WINDOW = 500;
 export const FAILURE_MESSAGE_MAX = 240;
 
-/** `SUBSTRATE_FAILURE_MODES`: off unless exactly `on`. */
+/** `SUBSTRATE_FAILURE_MODES`: off unless a truthy switch (1, true, yes, on). */
 export function failureModesFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 export const FAILURE_CLASSES = ["budget", "churn", "conflict", "gate-fail", "infra", "other", "spec", "stall"] as const;

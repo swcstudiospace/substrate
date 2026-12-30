@@ -21,6 +21,8 @@ export interface ObservabilityConfig {
 	sampleRatio: number;
 	maxSpans: number;
 	slo: SloOverrides;
+	/** The rolling window the ratio objectives are judged over (`SUBSTRATE_SLO_WINDOW_S`), seconds; 0 judges the cumulative totals. */
+	sloWindowS: number;
 	/**
 	 * The index volume's size in bytes (`SUBSTRATE_INDEX_VOLUME_BYTES`, uplift-3
 	 * N2), the ceiling the capacity runway counts down to; `null` when unset or
@@ -115,6 +117,8 @@ export function loadObservabilityConfig(
 			publishRatio: optionalNumber(env.SUBSTRATE_SLO_PUBLISH_RATIO),
 			// phase-G20:end
 		},
+		// An empty assignment, as `.env.example` lists names, is unset rather than 0.
+		sloWindowS: numberOr(env.SUBSTRATE_SLO_WINDOW_S?.trim() || undefined, 86_400),
 		indexVolumeBytes: volume !== undefined && volume > 0 ? Math.floor(volume) : null,
 	};
 }

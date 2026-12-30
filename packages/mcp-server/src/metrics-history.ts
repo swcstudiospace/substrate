@@ -53,7 +53,7 @@ import {
 	type MetricRegistry,
 	type MetricSnapshot,
 } from "@substrate/observability";
-import type { MetricsHistorySeriesMode, MetricsHistorySettings } from "./config.ts";
+import type { MetricsHistorySeriesMode, MetricsHistorySettings } from "./ledger-settings.ts";
 import type { GreptimeClient, MetricHistoryPoint } from "./greptime.ts";
 import { TRANSITION_OUTCOMES } from "./planning/telemetry.ts";
 import { SURFACES } from "./types.ts";

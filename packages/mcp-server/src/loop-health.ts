@@ -17,6 +17,8 @@
  * Pure: the clock is an argument, nothing here reads or writes anything.
  */
 import { extractUsage } from "@substrate/observability";
+import { envFlag } from "./env-flag.ts";
+import { isGuestSurface } from "./types.ts";
 
 export const LOOP_HEALTH_DEFAULTS = { maxIterations: 5, churnLimit: 3, stallS: 3600 } as const;
 export const HALT_ADVISED_ACTION = "loop.halt.advised";
@@ -47,7 +49,8 @@ export interface UsageSample {
 
 /** A usage sample from an event row, or null when the event carries no usage. */
 export function usageSampleOf(event: { surface: string; payload?: Record<string, unknown> | undefined }): UsageSample | null {
-	const usage = extractUsage(event.payload);
+	// A guest's numbers are its own claim: they are not our spend.
+	const usage = isGuestSurface(event.surface) ? null : extractUsage(event.payload);
 	if (usage === null) return null;
 	const node = event.payload?.["node_id"];
 	return { surface: event.surface, nodeId: typeof node === "string" && node.length > 0 ? node : null, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, costUsd: usage.costUsd };
@@ -181,7 +184,7 @@ export function foldLoopHealth(graphId: string, transitions: readonly HealthTran
 	return { graph_id: graphId, convergence: verdict.convergence, halt: verdict.halt, nodes: list, totals, spend, spend_by_surface: bySurface, policy };
 }
 
-function judge(nodes: readonly NodeHealth[], idleMs: number | null, policy: HealthPolicy): Pick<LoopHealth, "convergence" | "halt"> {
+export function judge(nodes: readonly NodeHealth[], idleMs: number | null, policy: HealthPolicy): Pick<LoopHealth, "convergence" | "halt"> {
 	const none = { advised: false, reason: null, node_id: null };
 	if (nodes.length === 0) return { convergence: "empty", halt: none };
 	const open = nodes.filter((node) => !node.landed);
@@ -256,7 +259,7 @@ export interface LoopHealthSettings {
 export function loopHealthFromEnv(env: Record<string, string | undefined> = process.env): LoopHealthSettings {
 	const num = (raw: string | undefined): number | undefined => (raw === undefined || raw.trim() === "" ? undefined : Number(raw.trim()));
 	return {
-		enabled: (env.SUBSTRATE_LOOP_HEALTH?.trim().toLowerCase() ?? "") === "on",
+		enabled: envFlag(env.SUBSTRATE_LOOP_HEALTH),
 		policy: policyFrom({ maxIterations: num(env.SUBSTRATE_LOOP_HEALTH_MAX_ITERATIONS) as number, churnLimit: num(env.SUBSTRATE_LOOP_HEALTH_CHURN_LIMIT) as number, stallS: num(env.SUBSTRATE_LOOP_HEALTH_STALL_S) as number }),
 	};
 }

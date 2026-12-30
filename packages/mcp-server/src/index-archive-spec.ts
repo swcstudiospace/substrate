@@ -35,7 +35,8 @@
  */
 import { createHash } from "node:crypto";
 
-export type ColumnType = "text" | "int" | "smallint" | "bigint" | "bool" | "timestamptz" | "jsonb";
+/** `text[]` is archived as Postgres's array literal (`{a,b}`); `jsonb` as its text form. */
+export type ColumnType = "text" | "int" | "smallint" | "bigint" | "bool" | "float8" | "timestamptz" | "jsonb" | "text[]";
 
 export interface ArchiveColumn {
 	name: string;
@@ -254,6 +255,23 @@ export const ARCHIVE_TABLES: readonly ArchiveTableSpec[] = [
 		placeholders: {},
 		hasEntryHash: false,
 	},
+	// Bank registrations are the ownership record of a name: a restore without them would leave every repo and topic name free to claim.
+	{
+		name: "memory_banks",
+		columns: [text("bank"), text("kind"), text("repo"), text("mission"), { name: "readers", type: "text[]" }, text("created_by"), ts("created_at")],
+		key: ["bank"],
+		withheld: [],
+		placeholders: {},
+		hasEntryHash: false,
+	},
+	{
+		name: "memory_bank_edges",
+		columns: [text("from_bank"), text("to_bank"), text("kind"), { name: "weight", type: "float8" }, text("evidence_ref"), text("created_by"), { name: "by_operator", type: "bool" }, ts("created_at")],
+		key: ["from_bank", "to_bank", "kind"],
+		withheld: [],
+		placeholders: {},
+		hasEntryHash: false,
+	},
 ];
 
 const BY_NAME: ReadonlyMap<string, ArchiveTableSpec> = new Map(ARCHIVE_TABLES.map((spec) => [spec.name, spec]));
@@ -329,8 +347,10 @@ export function coerceRow(spec: ArchiveTableSpec, record: unknown): CoercedRow {
 			continue;
 		}
 		const fine =
-			column.type === "text"
+			column.type === "text" || column.type === "text[]"
 				? typeof value === "string"
+				: column.type === "float8"
+				? typeof value === "number" && Number.isFinite(value)
 				: column.type === "int" || column.type === "smallint"
 					? typeof value === "number" && Number.isSafeInteger(value)
 					: column.type === "bool"

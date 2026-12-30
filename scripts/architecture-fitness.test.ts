@@ -5,17 +5,23 @@
  * a listed violation that no longer exists, so the lists only shrink.
  *
  * R1  Planes do not import cognition modules (`anda/`, `anda-*`, `memory-*`,
- *     `brief*`). The Anda plane is the cognition adapter, so it may import only
- *     the port contract and the FSM types.
+ *     `brief*`). The Anda plane (`anda.ts`, `anda-brain.ts`) is the cognition
+ *     adapter, so it may import only the port contract and the FSM types.
  * R2  The CLI does not import mcp-server internals. Existing violations are
  *     listed as debt; new ones fail.
  * R3  A source file that calls `fetch` (or an injected `fetchImpl`) bounds the
  *     call in the same file with `AbortSignal.timeout`, `AbortController`, or
  *     `withDeadline`. Pass-through wrappers whose caller supplies the bound are
  *     listed with their reason.
- * R4  `xstate` (and `@xstate/*`) is UI-only (ADR 0025, XFD-51/XFD-58): any
- *     statically known import outside a future `packages/ui/**` package
- *     fails in any JS/TS source (`.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/
+ * R4  `xstate` (and `@xstate/*`) is confined to its two homes (ADR 0025,
+ *     XFD-51/XFD-58, as narrowed by ADR 0028 for the vendored continuum
+ *     kernel): any statically known import outside `packages/ui/**` and
+ *     the kernel's own `packages/continuum-kernel/src/**`,
+ *     `packages/continuum-kernel/test/**` and
+ *     `packages/continuum-kernel/package.json` (exempted by `isXstateHome`;
+ *     pinned by the "R4 planted: only the continuum kernel's src, test and
+ *     manifest may use xstate; the rest of its tree, its consumers and
+ *     look-alike packages may not" test) fails in any JS/TS source (`.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/
  *     `.mjs`/`.cjs`/`.d.ts`, test files included) anywhere in the tree —
  *     `packages/`, `scripts/`, `tools/`, the repo root, any other
  *     top-level package, and hidden (dot-prefixed) directories — except
@@ -26,7 +32,7 @@
  *     `overrides`, `pnpm.overrides`, `resolutions`, `catalog`, `catalogs`,
  *     `workspaces.catalog(s)`) of any `package.json` in the tree, or in
  *     `catalog`/`catalogs`/`overrides` of any `pnpm-workspace.yaml`,
- *     outside `packages/ui/`. Statically known covers
+ *     outside the two homes. Statically known covers
  *     literal/concatenated/template specifiers, specifiers held by an
  *     in-scope `const` or never-reassigned `let`/`var`, unshadowed
  *     `require` (including `const`/`let` aliases of it), and direct
@@ -35,8 +41,8 @@
  *     through another module is not tracked). It does not cover
  *     parameter-derived, reassigned, or otherwise computed/member-expression
  *     specifiers, so R4 is a gate on statically resolvable forms, not a
- *     proof against deliberately obfuscated dynamic loading. The allowlist
- *     is empty: no UI package exists yet, so the count is zero.
+ *     proof against deliberately obfuscated dynamic loading. Outside the
+ *     two homes the count is zero: no UI package exists yet.
  *
  * R5  A plane implementation file lives in `packages/mcp-server/src/planes/`.
  *     "Plane implementation" is anchored to the `DataPlane` contract in
@@ -108,7 +114,7 @@ function tryRealpath(path: string): string | undefined {
 function realSeenKey(path: string, real: string): string {
 	const rel = relPath(path);
 	const normalized = path.split("\\").join("/");
-	const allowed = rel.startsWith("..") ? /\/packages\/(ui|continuum-kernel)(\/|$)/.test(normalized) : isXstateHome(rel);
+	const allowed = rel.startsWith("..") ? XSTATE_HOME_ANYWHERE.test(normalized) : isXstateHome(rel);
 	return `${real}\0${allowed}`;
 }
 
@@ -222,10 +228,18 @@ function isXStateSpecifier(spec: string): boolean {
 	return false;
 }
 
-/** Where XState may live: `packages/ui/**` (ADR 0025; no such package yet) and the vendored continuum kernel (ADR 0028). */
+/**
+ * Where XState may live: `packages/ui/**` (ADR 0025; no such package yet) and the vendored continuum kernel's
+ * `src/`, `test/` and `package.json` (ADR 0028). Anything else under `packages/continuum-kernel/` is not a home.
+ */
+const XSTATE_HOME_BODY = String.raw`packages\/(?:ui(?:\/|$)|continuum-kernel\/(?:(?:src|test)(?:\/|$)|package\.json$))`;
+const XSTATE_HOME = new RegExp(`^${XSTATE_HOME_BODY}`);
+/** The same homes matched anywhere in an absolute path, for logical paths that resolve outside the root. */
+const XSTATE_HOME_ANYWHERE = new RegExp(String.raw`\/${XSTATE_HOME_BODY}`);
+
 function isXstateHome(rel: string): boolean {
 	const normalized = rel.split("\\").join("/").replace(/^\.\//, "");
-	return /^packages\/(ui|continuum-kernel)(\/|$)/.test(normalized);
+	return XSTATE_HOME.test(normalized);
 }
 
 /**
@@ -986,7 +1000,11 @@ describe("architecture fitness", () => {
 				if (/^\.\.\/(anda\/|anda-|memory-|brief)/.test(spec)) found.push(`${relPath(file)} -> ${spec}`);
 			}
 		}
-		const allowed = ["packages/mcp-server/src/planes/anda.ts -> ../anda/fsm.ts", "packages/mcp-server/src/planes/anda.ts -> ../anda/port.ts"];
+		const allowed = [
+			"packages/mcp-server/src/planes/anda-brain.ts -> ../anda/port.ts",
+			"packages/mcp-server/src/planes/anda.ts -> ../anda/fsm.ts",
+			"packages/mcp-server/src/planes/anda.ts -> ../anda/port.ts",
+		];
 		expect(sortedUnique(found)).toEqual(sortedUnique(allowed));
 	});
 
@@ -1011,7 +1029,7 @@ describe("architecture fitness", () => {
 			"packages/cli/src/index.ts -> ../../mcp-server/src/blob-store.ts",
 			"packages/cli/src/lessons.ts -> ../../mcp-server/src/lesson-content.ts",
 			"packages/cli/src/lessons.ts -> ../../mcp-server/src/redact.ts",
-			"packages/cli/src/migration-health.ts -> ../../mcp-server/src/index-store.ts",
+			"packages/cli/src/migration-health.ts -> ../../mcp-server/src/index-migrations.ts",
 			"packages/cli/src/migration-health.ts -> ../../mcp-server/src/migration-health.ts",
 			"packages/cli/src/session/checkpoint.ts -> ../../../mcp-server/src/session-events.ts",
 			"packages/cli/src/session/client.ts -> ../../../mcp-server/src/redact.ts",
@@ -1076,20 +1094,32 @@ describe("architecture fitness", () => {
 		expect(sortedUnique(found)).toEqual(sortedUnique(debt));
 	});
 
-	test("R4 planted: the continuum kernel may use xstate; its consumers and look-alike packages may not", () => {
+	test("R4 planted: only the continuum kernel's src, test and manifest may use xstate; the rest of its tree, its consumers and look-alike packages may not", () => {
 		const specs = ["xstate"];
 		expect(xstateImportViolations([
 			{ rel: "packages/continuum-kernel/src/x.ts", specs },
+			{ rel: "packages/continuum-kernel/test/x.test.ts", specs },
+			{ rel: "packages/continuum-kernel/server/x.ts", specs },
+			{ rel: "packages/continuum-kernel/x.ts", specs },
+			{ rel: "packages/continuum-kernel/srcx/x.ts", specs },
 			{ rel: "packages/continuum-kernel-extra/src/x.ts", specs },
 			{ rel: "packages/mcp-server/src/gpc/x.ts", specs },
-		])).toEqual(["packages/continuum-kernel-extra/src/x.ts -> xstate", "packages/mcp-server/src/gpc/x.ts -> xstate"]);
+		])).toEqual([
+			"packages/continuum-kernel-extra/src/x.ts -> xstate",
+			"packages/continuum-kernel/server/x.ts -> xstate",
+			"packages/continuum-kernel/srcx/x.ts -> xstate",
+			"packages/continuum-kernel/x.ts -> xstate",
+			"packages/mcp-server/src/gpc/x.ts -> xstate",
+		]);
 		const manifest = { dependencies: { xstate: "5.33.5" } };
 		const found = xstateDependencyViolations([
 			{ rel: "packages/continuum-kernel/package.json", manifest },
+			{ rel: "packages/continuum-kernel/server/package.json", manifest },
 			{ rel: "packages/mcp-server/package.json", manifest },
 		]);
-		expect(found).toHaveLength(1);
-		expect(found[0]).toContain("packages/mcp-server/package.json");
+		expect(found).toHaveLength(2);
+		expect(found[0]).toContain("packages/continuum-kernel/server/package.json");
+		expect(found[1]).toContain("packages/mcp-server/package.json");
 	});
 
 	test("R4: no xstate import outside XState's homes in any JS/TS source in the tree (empty allowlist)", () => {

@@ -131,7 +131,7 @@ export async function emitRetainWarning(
  * subject — kinds stay separate, so a fact never shares a document with a
  * warning), while subject-less appends keep the idempotency key.
  */
-export function retainDocumentId(entry: MemoryEntry, idempotencyKey: string): string {
+export function retainDocumentId(entry: Pick<MemoryEntry, "subject" | "scope"> & { kind: unknown }, idempotencyKey: string): string {
 	const subject = typeof entry.subject === "string" && entry.subject.length > 0 ? entry.subject : undefined;
 	if (subject === undefined) return idempotencyKey;
 	return `subj_${sha256Hex(canonicalJson({ scope: entry.scope, kind: entry.kind, subject })).slice(0, 32)}`;
@@ -170,6 +170,8 @@ export interface RetainTarget {
 	source?: string;
 }
 
+const nonEmpty = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined);
+
 /**
  * Forward one accepted write. Unaccepted, unverified, or unconfigured writes
  * forward nothing and warn nothing — the gate owns that trail. Everything
@@ -189,7 +191,7 @@ export async function forwardRetain(
 		return { forwarded: false, bank: "", document_id: "", reason: HINDSIGHT_NOT_CONFIGURED };
 	}
 	const sessionId = typeof request.session_id === "string" && request.session_id.length > 0 ? request.session_id : undefined;
-	const source = typeof request.source_event === "string" && request.source_event.length > 0 ? request.source_event : undefined;
+	const source = nonEmpty(request.source_event) ?? nonEmpty(entry.source_event);
 	return forwardEntry(deps, deps.config, {
 		entry,
 		writer: result.writer,
@@ -215,7 +217,7 @@ export async function replayRetain(
 	if (!deps.config) {
 		return { forwarded: false, bank: target.bank, document_id: target.documentId, reason: HINDSIGHT_NOT_CONFIGURED };
 	}
-	const source = typeof target.entry.source_event === "string" && target.entry.source_event.length > 0 ? target.entry.source_event : undefined;
+	const source = nonEmpty(target.entry.source_event);
 	return forwardEntry(deps, deps.config, { ...target, ...(source !== undefined ? { source } : {}) });
 }
 

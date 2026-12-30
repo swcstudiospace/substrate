@@ -81,6 +81,7 @@ describe("classify", () => {
 	test("an excluded directory anywhere in the path removes the file, whatever its name", () => {
 		const excluded = [
 			"node_modules",
+			".wt",
 			".git",
 			"dist",
 			"build",

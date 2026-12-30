@@ -1,0 +1,4 @@
+target/
+hour.json
+proof.json
+!program/tests/fixtures/proof.json

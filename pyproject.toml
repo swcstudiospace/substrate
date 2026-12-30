@@ -3,3 +3,21 @@
 # (root `test:py`) resolve both packages. Single-package runs keep using
 # their own pyproject (closest ini wins), so this changes nothing for them.
 pythonpath = ["packages/miner/src", "packages/dispatcher/src"]
+
+[tool.ruff]
+line-length = 200
+# Both packages require Python 3.11; this file has no [project] table to infer it from.
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "BLE", "S", "UP", "SIM", "ASYNC"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S"]
+"**/test_*.py" = ["S"]
+
+[tool.mypy]
+strict = true
+mypy_path = "packages/miner/src:packages/dispatcher/src"
+packages = ["substrate_miner", "substrate_dispatcher"]

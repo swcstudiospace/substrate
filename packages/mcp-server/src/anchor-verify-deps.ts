@@ -49,30 +49,42 @@ import {
 	ANCHOR_SIGNER_ROTATE_ACTION,
 	parseSignerSet,
 	signerSetFromRotationEvents,
+	hourEnd,
+	hourIso,
+	parseMemo,
+	type EvmRpc,
 	type Rpc,
 	type RotationEventInput,
 	type SignerSet,
 } from "@substrate/ledger";
 import { DEVNET_GENESIS_HASH } from "./anchor.ts";
+import { combineAnchorVerdicts } from "./anchor-quorum.ts";
+import { guardChain, verifyEvmAnchor, type EvmAnchorConfig } from "./evm-anchor.ts";
+import type { PlaneBreaker } from "./planes/plane-kit.ts";
 import {
 	CheckpointVerifyError,
 	DEFAULT_ANCHOR_LAG_MS,
 	DEFAULT_MAX_LEAVES,
 	verifyCheckpoint,
 	verifyEventAnchor,
+	type AnchorChains,
 	type AnchorTransactionRead,
 	type CheckpointEvidence,
 	type CheckpointEventRecord,
 	type CheckpointVerifyDeps,
 	type CheckpointVerifyResult,
+	type CheckpointVerifyStatus,
 	type EventAnchorResult,
+	type SoonChainEvidence,
+	type ZkEvidence,
 } from "./checkpoint-verify.ts";
-import { MAX_QUERY_LIMIT, type AnchorRow, type GreptimeClient } from "./greptime.ts";
+import { MAX_QUERY_LIMIT, type AnchorRow, type EvmAnchorRow, type GreptimeClient, type SoonAnchorRow, type ZkAnchorRow } from "./greptime.ts";
 import { parseReanchorPayload, type ReanchorPayload } from "./reanchor-plan.ts";
 import { redact } from "./redact.ts";
 import type { SubstrateEvent } from "./types.ts";
 import type { HeadSources } from "./anchor-divergence.ts";
 import type { TimescaleLedger } from "./timescale-ledger.ts";
+import { decodeZkProof, zkPublicValues, type ZkChain } from "./zk-proof.ts";
 
 /** How far back a checkpoint id is searched on the caller's surface when no session is named. */
 export const CKPT_LOOKUP_WINDOW_MS = 7 * 24 * 3_600_000;
@@ -111,6 +123,46 @@ export interface AnchorVerifyPorts {
 	nowMs: () => number;
 	/** The Timescale index's event ledger, read by the anchor divergence detector for the index's head. Null or absent when it is not configured. */
 	timescale?: Pick<TimescaleLedger, "hourLeaves"> | null;
+	/** Chain B (SUBSTRATE_EVM_ANCHOR). Null or absent when it is off: no EVM read, and every result is chain A's alone. */
+	evm?: EvmPorts | null;
+	/** The zk proof check (SUBSTRATE_ZK_PROOF). Null or absent when it is off: no `zk` section. */
+	zk?: ZkPorts | null;
+	/** The SOON witness (SUBSTRATE_SOON_ANCHOR). Null or absent when it is off: no `soon` section. */
+	soon?: SoonPorts | null;
+}
+
+export interface ZkPorts {
+	/** Null while SUBSTRATE_ZK_PROGRAM_ID is unset or refused. */
+	programId: string | null;
+	/** Built lazily; only called when `programId` is set. */
+	chain: () => Pick<ZkChain, "simulate">;
+	/** The `anchors_zk` row of one hour. */
+	readRow(hourStartMs: number): Promise<ZkAnchorRow | null>;
+	breaker: PlaneBreaker;
+}
+
+export interface SoonPorts {
+	genesis: string;
+	/** A refused configuration: nothing is read from the SOON chain. */
+	problem: string | null;
+	/** Built lazily, with a short timeout and one attempt, so a down chain cannot stall a verification. */
+	rpc: () => Rpc;
+	/** The `anchors_soon` row of one hour on the pinned genesis. */
+	readRow(hourStartMs: number): Promise<SoonAnchorRow | null>;
+	breaker: PlaneBreaker;
+}
+
+export interface EvmPorts {
+	config: EvmAnchorConfig;
+	/** Built lazily, so a refused configuration never constructs one. */
+	rpc: () => EvmRpc;
+	/** The second endpoint, when SUBSTRATE_EVM_WITNESS_RPC_URL is set. */
+	witness?: { rpc: () => EvmRpc; breaker: PlaneBreaker } | null;
+	/** The `anchors_evm` row of one hour on the configured chain. */
+	readRow(hourStartMs: number): Promise<EvmAnchorRow | null>;
+	/** One breaker per chain, living as long as the service. */
+	solanaBreaker: PlaneBreaker;
+	evmBreaker: PlaneBreaker;
 }
 
 /** Where a checkpoint id is searched: the caller's session, else the caller's surface. */
@@ -177,10 +229,17 @@ export function divergenceSources(ports: AnchorVerifyPorts, rpcUrl: string): Hea
 	} else if (ports.solana.pubkey !== null) {
 		trusted.add(ports.solana.pubkey);
 	}
+	const evm = ports.evm ?? null;
 	return {
 		greptime: ports.ledger,
 		timescale: ports.timescale ?? null,
-		devnet: { rpcUrl, rpc: ports.rpc, configured: anchorVerifyBlocker(ports) === null, trustedSigners: trusted },
+		devnet: {
+			rpcUrl,
+			rpc: evm === null ? ports.rpc : () => ({ transactionMemo: (signature, commitment) => guardChain(evm.solanaBreaker, () => ports.rpc().transactionMemo(signature, commitment)) }),
+			configured: anchorVerifyBlocker(ports) === null,
+			trustedSigners: trusted,
+		},
+		...(evm === null ? {} : { evm }),
 	};
 }
 
@@ -494,7 +553,8 @@ async function prepare(ports: AnchorVerifyPorts, lookup: CheckpointLookup): Prom
 	const readTransaction = (signature: string): Promise<AnchorTransactionRead | null> => {
 		const shared = transactionReads.get(signature);
 		if (shared !== undefined) return shared;
-		const started = fetchTransaction(ports.rpc(), signature);
+		const evm = ports.evm ?? null;
+		const started = evm === null ? fetchTransaction(ports.rpc(), signature) : guardChain(evm.solanaBreaker, () => fetchTransaction(ports.rpc(), signature));
 		transactionReads.set(signature, started);
 		return started;
 	};
@@ -506,7 +566,7 @@ async function prepare(ports: AnchorVerifyPorts, lookup: CheckpointLookup): Prom
 			return row === null ? null : followReanchor(ports, hourStartMs, row, readTransaction);
 		},
 		fetchAnchorTransaction: readTransaction,
-		getGenesisHash: () => ports.rpc().getGenesisHash(),
+		getGenesisHash: () => (ports.evm ? guardChain(ports.evm.solanaBreaker, () => ports.rpc().getGenesisHash()) : ports.rpc().getGenesisHash()),
 		signerSet: signers.set,
 		nowMs: ports.nowMs(),
 		config: { expectedGenesis: DEVNET_GENESIS_HASH, anchorLagMs: DEFAULT_ANCHOR_LAG_MS, maxLeaves: DEFAULT_MAX_LEAVES },
@@ -557,6 +617,151 @@ function withSigner(deps: CheckpointVerifyDeps, pubkey: string): CheckpointVerif
 }
 
 /**
+ * Chain A's settled result joined with chain B's verdict on the same event and hour (SUBSTRATE_ANCHOR_QUORUM). Chain B off:
+ * the result unchanged.
+ */
+async function withQuorum<R extends { status: string; reasons: string[]; hour_start: string | null; evidence: CheckpointEvidence; chains?: AnchorChains }>(
+	ports: AnchorVerifyPorts,
+	solana: R,
+	eventId: string,
+): Promise<R> {
+	const evm = ports.evm ?? null;
+	const ledger = ports.ledger;
+	if (evm === null || ledger === null) return solana;
+	const chain = await verifyEvmAnchor(
+		{
+			config: evm.config,
+			breaker: evm.evmBreaker,
+			rpc: evm.rpc,
+			witness: evm.witness ?? null,
+			readRow: (hourStartMs) => evm.readRow(hourStartMs),
+			listHourLeaves: (hourStartMs) => ledger.hourLeaves(hourStartMs),
+			nowMs: ports.nowMs(),
+			anchorLagMs: DEFAULT_ANCHOR_LAG_MS,
+			maxLeaves: DEFAULT_MAX_LEAVES,
+		},
+		solana.hour_start === null ? null : Date.parse(solana.hour_start),
+		eventId,
+		solana.evidence.event_hash,
+	);
+	// `settleSignerGap` only ever writes a member of CHECKPOINT_VERIFY_STATUSES.
+	const status = solana.status as CheckpointVerifyStatus;
+	// At quorum 1 one endpoint's word must not stand in for a chain A that is not anchored: it counts as unverified.
+	const uncorroborated = evm.config.quorum === 1 && status !== "anchored" && chain.status === "anchored" && !chain.witnessed;
+	// Nor may it veto a signer-verified chain A: at either quorum the contradiction stays in `chains` and counts as unverified.
+	const outvoted = status === "anchored" && chain.status === "mismatch" && !chain.witnessed;
+	let reasons = chain.reasons;
+	if (uncorroborated) reasons = ["anchored according to one unwitnessed RPC endpoint, which does not count without chain A"];
+	else if (outvoted) reasons = ["mismatch according to one unwitnessed RPC endpoint, which does not overrule an anchored chain A", ...chain.reasons];
+	return {
+		...solana,
+		status: combineAnchorVerdicts(status, uncorroborated || outvoted ? "unverified" : chain.status, evm.config.quorum),
+		reasons: [...solana.reasons.map((reason) => `solana: ${reason}`), ...reasons.map((reason) => `evm: ${reason}`)],
+		chains: { quorum: evm.config.quorum, solana: { status, reasons: solana.reasons }, evm: chain },
+	};
+}
+
+/**
+ * The hour's zk proof, simulated on devnet with public values built from the CHAIN memo's root and count (never from the
+ * `anchors_zk` row), so the check does not depend on devnet keeping transaction history.
+ */
+async function zkEvidence(zk: ZkPorts, hourStartMs: number | null, evidence: CheckpointEvidence): Promise<ZkEvidence> {
+	let signature: string | null = null;
+	const answer = (status: ZkEvidence["status"], reason?: string): ZkEvidence => ({ status, program_id: zk.programId, signature, reasons: reason === undefined ? [] : [reason] });
+	const { programId } = zk;
+	if (programId === null) return answer("unverified", "SUBSTRATE_ZK_PROGRAM_ID is unset or refused (the server's boot warnings say why)");
+	if (hourStartMs === null) return answer("unverified", "no hour covers the event");
+	let row: ZkAnchorRow | null;
+	try {
+		row = await zk.readRow(hourStartMs);
+	} catch (cause) {
+		return answer("unverified", `the anchors_zk row could not be read: ${describe(cause)}`);
+	}
+	if (row === null) return answer("pending", `no proof yet for ${hourIso(hourStartMs)}`);
+	signature = row.tx_sig === "" ? null : row.tx_sig;
+	const { anchored_root: root, count } = evidence;
+	if (root === null || count === null) return answer("unverified", "the chain memo was not read, so there is no root to check the proof against");
+	if (row.root !== root || row.event_count !== count) return answer("mismatch", "the stored proof is for another root or event count than the chain memo");
+	const proof = decodeZkProof(row.proof);
+	if (proof === null) return answer("mismatch", "the stored proof is not a Groth16 proof");
+	try {
+		const verdict = await guardChain(zk.breaker, () => zk.chain().simulate(proof, zkPublicValues(root, count)));
+		if (verdict === "accepted") return answer("verified");
+		// A proof made for another deployment, or never sent, says nothing about the ledger when this verifier refuses it.
+		if (row.program_id !== programId || row.tx_sig === "") return answer("unverified", "the stored proof was not accepted by the configured verifier program");
+		return answer("mismatch", "the verifier program rejects the stored proof for the chain memo's root and count");
+	} catch (cause) {
+		return answer("unverified", `the proof could not be simulated on devnet: ${describe(cause)}`);
+	}
+}
+
+/** The result with its `zk` section (SUBSTRATE_ZK_PROOF). Only a `mismatch` changes the top-level `status`. */
+async function withZk<R extends { status: string; reasons: string[]; hour_start: string | null; evidence: CheckpointEvidence; zk?: ZkEvidence }>(ports: AnchorVerifyPorts, result: R): Promise<R> {
+	const zk = ports.zk ?? null;
+	if (zk === null) return result;
+	const found = await zkEvidence(zk, result.hour_start === null ? null : Date.parse(result.hour_start), result.evidence);
+	if (found.status !== "mismatch") return { ...result, zk: found };
+	return { ...result, zk: found, status: "mismatch", reasons: [...result.reasons, ...found.reasons.map((reason) => `zk: ${reason}`)] };
+}
+
+/** The `anchors_soon` row in the shape the verifier reads: root and count come from the memo the row says it sent. */
+function soonAnchorRow(row: SoonAnchorRow, hourStartMs: number): AnchorRow {
+	const memo = parseMemo(row.memo);
+	return {
+		period_start: row.period_start,
+		period_end: new Date(hourEnd(hourStartMs)).toISOString(),
+		root: memo?.rootHex ?? "",
+		event_count: memo?.count ?? 0,
+		memo: row.memo,
+		tx_sig: row.tx_sig,
+		signer: row.signer,
+		cluster: "soon",
+		slot: 0,
+		anchored_at: row.anchored_at,
+		stale_hashes: null,
+	};
+}
+
+async function soonEvidence(soon: SoonPorts, prepared: Prepared, eventId: string): Promise<SoonChainEvidence> {
+	const answer = (status: CheckpointVerifyStatus, reasons: string[], signature: string | null = null, slot: number | null = null): SoonChainEvidence => ({
+		status,
+		trust: "operator-run",
+		genesis: soon.genesis,
+		signature,
+		slot,
+		reasons,
+	});
+	if (soon.problem !== null) return answer("unverified", ["the SOON witness configuration is refused (the server's boot warnings say why)"]);
+	const deps: CheckpointVerifyDeps = {
+		...prepared.deps,
+		readAnchorRow: async (hourStartMs) => {
+			const row = await soon.readRow(hourStartMs);
+			return row === null ? null : soonAnchorRow(row, hourStartMs);
+		},
+		fetchAnchorTransaction: (signature) => guardChain(soon.breaker, () => fetchTransaction(soon.rpc(), signature)),
+		getGenesisHash: () => guardChain(soon.breaker, () => soon.rpc().getGenesisHash()),
+		config: { ...prepared.deps.config, expectedGenesis: soon.genesis },
+	};
+	try {
+		const result = await verifyEventAnchor(deps, eventId);
+		const { signature, slot } = result.evidence;
+		if (result.status === "anchored" && prepared.gap !== null) return answer("unverified", [`rotation-read-incomplete: ${prepared.gap}`], signature, slot);
+		return answer(result.status, result.reasons, signature, slot);
+	} catch (cause) {
+		return answer("unverified", [`the SOON witness could not be checked: ${describe(cause)}`]);
+	}
+}
+
+/** The result with its `soon` section (SUBSTRATE_SOON_ANCHOR). `status` is never touched; a SOON `mismatch` adds one reason. */
+async function withSoon<R extends { reasons: string[]; soon?: SoonChainEvidence }>(ports: AnchorVerifyPorts, prepared: Prepared, result: R, eventId: string): Promise<R> {
+	const soon = ports.soon ?? null;
+	if (soon === null) return result;
+	const found = await soonEvidence(soon, prepared, eventId);
+	if (found.status !== "mismatch") return { ...result, soon: found };
+	return { ...result, soon: found, reasons: [...result.reasons, `soon: ${found.reasons[0] ?? "mismatch on the operator-run chain"}`] };
+}
+
+/**
  * Verify one checkpoint (by checkpoint id or event id). Throws `CheckpointVerifyError` for a bad ref, an unknown or foreign
  * event; everything else, including an unconfigured Solana or ledger, is a status.
  */
@@ -564,7 +769,10 @@ export async function verifyCheckpointRef(ports: AnchorVerifyPorts, ref: string,
 	const prepared = await prepare(ports, lookup);
 	if (typeof prepared === "string") return { status: "unverified", ref, reasons: [prepared] };
 	const result = await verifyCheckpoint(prepared.deps, ref);
-	return settleSignerGap(result, prepared.gap, prepared.summary, prepared.deps.signerSet, async (signer) => (await verifyCheckpoint(withSigner(prepared.deps, signer), ref)).status);
+	const settled = await settleSignerGap(result, prepared.gap, prepared.summary, prepared.deps.signerSet, async (signer) => (await verifyCheckpoint(withSigner(prepared.deps, signer), ref)).status);
+	const eventId = result.checkpoint.event_id;
+	const joined = await withZk(ports, await withQuorum(ports, settled, eventId));
+	return withSoon(ports, prepared, joined, eventId);
 }
 
 /** Verify that one ledger event, by event id, sits in an anchored root. Same errors and statuses as `verifyCheckpointRef`. */
@@ -572,7 +780,9 @@ export async function verifyEventRef(ports: AnchorVerifyPorts, eventId: string):
 	const prepared = await prepare(ports, {});
 	if (typeof prepared === "string") return { status: "unverified", ref: eventId, reasons: [prepared] };
 	const result = await verifyEventAnchor(prepared.deps, eventId);
-	return settleSignerGap(result, prepared.gap, prepared.summary, prepared.deps.signerSet, async (signer) => (await verifyEventAnchor(withSigner(prepared.deps, signer), eventId)).status);
+	const settled = await settleSignerGap(result, prepared.gap, prepared.summary, prepared.deps.signerSet, async (signer) => (await verifyEventAnchor(withSigner(prepared.deps, signer), eventId)).status);
+	const joined = await withZk(ports, await withQuorum(ports, settled, eventId));
+	return withSoon(ports, prepared, joined, eventId);
 }
 
 /**
@@ -587,10 +797,13 @@ export async function anchorEvidenceFor(
 	observe?: (summary: SignerSetSummary) => void,
 ): Promise<{ status: "anchored" | "pending" | "unanchored" | "unverified" | "mismatch"; proof_ref: string | null; detail?: string }> {
 	try {
-		const result = await verifyEventRef(ports, eventId);
+		// The `soon` section is not part of this answer, and a stalled SOON RPC must not cost the caller its deadline.
+		const result = await verifyEventRef({ ...ports, soon: null }, eventId);
 		if (result.signer_set !== undefined) observe?.(result.signer_set);
 		const detail = result.reasons[0];
-		const proof = "evidence" in result ? result.evidence.signature : null;
+		let proof = "evidence" in result ? result.evidence.signature : null;
+		// Anchored by witnessed chain B alone (quorum 1): the proof is chain B's transaction, not an unconfirmed Solana signature.
+		if ("chains" in result && result.chains !== undefined && result.chains.solana.status !== "anchored") proof = result.chains.evm.tx_hash;
 		return { status: result.status, proof_ref: result.status === "anchored" ? proof : null, ...(detail !== undefined ? { detail } : {}) };
 	} catch (cause) {
 		if (cause instanceof CheckpointVerifyError) {

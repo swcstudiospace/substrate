@@ -75,3 +75,33 @@ describe("evaluateErrorBurnFromSnapshot", () => {
 		expect(result.status).toBe("ok");
 	});
 });
+
+describe("the burn by plane", () => {
+	test("names the planes and ops that spend the budget, largest first, and leaves healthy ones out", () => {
+		const instruments = new SubstrateInstruments();
+		const record = (plane: "greptime" | "lightrag" | "hindsight", op: string, outcome: PlaneOutcome, count: number): void => {
+			for (let i = 0; i < count; i++) instruments.recordPlane({ plane, op, outcome, durationMs: 10 });
+		};
+		record("greptime", "read", "ok", 50);
+		record("greptime", "read", "error", 2);
+		record("lightrag", "query", "open", 6);
+		record("lightrag", "query", "timeout", 3);
+		record("lightrag", "upload", "error", 1);
+		record("lightrag", "upload", "ok", 4);
+		record("hindsight", "recall", "ok", 30);
+		expect(evaluateErrorBurnFromSnapshot(instruments.snapshot()).by_plane).toEqual([
+			{
+				plane: "lightrag",
+				error: 1,
+				timeout: 3,
+				open: 6,
+				total: 14,
+				ops: [
+					{ op: "query", error: 0, timeout: 3, open: 6, total: 9 },
+					{ op: "upload", error: 1, timeout: 0, open: 0, total: 5 },
+				],
+			},
+			{ plane: "greptime", error: 2, timeout: 0, open: 0, total: 52, ops: [{ op: "read", error: 2, timeout: 0, open: 0, total: 52 }] },
+		]);
+	});
+});

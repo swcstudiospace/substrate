@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
 import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV } from "./repo-scope.ts";
-import { type LinkedMemoryEntry, Substrate } from "./service.ts";
+import { Substrate } from "./service.ts";
+import type { LinkedMemoryEntry } from "./service/memory-search-request.ts";
 
 function scopedEnv(): Record<string, string | undefined> {
 	const dirA = mkdtempSync(join(tmpdir(), "rw-a-"));
@@ -83,6 +84,28 @@ describe("docs (criterion 2: the docs corpus spans every repository, so a scoped
 		expect(await substrate.scopedDocsRefusal("docs_search", SURFACE)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
 		expect(await substrate.scopedDocsRefusal("docs_search", null)).toMatchObject({ status: 403 });
 		expect(await new Substrate(loadConfig({}), { index: null, greptime: null }).scopedDocsRefusal("docs_search", SURFACE)).toBeNull();
+	});
+});
+
+describe("full grant (FR-22: a surface granted every registered repository still reaches no repository outside the registry)", () => {
+	function fullEnv(): Record<string, string | undefined> {
+		const dirA = mkdtempSync(join(tmpdir(), "rw-a-"));
+		const dirB = mkdtempSync(join(tmpdir(), "rw-b-"));
+		return {
+			[REPO_REGISTRY_ENV]: JSON.stringify({ "owner/a": { checkouts: [dirA], worktrees: [] }, "owner/b": { checkouts: [dirB], worktrees: [] } }),
+			[REPO_SCOPES_ENV]: JSON.stringify({ "claude-code": ["owner/a", "owner/b"] }),
+		};
+	}
+
+	test("boundary: docs search is refused to a fully granted surface, since the docs corpus is not limited to registered repositories", async () => {
+		const full = new Substrate(loadConfig(fullEnv()), { index: null, greptime: null });
+		expect(await full.scopedDocsRefusal("docs_search", SURFACE)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
+	});
+
+	test("boundary: an unnamed cross-repository read is refused to a fully granted surface; a named granted one passes", async () => {
+		const full = new Substrate(loadConfig(fullEnv()), { index: null, greptime: null });
+		expect(await full.scopedRepoRefusal("memory_recall", SURFACE, null, true)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
+		expect(await full.scopedRepoRefusal("memory_recall", SURFACE, "owner/b", true)).toBeNull();
 	});
 });
 

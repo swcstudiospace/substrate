@@ -7,6 +7,7 @@ import { assertFabricTopic } from "./planes/redpanda.ts";
 import { RECALL_FEEDBACK_SUBJECT } from "./recall-feedback.ts";
 import { RECALL_TELEMETRY_GROUP, RECALL_TELEMETRY_TOPIC } from "./recall-telemetry.ts";
 import { REDPANDA_TOPICS, lagRows, parseOffsetMetrics, planTopics } from "./redpanda-topics.ts";
+import { TOOL_TELEMETRY_TOPIC } from "./tool-telemetry.ts";
 
 const names = REDPANDA_TOPICS.map((t) => t.name);
 const METRICS = `# HELP redpanda_kafka_max_offset Latest readable offset
@@ -26,7 +27,7 @@ describe("declared topics (XFD-63)", () => {
 
 describe("lag rows", () => {
 	test("sum the partitions, counting one the group never committed from the start", () => {
-		expect(lagRows(REDPANDA_TOPICS, parseOffsetMetrics(METRICS))).toEqual([{ topic: RECALL_TELEMETRY_TOPIC, group: RECALL_TELEMETRY_GROUP, lag: 50, maxLag: 1_000, state: "ok" }]);
+		expect(lagRows(REDPANDA_TOPICS, parseOffsetMetrics(METRICS))).toEqual([{ topic: RECALL_TELEMETRY_TOPIC, group: RECALL_TELEMETRY_GROUP, lag: 50, maxLag: 1_000, state: "ok" }, { topic: TOOL_TELEMETRY_TOPIC, group: RECALL_TELEMETRY_GROUP, lag: null, maxLag: 1_000, state: "unknown" }]);
 	});
 	test("past the expectation is lagging; unread offsets or a topic with none are unknown, never ok", () => {
 		const behind = parseOffsetMetrics(METRICS.replace("1490.000000", "10.000000"));

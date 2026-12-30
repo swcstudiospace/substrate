@@ -63,6 +63,10 @@ export interface AndaWiringDeps {
 	 * operator gate opens; while absent, above-threshold decisions record as Ledger-Deferred.
 	 */
 	submitMemo?: (memo: string) => Promise<string>;
+	/** An above-threshold decision that did not reach the chain in enforce, for a later send (CF-RECALL-14). */
+	onDeferred?: (decision: DeferredDecision) => Promise<void>;
+	/** Whether a formation into `space` should be tried now (CF-RECALL-15). */
+	formationGate?: (space: string) => Promise<boolean>;
 	/**
 	 * XFD-69: the devnet read-back and the fabric publish of a threshold-passing decision. Present only when the real submitter is
 	 * enforcing and NATS is not off; absent, a decision settles exactly as before and nothing is read back or published.
@@ -74,6 +78,14 @@ export interface AndaWiringDeps {
 	planeLagMs?: Partial<Record<RecallSourceName, number>>;
 	/** XFD-72: per-plane deadlines (ms) forwarded to every composition when explicitly set; omitted stays unbounded, as before. A per-call value merges per-plane over this object (a named plane overrides, unnamed planes keep the deps value). */
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
+}
+
+export interface DeferredDecision {
+	readonly space: string;
+	readonly subject: string;
+	readonly payload: string;
+	readonly salience: number;
+	readonly deferredReason: "no-submitter" | "submit-failed" | "outcome-unknown";
 }
 
 /** The per-call sources of one composed recall: the service's own answers, adapted. */
@@ -195,6 +207,7 @@ function wrapPort(
 		attention: (space, limit) => port.attention(space, limit),
 		maintain: (space, scope) => port.maintain(space, scope),
 		exportDigest: (space) => port.exportDigest(space),
+		exactRead: (space, assertionId) => port.exactRead(space, assertionId),
 	};
 }
 
@@ -395,7 +408,7 @@ export class AndaWiring {
 		});
 		let drain: DrainResult;
 		try {
-			drain = await this.#outbox.drain(port, { max });
+			drain = await this.#outbox.drain(port, { max, ...(this.#deps.formationGate === undefined ? {} : { gate: this.#deps.formationGate }) });
 		} catch {
 			this.#persistFailures += 1;
 			for (const entry of queuedBefore) this.#receipts.delete(entry.id);
@@ -540,6 +553,10 @@ export class AndaWiring {
 		);
 		if ((DECISION_STATES as readonly string[]).includes(outcome.state)) this.#decisions[outcome.state] += 1;
 		this.#lastDecision = { state: outcome.state, ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}) };
+		if (this.#deps.ledgerMode === "enforce" && (outcome.state === "ledger-failed" || outcome.state === "ledger-unknown")) {
+			const deferredReason = outcome.state === "ledger-unknown" ? "outcome-unknown" : this.#deps.submitMemo === undefined ? "no-submitter" : "submit-failed";
+			await this.#deps.onDeferred?.({ space, subject: entry.id, payload, salience, deferredReason }).catch(() => { this.#persistFailures += 1; });
+		}
 		const events = this.#deps.decisionEvents;
 		if (events !== undefined && this.#deps.ledgerMode === "enforce") {
 			const envelope = await decisionEnvelope(outcome, events.readBack);

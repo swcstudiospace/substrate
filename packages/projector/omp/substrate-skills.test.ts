@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import register, {
 	createHandler,
 	type FetchLike,
+	MAX_PENDING_PROPOSALS,
 	type OmpPi,
 	renderSkillMd,
 	resolveBearer,
@@ -60,7 +61,14 @@ const expectedBody = {
 	files: { "SKILL.md": "---\nname: deploy-notes\ndescription: How to deploy\n---\n\n1. Build\n2. Ship\n" },
 	surface: "omp",
 };
-const pendingPath = () => join(pendingDir, "deploy-notes-20260926T101112Z.json");
+const PENDING_NAME_RE = /^deploy-notes-20260926T101112Z-[0-9a-f]{8}\.json$/;
+/** The single queued file; its name carries a random suffix. */
+const pendingPath = () => {
+	const [file, ...rest] = pendingFiles();
+	if (file === undefined || rest.length > 0) throw new Error("expected exactly one pending file");
+	expect(file).toMatch(PENDING_NAME_RE);
+	return join(pendingDir, file);
+};
 const pendingFiles = () => {
 	try {
 		return readdirSync(pendingDir);
@@ -186,8 +194,29 @@ describe("createHandler", () => {
 			const result = await handlerWith(fakeFetch(respond).fetchImpl)(create);
 			expect(result?.block).toBe(true);
 			expect(result?.reason).toContain(pendingPath());
-			expect(pendingFiles()).toEqual(["deploy-notes-20260926T101112Z.json"]);
 		}
+	});
+
+	test("two proposals in the same second are queued in separate files", async () => {
+		const handler = handlerWith(fakeFetch(() => reply(502, { error: "down" })).fetchImpl);
+		await handler(create);
+		await handler(event("manage_skill", { action: "update", name: "deploy-notes", description: "How to deploy", body: "Second" }));
+		const files = pendingFiles();
+		expect(files).toHaveLength(2);
+		for (const file of files) expect(file).toMatch(PENDING_NAME_RE);
+		const bodies = files.map((file) => readFileSync(join(pendingDir, file), "utf8"));
+		expect(bodies.filter((text) => text.includes("Second"))).toHaveLength(1);
+	});
+
+	test("a full queue refuses the new proposal and keeps the old ones", async () => {
+		mkdirSync(pendingDir);
+		const old = Array.from({ length: MAX_PENDING_PROPOSALS }, (_, i) => `old-${i}.json`);
+		for (const file of old) writeFileSync(join(pendingDir, file), "{}\n");
+		const result = await handlerWith(fakeFetch(() => reply(502, { error: "down" })).fetchImpl)(create);
+		expect(result?.block).toBe(true);
+		expect(result?.reason).toContain("is full");
+		expect(result?.reason).toContain("not queued");
+		expect(pendingFiles().sort()).toEqual(old.sort());
 	});
 
 	test("400, 413 and declined are final: blocked with the reason, nothing queued", async () => {
@@ -297,6 +326,12 @@ describe("resolveBearer", () => {
 		expect(resolveBearer({}, tokens, read)).toBe("dir-bearer");
 		expect(resolveBearer({ SUBSTRATE_TOKEN_FILE: named }, tokens, read)).toBe("file-bearer");
 		expect(resolveBearer({ SUBSTRATE_TOKEN: "env-bearer", SUBSTRATE_TOKEN_FILE: named }, tokens, read)).toBe("env-bearer");
+	});
+
+	test("with no tokens dir configured, ~/.config/substrate/omp.token is the last resort", () => {
+		const own = (path: string): string | null => (path === join(dir, ".config", "substrate", "omp.token") ? "own-bearer" : null);
+		expect(resolveBearer({ HOME: dir }, undefined, own)).toBe("own-bearer");
+		expect(resolveBearer({ HOME: dir, SUBSTRATE_TOKENS_DIR: join(dir, "tokens") }, undefined, own)).toBeNull();
 	});
 
 	test("a queued fixture drains through the bridge queue contract unchanged", () => {

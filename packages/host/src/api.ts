@@ -6,17 +6,20 @@
  *   GET  /tasks/<gid>/<nid>              status (404 unknown)
  *   POST /tasks/<gid>/<nid>/terminate    cancel the running turn (202)
  *   POST /tasks/<gid>/<nid>/kill         cancel, unload the session, release the claim (202)
+ *   POST /tasks/<gid>/<nid>/repropose    run a held task again (202 | 404 | 409 | 502)
  *   GET  /healthz                        { engine, api }
  *
  * Transport copied from packages/mcp-server/src/server.ts: one createServer handler, bounded body,
- * SyntaxError → 400, anything else → stderr + 500. Path segments are validated before use.
+ * SyntaxError → 400, an oversized body → 413,
+ * anything else → redacted stderr line + 500 with its correlation id. Path segments are validated before use.
  *
  * Every route but GET /healthz needs `Authorization: Bearer <SUBSTRATE_HOST_API_TOKEN>` (401). POST needs
  * `content-type: application/json` (415). The Host header must name this listener on 127.0.0.1, localhost,
  * or [::1] with the bound port (421; a malformed Host or URL is 400).
  */
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { redact } from "../../mcp-server/src/redact.ts";
 import { isValidGraphId } from "./sandbox-options.ts";
 import { isValidNodeId } from "./seed.ts";
 import type { OpenResult, TaskStatus } from "./tasks.ts";
@@ -30,6 +33,7 @@ export type ApiService = {
 	list(): Promise<TaskStatus[]>;
 	terminate(graphId: string, nodeId: string): Promise<boolean>;
 	kill(graphId: string, nodeId: string): Promise<boolean>;
+	repropose(graphId: string, nodeId: string): Promise<OpenResult>;
 };
 
 export type ApiOptions = {
@@ -39,14 +43,15 @@ export type ApiOptions = {
 	engineReady?: () => boolean;
 };
 
-async function readBody(req: IncomingMessage): Promise<string> {
+/** null when the body is over MAX_BODY_BYTES; the rest is drained unbuffered so the 413 reaches the client. */
+async function readBody(req: IncomingMessage): Promise<string | null> {
 	const chunks: Buffer[] = [];
 	let size = 0;
 	for await (const chunk of req) {
 		size += (chunk as Buffer).length;
-		if (size > MAX_BODY_BYTES) throw new Error("request body too large");
-		chunks.push(chunk as Buffer);
+		if (size <= MAX_BODY_BYTES) chunks.push(chunk as Buffer);
 	}
+	if (size > MAX_BODY_BYTES) return null;
 	return Buffer.concat(chunks).toString("utf8");
 }
 
@@ -55,7 +60,7 @@ function sendJson(res: ServerResponse, status: number, value: unknown): void {
 	res.end(JSON.stringify(value));
 }
 
-const TASK_PATH_RE = /^\/tasks\/([^/]+)\/([^/]+)(?:\/(terminate|kill))?$/;
+const TASK_PATH_RE = /^\/tasks\/([^/]+)\/([^/]+)(?:\/(terminate|kill|repropose))?$/;
 
 const LOOPBACK_HOSTNAMES: Record<string, true> = { "127.0.0.1": true, localhost: true, "[::1]": true };
 
@@ -113,6 +118,10 @@ export function createApiServer(service: ApiService, options: ApiOptions): Serve
 			if (url.pathname === "/tasks") {
 				if (req.method === "POST") {
 					const raw = await readBody(req);
+					if (raw === null) {
+						sendJson(res, 413, { error: "request body too large" });
+						return;
+					}
 					const body: unknown = raw === "" ? {} : JSON.parse(raw);
 					const result = await service.openTask(body);
 					sendJson(res, result.status, result.body);
@@ -139,6 +148,11 @@ export function createApiServer(service: ApiService, options: ApiOptions): Serve
 					else sendJson(res, 200, status);
 					return;
 				}
+				if (verb === "repropose" && req.method === "POST") {
+					const result = await service.repropose(gid, nid);
+					sendJson(res, result.status, result.body);
+					return;
+				}
 				if (verb && req.method === "POST") {
 					const done = verb === "terminate" ? await service.terminate(gid, nid) : await service.kill(gid, nid);
 					if (!done) sendJson(res, 404, { error: `no task ${gid}/${nid}` });
@@ -153,8 +167,10 @@ export function createApiServer(service: ApiService, options: ApiOptions): Serve
 				sendJson(res, 400, { error: "request body is not valid JSON" });
 				return;
 			}
-			process.stderr.write(`[substrate-host] ${req.method} ${pathname}: ${String(cause)}\n`);
-			if (!res.headersSent) sendJson(res, 500, { error: String(cause) });
+			const correlationId = randomUUID();
+			const detail = redact(String(cause)).replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").slice(0, 200);
+			process.stderr.write(`[substrate-host] ${req.method} ${pathname} correlation=${correlationId}: ${detail}\n`);
+			if (!res.headersSent) sendJson(res, 500, { error: "internal error", correlation_id: correlationId });
 		}
 	});
 }

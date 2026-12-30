@@ -11,7 +11,7 @@
  * never assumed capable and never assumed incapable by ranking; under `enforce` an undeclared claimant lacking the requirements is refused.
  */
 import type { ParseOutcome } from "./repo-scope.ts";
-import { SURFACES, type Surface } from "./types.ts";
+import { isGuestSurface, SURFACES, type Surface } from "./types.ts";
 
 export const CAPABILITY_REGISTRY_ENV = "SUBSTRATE_CAPABILITY_REGISTRY";
 export const CAPABILITY_MODES = ["off", "advisory", "enforce"] as const;
@@ -113,7 +113,8 @@ export function routeFor(registry: ReadonlyMap<Surface, CapabilityProfile>, requ
 	for (const surface of SURFACES) {
 		const profile = registry.get(surface);
 		if (profile === undefined) {
-			undeclared.push(surface);
+			// A guest seat is not one of our workers, so an undeclared one is not reported.
+			if (!isGuestSurface(surface)) undeclared.push(surface);
 			continue;
 		}
 		const missing = missingCapabilities(profile, requires);
