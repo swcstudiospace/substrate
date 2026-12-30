@@ -8,11 +8,11 @@
     "node": ">=22"
   },
   "dependencies": {
-    "@agentos-software/claude-code": "0.2.7",
-    "@rivet-dev/agentos": "0.2.21",
-    "@rivet-dev/agentos-sandbox": "0.2.21",
+    "@agentos-software/claude-code": "0.4.0",
+    "@rivet-dev/agentos": "0.4.9",
+    "@rivet-dev/agentos-sandbox": "0.4.9",
     "dockerode": "4.0.12",
-    "sandbox-agent": "0.4.2",
+    "sandbox-agent": "0.5.9",
     "zod": "4.6.7"
   },
   "overrides": {
