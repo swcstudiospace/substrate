@@ -88,7 +88,7 @@ export function warehouseRelations(statements: readonly string[]): Map<string, S
 	for (const statement of statements) {
 		const table = /^CREATE TABLE IF NOT EXISTS \w+\.(\w+) \((.+)\) ENGINE/s.exec(statement);
 		if (table?.[1] !== undefined && table[2] !== undefined) relations.set(table[1], new Set(table[2].split(",").map((column) => column.trim().split(" ")[0] ?? "")));
-		const view = /^CREATE OR REPLACE VIEW \w+\.(\w+) AS (.+)$/s.exec(statement);
+		const view = /^CREATE VIEW IF NOT EXISTS \w+\.(\w+) AS (.+)$/s.exec(statement);
 		if (view?.[1] !== undefined && view[2] !== undefined) relations.set(view[1], outputColumns(view[2]));
 	}
 	return relations;

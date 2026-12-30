@@ -8,7 +8,7 @@ import { AGGREGATE_VIEWS, mayReadDataset, OPERATOR_VIEWS, SUPERSET_ROLES, supers
 const INFRA = join(import.meta.dir, "../../../../infra/superset");
 const ddl = buildSchemaSql("wh");
 const tables = ddl.flatMap((sql) => /^CREATE TABLE IF NOT EXISTS wh\.(\w+)/.exec(sql)?.[1] ?? []);
-const views = new Map(ddl.flatMap((sql) => { const found = /^CREATE OR REPLACE VIEW wh\.(\w+) AS (.+)$/s.exec(sql); return found?.[1] !== undefined && found[2] !== undefined ? [[found[1], found[2]] as const] : []; }));
+const views = new Map(ddl.flatMap((sql) => { const found = /^CREATE VIEW IF NOT EXISTS wh\.(\w+) AS (.+)$/s.exec(sql); return found?.[1] !== undefined && found[2] !== undefined ? [[found[1], found[2]] as const] : []; }));
 
 describe("the role matrix", () => {
 	test("only an operator with a surface gets the operator role; everyone else, unknown principals included, gets the aggregate one", () => {
