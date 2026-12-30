@@ -340,7 +340,12 @@ export const gaps: FeatureModule = feature<SequenceGap>({
 	observe: {
 		wants: (event) => event.session_id !== null && (event.kind === "session.end" || (event.kind === "tool.call" && event.payload["call_seq"] !== undefined)),
 		handle: async (event, context) => {
-			if (event.session_id !== null) await detect(context, event.session_id);
+			if (event.session_id === null) return;
+			if (event.kind !== "session.end") {
+				const active = await allRecords<SequenceGap>(context, "CF-LEDGER-02", { keyPrefix: `${short(event.session_id)}:`, state: ["open", "confirmed-lost"] });
+				if (active.length === 0) return;
+			}
+			await detect(context, event.session_id);
 		},
 	},
 	sweep: {

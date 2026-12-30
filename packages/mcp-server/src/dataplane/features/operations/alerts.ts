@@ -335,8 +335,22 @@ interface UnitHistory {
 	readonly successes: string[];
 }
 
+/** Walks of the ledger answer the same history within this window, keyed per substrate. */
+const HISTORY_TTL_MS = 30_000;
+const HISTORY_MAX_ENTRIES = 256;
+const historyCache = new WeakMap<object, Map<string, { at: number; value: UnitHistory }>>();
+
 /** What the ledger holds about one unit: alert events and job reports. */
 async function unitHistory(context: ServerContext, host: string, unit: string): Promise<UnitHistory> {
+	const key = `${host}|${unit}`;
+	const now = context.deps.now().getTime();
+	let entries = historyCache.get(context.deps.substrate);
+	if (entries === undefined) {
+		entries = new Map();
+		historyCache.set(context.deps.substrate, entries);
+	}
+	const cached = entries.get(key);
+	if (cached !== undefined && now >= cached.at && now - cached.at < HISTORY_TTL_MS) return cached.value;
 	const failures: UnitHistory["failures"] = [];
 	const successes: string[] = [];
 	for await (const { event, report } of reports(context.deps, "alert", AlertReport)) {
@@ -348,7 +362,13 @@ async function unitHistory(context: ServerContext, host: string, unit: string): 
 		else failures.push({ id: event.id, result: report.result, at: event.ts, alert: false });
 	}
 	failures.sort((a, b) => b.at.localeCompare(a.at));
-	return { failures, successes };
+	const value = { failures, successes };
+	if (!entries.has(key) && entries.size >= HISTORY_MAX_ENTRIES) {
+		const oldest = entries.keys().next().value;
+		if (oldest !== undefined) entries.delete(oldest);
+	}
+	entries.set(key, { at: now, value });
+	return value;
 }
 
 function incidentData(host: string, unit: string, history: UnitHistory, resolution: string | null): IncidentData | null {
