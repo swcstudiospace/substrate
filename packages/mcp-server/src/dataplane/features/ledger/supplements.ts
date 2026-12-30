@@ -10,9 +10,13 @@ import { action, creation, feature, type FeatureApi, type FeatureDeps, type Feat
 import { budgetedRotation, deadline } from "../rotation.ts";
 import { allRecords, anchoredHour, carry, leafRoot, type LedgerPorts, noInput, operatorRead, refusal, short, step, store, zHour } from "./common.ts";
 
-const MAX_HOUR_LEAVES = 20_000;
+/**
+ * A record holds every member's id (about 39 bytes each) within the engine's 256 KiB cap, with room for supplements.
+ * A larger hour is refused before its members are read: that read takes a minute and the record would be refused.
+ */
+const MAX_HOUR_LEAVES = 6_000;
 const LOOKBACK_MS = 7 * 24 * HOUR_MS;
-/** CF-LEDGER-08 sweep bounds: a creation reads its hour's members twice, a check once. */
+/** CF-LEDGER-08 sweep bounds: how many records one run creates and checks; each reads its hour's members once. */
 export const SUPPLEMENT_CREATES_PER_RUN = 12;
 export const SUPPLEMENT_CHECKS_PER_RUN = 24;
 /** Of the checks, those spent each run on the newest anchored records: late events mostly land in recent hours. */
