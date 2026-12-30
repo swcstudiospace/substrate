@@ -28,7 +28,7 @@
  */
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { dataplaneEnabled } from "../../../projector/src/dataplane/client.ts";
 import {
 	CORPUS_PROTOCOL,
