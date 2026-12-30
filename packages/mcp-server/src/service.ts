@@ -215,6 +215,9 @@ import { dragonflyStreamBackend, parseCount as parseStreamCount, parsePosition, 
 // phase-G8:end
 // phase-G11:begin
 import { checkPayload, describeSchemas, EVENT_SCHEMA_UNREGISTERED_ACTION, schemaDefectPayload, schemaRefusalText, schemaRefuses, unregisteredPair } from "./event-schema.ts";
+import { labelPlaneRead, schemaModes, type PlaneModeLabel } from "./fabric/event-plane.ts";
+/** ENH-014 (GAP-002): per-schema plane-mode overrides. None are recorded yet, so every schema reports unknown rather than inheriting the global mode. */
+const SCHEMA_PLANE_MODES: ReadonlyMap<string, PlaneModeLabel> = new Map();
 // phase-G11:end
 // phase-G18:begin
 import { planRetention, type RetentionPlan, windowDaysFor } from "./retention-plan.ts";
@@ -6438,8 +6441,13 @@ export class Substrate {
 	// phase-E3:end
 
 	/** `events_schemas` (G11): the registry of payload schemas with versions and digests, the mode in force, and the unregistered pairs discovery has counted. */
-	eventSchemas(): { mode: string; schemas: ReturnType<typeof describeSchemas>; unregistered: Array<{ surface: string; kind: string; action: string; count: number }>; unregistered_overflow: number } {
-		return { mode: this.config.eventSchema, schemas: describeSchemas(), unregistered: [...this.unregisteredActions.values()].sort((a, b) => b.count - a.count).slice(0, 50), unregistered_overflow: this.unregisteredOverflow };
+	eventSchemas(): { mode: string; schemas: ReturnType<typeof describeSchemas>; schema_modes: ReturnType<typeof schemaModes>; source_plane: PlaneModeLabel; shadow: boolean; unregistered: Array<{ surface: string; kind: string; action: string; count: number }>; unregistered_overflow: number } {
+		const schemas = describeSchemas();
+		// ENH-014 (GAP-002): mode per schema — a schema with no recorded plane mode of its own reports
+		// unknown, never the global mode inherited as if it were the schema's. ENH-010: the read itself
+		// is labelled with the plane it was served from.
+		const labelled = labelPlaneRead({ mode: this.config.eventSchema, schemas, schema_modes: schemaModes(schemas.map((schema) => schema.id), SCHEMA_PLANE_MODES) }, this.config.eventSchema === "enforce" ? "authoritative" : "shadow");
+		return { ...labelled, unregistered: [...this.unregisteredActions.values()].sort((a, b) => b.count - a.count).slice(0, 50), unregistered_overflow: this.unregisteredOverflow };
 	}
 	// phase-G11:end
 
