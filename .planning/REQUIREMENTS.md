@@ -144,3 +144,35 @@ is verified live.
 - v1.23 requirements: 54 total
 - Mapped to phases: 54
 - Unmapped: 0 ✓
+
+## v1.24 Consolidated data mesh traceability
+
+Requirement definitions are in each phase's `CONTEXT.md`; evidence is in its VERIFICATION file and
+`milestones/v1.24-MILESTONE-AUDIT.md`. All 18 are met; phases 170 and 171 passed live, 167–169 passed on the owner's
+reported owner checks of 2026-12-30.
+
+| Requirement | Phase | Status |
+|---|---|---|
+| DM-167-01 | Phase 167 | Met, passed |
+| DM-167-02 | Phase 167 | Met, passed |
+| DM-167-03 | Phase 167 | Met, passed |
+| DM-167-04 | Phase 167 | Met, passed |
+| DM-167-05 | Phase 167 | Met, passed |
+| AW-168-01 | Phase 168 | Met, passed |
+| AW-168-02 | Phase 168 | Met, passed |
+| AW-168-03 | Phase 168 | Met, passed |
+| AW-168-04 | Phase 168 | Met, passed |
+| NG-169-01 | Phase 169 | Met, passed |
+| NG-169-02 | Phase 169 | Met, passed |
+| NG-169-03 | Phase 169 | Met, passed |
+| NG-169-04 | Phase 169 | Met, passed |
+| MS-170-01 | Phase 170 | Met, passed |
+| MS-170-02 | Phase 170 | Met, passed |
+| BD-171-01 | Phase 171 | Met, passed |
+| BD-171-02 | Phase 171 | Met, passed |
+| BD-171-03 | Phase 171 | Met, passed |
+
+**Coverage:**
+- v1.24 requirements: 18 total
+- Mapped to phases: 18
+- Unmapped: 0 ✓

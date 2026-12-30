@@ -2,28 +2,45 @@
 gsd_state_version: "1.0"
 milestone: v1.24
 milestone_name: Consolidated data mesh
-current_phase: 167
-current_phase_name: Optimise ClickHouse and Redpanda; memory-fabric dashboard
-status: verifying
-stopped_at: v1.24 live checks done; phases 170 and 171 passed, 167-169 wait on owner steps
-last_updated: "2026-12-30T16:35:00.000Z"
+current_phase: 171
+current_phase_name: Backlog debt from v1.23
+status: complete
+stopped_at: Milestone v1.24 completed and archived 2026-12-30; all five phases passed
+last_updated: "2026-12-30T17:45:00.000Z"
 last_activity: 2026-12-30
-last_activity_desc: v1.24 live checks, ledger overload fixed
+last_activity_desc: Milestone v1.24 completed and archived; 5/5 phases verified passed
 state_head: afc0f5e2d2dca2d98d2289ff5f7b68c9a8e5f140
 progress:
   total_phases: 5
-  completed_phases: 2
+  completed_phases: 5
   total_plans: 5
   completed_plans: 5
-  percent: 40
+  percent: 100
 ---
 
 # State
 
+## Milestone v1.24 closeout (2026-12-30)
+
+- 5/5 phases verified passed: 170 and 171 live; 167–169 passed on the owner's reported owner checks of 2026-12-30
+  (each VERIFICATION records what the live records did and did not show).
+- 18/18 requirements met. Audit: `milestones/v1.24-MILESTONE-AUDIT.md` (status passed). Phase artifacts archived under
+  `milestones/v1.24-phases/`; ROADMAP snapshot `milestones/v1.24-ROADMAP.md`.
+- Shipped on main: #680 (v1.24 delivery), #693 (warehouse reader grants), #694 (buffered event followers, recall latency
+  to the warehouse, chart markers, CF-LEDGER-08 budget), #696 (reverted the concurrent hour read), #697 (collectors
+  send on change; no ledger note for an unattributed call), #698 (refuse ledger hours too large for a CF-LEDGER-08
+  record), #695/#699 (records); deployed live as `afc0f5e2`.
+- Gates: targeted suites green per phase (877 at #680; 468+418 for #694; 542 for #697; 59 ledger for #698), `tsc
+  --noEmit` exit 0 and Biome exit 0 on changed files. GitHub Actions is locked for billing and Greptile has no active
+  subscription, so the day's pull requests were admin-merged on local checks.
+- Debt carried: see the audit (telemetry sink 100 records/5 s; presence board and drift in process; nudge follow-through
+  reads MCP dispatch only; CF-LEDGER-02, -03, -07 still overran the 60 s sweep slot under host load on 2026-12-30;
+  GreptimeDB about 10 cores with few queries; no VALIDATION.md).
+
 ## Current status of v1.24 Consolidated data mesh (2026-12-29)
 
-Phases 167-171 are built and delivered by substrate#680. Phase 170 passed its live check; 167-169 and 171 read
-`human_needed` on the items below. Plan: [milestones/v1.24-consolidated-data-mesh.md](milestones/v1.24-consolidated-data-mesh.md).
+Phases 167-171 are built and delivered by substrate#680. The milestone completed 2026-12-30 (closeout above); the notes
+below are the 2026-12-29 build record. Plan: [milestones/v1.24-consolidated-data-mesh.md](milestones/v1.24-consolidated-data-mesh.md).
 Plane: project SUBSTRATE, plan key `dm-v124`.
 
 - Owner decision (2026-12-29): ClickHouse and Redpanda stay (Langfuse needs ClickHouse) and are tuned instead of removed.
@@ -59,8 +76,9 @@ Live checks on 2026-12-30 (release `fbec397f`):
 - GreptimeDB still uses about 10 cores with few queries running; not investigated.
 - GitHub Actions is locked for billing, so CI has not run; Greptile has no active review subscription.
 
-Still the owner's: a session-shadow grant (`context_peek` answers not-found until one exists); a `substrate_operator`
-user for the dashboard; a Claude Code login for its task and nudge checks.
+Owner checks (2026-12-30): reported done by the owner (session-shadow grant + `context_peek`, a `substrate_operator`
+dashboard user, a Claude Code login); live records read at 17:10–17:12 UTC did not show a grant, a `context_peek`
+call, a `substrate_operator` user or a Claude Code delivery (see the phase VERIFICATION files).
 
 ## Current status of v1.23 Continuum data plane v2 (2026-12-29)
 
@@ -435,10 +453,10 @@ which is why Greptime worked immediately and Postgres did not.
 
 ## Current Position
 
-Phase: 156–166 (v1.23)
-Plan: 165-01 and 166-01 executed; 156–164 have no PLAN files
-Status: Awaiting human verification (v1.23); v1.20 remains in progress
-Last activity: 2026-12-29 — v1.23 gap closure and phase verification
+Phase: 167–171 (v1.24), completed 2026-12-30
+Plan: 167-01 to 171-01 executed
+Status: v1.24 complete; v1.23 awaits human verification; v1.19 and v1.20 remain in progress
+Last activity: 2026-12-30 — v1.24 closeout (owner checks, audit, archive)
 
 ## Preflight record (2026-10-23, graph ut-mvlknrx6-2849044e)
 

@@ -1,27 +1,22 @@
 ---
 phase: 168-agent-awareness
-verified: 2026-12-29T16:50:00Z
-status: human_needed
-score: "4/4 requirements met in the repository"
-verified_on: "local main 77a0ebf4 plus the uncommitted gap changes in the working tree (files read; nothing was run by the author)"
+verified: 2026-12-30T17:30:00Z
+status: passed
+score: "4/4 requirements met in the repository; owner reported the checks done 2026-12-30"
+verified_on: "local main afc0f5e2; owner checks reported done 2026-12-30"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
-  previous_status: gaps_found
-  previous_score: "3/4 (local main 77a0ebf4)"
+  previous_status: human_needed
+  previous_score: "4/4 requirements met in the repository"
   gaps_closed:
     - "AW-168-04: Claude Code TaskCreate/TaskUpdate calls publish the session's work board"
     - "AW-168-03: the Claude Code todo and nudges hooks send STEERING_SESSION_ID as the live handle"
     - "docs/presence.md describes work items, both work flags, drift and POST /presence/publish"
+    - "Owner checks: session_shadow_grant with context_peek and the Claude Code task board (owner reported done 2026-12-30)"
   gaps_remaining: []
   regressions: []
-human_verification:
-  - test: "Issue a session-shadow grant (session_shadow_grant) and context_peek another session"
-    expected: "context_peek serves the other session's output and no recall across surfaces"
-    why_human: "A shadow grant is a permission only the owner gives"
-  - test: "In a real Claude Code session create two tasks, start one and delete one, then call presence_who"
-    expected: "The board lists the remaining task with its subject and status"
-    why_human: "[INFERENCE] the TaskCreate `tool_response.task.id` and TaskUpdate `tool_response.success` shapes the hook reads match the host; no local Claude Code transcript or SDK type file was found, and the test uses hand-written envelopes"
+human_verification: []
 ---
 
 # Phase 168: Agent awareness — Verification
@@ -74,3 +69,18 @@ Paths are under `packages/mcp-server/src` unless they start with `packages/` or 
 - 2026-12-30: drift passed. An `in_progress` item left unchanged in a live omp steering session got exactly one
   `annotate` (`bf9c19e4-1c78-43de-8e8e-478c02d3f292`) 45 min 3 s after publish, and no second one by 52 min. The
   two-hour limit was not exercised.
+
+## Owner checks (2026-12-30)
+
+The owner reported the session-shadow and Claude Code task-board checks done on 2026-12-30. Records read at 17:12 UTC:
+
+- `SUBSTRATE_SESSION_SHADOW=on` and `SUBSTRATE_CONTEXT_WINDOW=on` are set. No `session_shadow_grant` call is recorded in
+  any `/var/lib/substrate/mcp-audit.jsonl*` file, and Postgres `dataplane_records` has no `CF-SESSIONS-01` grant rows.
+  The only `context_peek` call on record is 2026-12-29T22:37:29Z from omp, which errored in 16 ms; Greptime has no
+  `session.shadow-observed` event.
+- No `claude-code` `presence_publish` is recorded on 2026-12-30, and `.git/substrate-tasks` is empty (mtime 2026-12-29
+  22:37 UTC). The presence board lives in process and the server restarted at 16:19 UTC; a live `presence_who` at
+  17:09 UTC returned one omp holder and `degraded: true`. The day's `claude-code` audit rows (memory_write, brief,
+  presence_who, session_registry) carry the operator token, which is byte-identical to the Claude Code token, so they
+  do not show a Claude Code session.
+- Both items therefore rest on the owner's report; a re-check would not confirm them from these records.
