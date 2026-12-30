@@ -770,7 +770,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_CORPUS_SOURCE` | list | fs | comma separated subset of fs, greptile, github | fs only; set to fs,greptile to also ingest Greptile knowledge-base exports on sync and watch sweeps. See `docs/runbooks/corpus-sync.md` | cli/corpus/index.ts | yes |
 | `SUBSTRATE_CORPUS_GREPTILE_DIR` | string |  | directory path | no Greptile export directory; the greptile source errors when no --greptile-dir is given. See `docs/runbooks/corpus-sync.md` | cli/corpus/index.ts | yes |
 | `SUBSTRATE_CORPUS_GREPTILE_REPOS` | list |  | comma separated owner/repo names | every repository in the export is scanned; set to narrow the ingest to an allowlist. See `docs/runbooks/corpus-sync.md` | cli/corpus/index.ts | yes |
-| `SUBSTRATE_CORPUS_MIRROR_DIR` | string | $XDG_STATE_HOME/substrate/corpus-mirrors | directory path | <state dir>/corpus-mirrors, where <state dir> is $XDG_STATE_HOME/substrate (an absolute XDG_STATE_HOME), else ~/.local/state/substrate. See `docs/corpus-watch.md` | cli/corpus/watch-settings.ts | yes |
+| `SUBSTRATE_CORPUS_MIRROR_DIR` | string | $XDG_STATE_HOME/substrate/corpus-mirrors | directory path | <state dir>/corpus-mirrors, where <state dir> is $XDG_STATE_HOME/substrate (an absolute XDG_STATE_HOME), else ~/.local/state/substrate. See `docs/corpus-watch.md` | mcp-server/config.ts, cli/corpus/watch-settings.ts | yes |
 | `SUBSTRATE_CORPUS_SPOOL` | string | $XDG_STATE_HOME/substrate/corpus-hints | directory path | <state dir>/corpus-hints, with the same state dir as the mirrors. See `docs/corpus-watch.md` | cli/corpus/watch-settings.ts | yes |
 | `SUBSTRATE_CORPUS_DEBOUNCE_MS` | number | 2000 | 100..60000 (not a whole number: the default; out of range: clamped) | 2000 ms of quiet ends a burst of edits. See `docs/corpus-watch.md` | cli/corpus/watch-settings.ts | yes |
 | `SUBSTRATE_CORPUS_MAX_WAIT_MS` | number | 30000 | 1000..600000, never below the debounce (not a whole number: the default; out of range: clamped) | 30000 ms: a burst that never goes quiet is synced after this long. See `docs/corpus-watch.md` | cli/corpus/watch-settings.ts | yes |
@@ -811,7 +811,8 @@ Which environment a name belongs in is part of the row: the server's shared env 
 
 | Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |
 | --- | --- | --- | --- | --- | --- | --- |
-| `SUBSTRATE_TEST_PG_URL` | secret-ref | none | scratch postgres URL | the live index tests are skipped. See `docs/ci.md` | scripts/verify.ts, mirror-smoke.ts | yes |
+| `SUBSTRATE_TEST_PG_URL` | secret-ref | none | scratch postgres URL | the live index tests are skipped. See `docs/ci.md` | scripts/verify.ts, mirror-smoke.ts, dataplane/callability-run.ts | yes |
+| `SUBSTRATE_TEST_GREPTIME_URL` | secret-ref | none | scratch GreptimeDB HTTP URL | the data plane callability harness runs without a ledger. See `docs/ci.md` | dataplane/callability-run.ts | yes |
 | `SUBSTRATE_TEST_NATS_URL` | secret-ref | none | test NATS broker URL | the live NATS JetStream test is skipped. See `docs/ci.md` | scripts/verify.ts | yes |
 | `SUBSTRATE_TEST_SUPERSET` | toggle | none | on, beside the SUBSTRATE_SUPERSET_* variables of a scratch twin | the live Superset query smoke is skipped. See `docs/ci.md` | scripts/verify.ts, superset-smoke.ts | yes |
 | `SUBSTRATE_TEST_QDRANT_URL` | secret-ref | none | scratch Qdrant REST URL | the live Qdrant twin test is skipped. See `docs/ci.md` | scripts/verify.ts | yes |

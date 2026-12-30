@@ -127,6 +127,25 @@ describe("member receipts", () => {
 });
 
 describe("next_action", () => {
+	test("following a presence nudge keeps the published items and files", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on", SUBSTRATE_PRESENCE: "on" });
+		const call = await mcp(w.substrate, "omp");
+		closers.push(() => setSystemTime());
+		const files = ["src/a.ts"];
+		const entry = async () => ((await w.substrate.presenceWho("omp", { repo: REPO })).body.holders as Array<{ items: unknown; files: unknown }>)[0];
+		// A bare focus (no work board), then a board whose item has stalled.
+		for (const items of [[], board.items]) {
+			setSystemTime();
+			await w.substrate.presencePublish("omp", { ...board, files, items });
+			const before = await entry();
+			if (items.length > 0) setSystemTime(new Date(Date.now() + w.config.workDrift.stallMs));
+			const nudges = (await call("next_action", { session_id: "s1", repo: REPO })).body.nudges as Array<{ tool: string; args: Record<string, unknown> }>;
+			const presence = nudges.filter((nudge) => nudge.tool.startsWith("presence_"));
+			expect(presence.map((nudge) => nudge.tool)).toEqual(["presence_who"]);
+			for (const nudge of presence) await call(nudge.tool, nudge.args);
+			expect(await entry()).toMatchObject({ files: before?.files, items: before?.items });
+		}
+	});
 	test("off and shadow return no nudges; on returns them, and a recall call retires the recall nudge", async () => {
 		for (const mode of ["off", "shadow"]) {
 			const silent = await world({ SUBSTRATE_NUDGES: mode });

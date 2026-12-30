@@ -6,10 +6,10 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalJson } from "../../../event.ts";
 import type { ExpiryAction } from "../../catalogue/lakehouse.ts";
-import { action, creation, feature, query, type FeatureModule, type FeatureRecord, type ServerContext } from "../../engine/types.ts";
+import { action, creation, feature, query, QueryRefusal, type FeatureModule, type FeatureRecord, type ServerContext } from "../../engine/types.ts";
 import { anchorHolds, chunksOfHour } from "./receipt-archive.ts";
 import { archivedReceipts, FAR_FUTURE, holdsExactly, rowsDigest, sourceReceipts, TOOL_RECEIPTS } from "./receipt-rows.ts";
-import { DAY_MS, Digest, EPOCH, F, guarded, hourAfter, HourStart, memo, NoInput, type Ports, sourceNow, sqlOf, Unavailable, why } from "./shared.ts";
+import { DAY_MS, Digest, EPOCH, F, guarded, hourAfter, HourStart, memo, NoInput, type Ports, sourceNow, sqlOf, why } from "./shared.ts";
 
 export interface ExpiryChunk {
 	readonly hour: string;
@@ -31,10 +31,10 @@ const MAX_CHUNKS = 500;
 const Dataset = z.literal("tool_receipts");
 
 async function planExpiry(ports: Ports, context: ServerContext, before: string): Promise<{ planDigest: string; chunks: ExpiryChunk[]; proofSnapshotId: string }> {
-	if (Date.parse(before) > context.deps.now().getTime() - MIN_HOT_MS) throw new Unavailable("the newest day of receipts stays hot");
+	if (Date.parse(before) > context.deps.now().getTime() - MIN_HOT_MS) throw new QueryRefusal("the newest day of receipts stays hot");
 	const sql = sqlOf(context.deps);
 	const hours = (await sql`select distinct date_trunc('hour', started_at) as hour from tool_call_receipts where started_at < ${before}::timestamptz order by hour limit ${MAX_CHUNKS + 1}`) as { hour: string | Date }[];
-	if (hours.length > MAX_CHUNKS) throw new Unavailable("the window holds more chunks than one plan; name an earlier time");
+	if (hours.length > MAX_CHUNKS) throw new QueryRefusal("the window holds more chunks than one plan; name an earlier time");
 	const upTo = await sourceNow(sql);
 	const chunks: ExpiryChunk[] = [];
 	for (const entry of hours) {
@@ -165,7 +165,7 @@ export function expiryModules(ports: Ports): FeatureModule[] {
 					input: z.object({ planDigest: Digest }).strict(),
 					run: async (context) => {
 						const record = await context.features.get<ExpiryData>(F.expiry, context.input.planDigest);
-						if (record === null || record.state !== "EXPIRED") throw new Unavailable("the drill runs on an expired plan");
+						if (record === null || record.state !== "EXPIRED") throw new QueryRefusal("the drill runs on an expired plan");
 						const { lake } = ports.requireLake();
 						const chunks: { hour: string; archive: boolean; anchor: boolean }[] = [];
 						for (const chunk of record.data.chunks) {

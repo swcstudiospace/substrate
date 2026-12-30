@@ -4,6 +4,20 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-30
 
+### Agents are told about the data plane, and search says what they may call
+
+- With `SUBSTRATE_DATAPLANE` on, the MCP server sends `instructions` to every non-guest surface: what the data plane is for, and the calls for claiming files (CF-SWARM-20), handing off work, checking a deploy, filing test evidence and review findings.
+- Each `dataplane_describe` search match carries `you_can` (create, actions, queries for the caller's role); features the caller can neither drive nor read rank lower, and features agents drive are found by what you would say you want to do.
+- With `SUBSTRATE_NUDGES=on`, peers on your files are answered with a CF-SWARM-20 claim nudge. The presence nudges no longer suggest a `presence_publish` call that would erase your board.
+
+### Data plane fixes
+
+- Ledger, plane, corpus and substrate sweeps handle a bounded batch per run and continue where they stopped, so one large backlog no longer holds a sweep slot past 60 s.
+- CF-MEMORY-05 no longer loops forever on a recall path with a cycle. A query refused on business grounds answers `dataplane.refused` or `dataplane.forbidden`, not `dataplane.unavailable`.
+- CF-CORPUS-02 and CF-CORPUS-10 read document text from the planning roots and corpus mirrors when no repository registry is set. Set `SUBSTRATE_CORPUS_MIRROR_DIR` on the server if the watcher's mirrors are elsewhere.
+- Collector and skills-sync reports are sent when something changed, or as a heartbeat, instead of on every pass.
+- `bun packages/mcp-server/src/dataplane/callability-run.ts` calls every feature on scratch databases and fails on any internal error.
+
 ### The Delta runner resident starts turns that Delta accepts
 
 - `delta thread create --start` refuses a thread the resident records, so no turn could start. A turn is now a subthread of a per-turn parent, started by a message from it. Probe a host with `delta-resident-run.ts --probe <owner>/<name>` (`docs/delta-rooms.md`).

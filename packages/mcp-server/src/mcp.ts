@@ -65,7 +65,7 @@ import { parseSessionContextArgs, SESSION_CONTEXT_DISABLED, SESSION_CONTEXT_DISA
 import { contextWindowFor, registerContextWindowTools } from "./context-window/tool.ts";
 import { PEEK_INPUT } from "./context-window/peek.ts";
 import { DATA_PRODUCTS } from "./mesh/products.ts";
-import { registerDataplaneTools } from "./dataplane/engine/tools.ts";
+import { dataplaneInstructions, registerDataplaneTools } from "./dataplane/engine/tools.ts";
 import { contentionFor, deliverableDirectives } from "./dataplane/hooks/steering.ts";
 import { gateDataplaneCalls } from "./dataplane/hooks/tool-dispatch.ts";
 import { HTIL_SWEEP_LOCK } from "./dataplane/features/operations/host.ts";
@@ -148,7 +148,10 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			: caller;
 	const isOperator = claimsOperator && !isGuestSurface(callerSurface);
 
-	const server = new McpServer({ name: "substrate", version: "0.1.0" });
+	// Only a caller that gets the data plane tools is told about them.
+	const instructions =
+		substrate.dataplane === null || isGuestSurface(callerSurface) || callerSurface === ANONYMOUS_SURFACE ? undefined : dataplaneInstructions(substrate.dataplane, substrate.config.loopBudget);
+	const server = new McpServer({ name: "substrate", version: "0.1.0" }, instructions === undefined ? undefined : { instructions });
 	// F-3 (MCP path): a fabric-attributed caller (dual/enforce accept)
 	// may invoke only tools whose name — its operation — the credential
 	// grants. Legacy/shadow callers carry no attribution and are unaffected.

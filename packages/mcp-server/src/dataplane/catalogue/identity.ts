@@ -558,6 +558,7 @@ export const IDENTITY_FEATURES = [
 		id: "CF-IDENTITY-14",
 		surface: "identity",
 		name: "Credential exposure incident tracking",
+		when: ["a secret or token was leaked or printed"],
 		problem: "A detected secret yields a silent rewrite or at most a defect note from an off-by-default gate, so nothing assigns an owner or confirms the leaked credential was rotated.",
 		types: ["IdentityCredentialExposure", "IdentityExposureResolution"],
 		states: ["open", "acknowledged", "resolving", "resolved", "dismissed"],

@@ -150,11 +150,13 @@ interface PathData {
 
 const PATH_INPUT = z.object({ recallId: ID, caller: ID, steps: z.array(STEP).max(1200), hits: z.array(z.object({ bank: BANK, documentId: DOCUMENT_ID })).max(128) });
 
-/** The edges from a start bank to `bank`, in walk order. */
+/** The edges from a start bank to `bank`, in walk order; a step that would close a cycle ends the chain. */
 function chain(steps: readonly RecallPathStep[], bank: string): Array<{ from: string; to: string; weight: number }> {
 	const reached = new Map(steps.filter((step) => step.outcome === "read" || step.outcome === "timeout").map((step) => [step.toBank, step]));
 	const edges: Array<{ from: string; to: string; weight: number }> = [];
-	for (let step = reached.get(bank); step !== undefined && step.fromBank !== ""; step = reached.get(step.fromBank)) {
+	const visited = new Set([bank]);
+	for (let step = reached.get(bank); step !== undefined && step.fromBank !== "" && !visited.has(step.fromBank); step = reached.get(step.fromBank)) {
+		visited.add(step.fromBank);
 		edges.unshift({ from: step.fromBank, to: step.toBank, weight: step.weight });
 	}
 	return edges;

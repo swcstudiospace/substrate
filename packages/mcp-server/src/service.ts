@@ -14185,7 +14185,6 @@ export class Substrate {
 			this.andaBrain === null || goal === undefined || space === null ? null : this.andaBrain.probe(space, goal, 5).catch(() => null),
 		]);
 		return {
-			sessionId,
 			steeringSessionId: handle,
 			repo,
 			unreadNotices,
@@ -16702,6 +16701,8 @@ export class Substrate {
 			sql,
 			indexBackend: this.config.docsBackend === "index",
 			checkouts: (repo) => this.config.repoScope.registry.get(scopeRepoId(repo))?.checkouts ?? [],
+			planningRoots: this.config.planning.ok ? this.config.planning.settings.checkouts.map((checkout) => checkout.root) : [],
+			mirrorDir: this.config.corpusMirrorDir,
 			docsHolds: async (documentId) => {
 				await this.hydrateDocsSeen();
 				for (const record of this.docsIngestSeen.values()) if (record.document_id === documentId) return true;

@@ -9,7 +9,8 @@ import type { SequenceGap, SpoolManifest, ToolReceipt } from "../../catalogue/le
 import { CAPTURE_LIMITS, receiptId, TOOL_OUTCOMES, TOOL_RECEIPT_ACTION, SPOOL_MANIFEST_ACTION, spoolTip, type ToolOutcome } from "../../contracts.ts";
 import { captureOf } from "../../receipts.ts";
 import { action, creation, feature, type FeatureDeps, type FeatureModule, type FeatureRecord, type ServerContext, walkLedger, walkRecords, writerOf } from "../../engine/types.ts";
-import { allRecords, anchoredHour, foreignSession, locate, noInput, refusal, sessionEnded, sessionEvents, sessionOwner, short, step, surfaceWriter, zDigest, zId, zRepo } from "./common.ts";
+import { budgetedRotation, deadline } from "../rotation.ts";
+import { allRecords, anchoredHour, anchorGate, foreignSession, locate, noInput, refusal, sessionEnded, sessionEvents, sessionOwner, short, step, surfaceWriter, zDigest, zId, zRepo } from "./common.ts";
 
 /** Receipts waiting for the ledger beyond this many are dropped, oldest first. */
 export const QUEUE_CAPACITY = 256;
@@ -103,6 +104,12 @@ async function dropOverflow(context: ServerContext): Promise<void> {
 	const oldest = queued.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(0, queued.length - QUEUE_CAPACITY);
 	for (const record of oldest) await context.features.act("CF-LEDGER-01", record.key, "drop");
 }
+
+/** Per run, how many receipts are looked at in each state and how long their ledger reads may take. */
+const RECEIPTS_PER_RUN = 100;
+const RECEIPT_BUDGET_MS = 20_000;
+const queuedReceipts = budgetedRotation<ReceiptData>("CF-LEDGER-01", { state: "observed" }, RECEIPTS_PER_RUN);
+const chainedReceipts = budgetedRotation<ReceiptData>("CF-LEDGER-01", { state: "chained" }, RECEIPTS_PER_RUN);
 
 export const receipts: FeatureModule = feature<ReceiptData>({
 	id: "CF-LEDGER-01",
@@ -219,8 +226,11 @@ export const receipts: FeatureModule = feature<ReceiptData>({
 	sweep: {
 		everySeconds: 60,
 		run: async (context) => {
-			for await (const record of walkRecords<ReceiptData>(context, "CF-LEDGER-01", { state: "observed" })) await deliver(context, record);
-			for await (const record of walkRecords(context, "CF-LEDGER-01", { state: "chained" })) await context.features.act("CF-LEDGER-01", record.key, "anchor");
+			await queuedReceipts(context, deadline(context.deps, RECEIPT_BUDGET_MS), (record) => deliver(context, record));
+			const anchorable = anchorGate(context.deps);
+			await chainedReceipts(context, deadline(context.deps, RECEIPT_BUDGET_MS), async (record) => {
+				if (await anchorable([record.data.ts, record.updatedAt])) await context.features.act("CF-LEDGER-01", record.key, "anchor");
+			});
 		},
 	},
 	observedEvents: ["tool.call"],

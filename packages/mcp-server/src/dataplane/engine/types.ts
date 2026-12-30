@@ -206,6 +206,17 @@ export interface Action<D, I> {
 	readonly repeat?: "replay" | "move";
 }
 
+/** Thrown from {@link Query.run} to refuse the question itself. Any other throw answers `dataplane.unavailable`. */
+export class QueryRefusal extends Error {
+	override name = "QueryRefusal";
+	constructor(
+		message: string,
+		readonly code: "dataplane.refused" | "dataplane.forbidden" = "dataplane.refused",
+	) {
+		super(message);
+	}
+}
+
 /** A read a feature answers without moving anything (a proof, a report, advice). */
 export interface Query<I> {
 	readonly role: Exclude<Role, "server" | "owner" | "peer">;

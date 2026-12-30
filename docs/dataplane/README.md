@@ -15,7 +15,7 @@ This is a design, not a description of a running system; the phase 165 and 166 f
 
 ## Finding a feature
 
-The served features are too many to list to an agent. `dataplane_describe` takes `search`, a few plain words about the job, and answers the best matches (8, or `limit` up to 25) with their actions and queries; `surface` narrows it. Then `feature` gives one match's states, roles and input schemas. The ranking is lexical and deterministic (`engine/search.ts`): no model, store or network. Only features this process serves are offered. While `SUBSTRATE_DATAPLANE` is on, every non-guest surface's brief carries one `data-plane:` line saying how to search.
+The served features are too many to list to an agent. `dataplane_describe` takes `search`, a few plain words about the job, and answers the best matches (8, or `limit` up to 25) with their actions and queries; `surface` narrows it. Then `feature` gives one match's states, roles and input schemas. Each match says what the caller's role may call (`you_can`), a feature the caller can neither drive nor read ranks lower, and a catalogue entry's `when` phrases are matched as intents. The ranking is lexical and deterministic (`engine/search.ts`): no model, store or network. The MCP server's `instructions` tell a non-guest surface to search before building its own tracker, with the calls for the common moments (`dataplaneInstructions` in `engine/tools.ts`). Only features this process serves are offered. While `SUBSTRATE_DATAPLANE` is on, every non-guest surface's brief carries one `data-plane:` line saying how to search.
 
 ## Rules
 
