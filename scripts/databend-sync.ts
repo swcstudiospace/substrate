@@ -1552,7 +1552,12 @@ export function steeringEventRow(row: WarehouseRow, ingestedAt: string): Warehou
 	const transition = String(row.transition ?? "");
 	const outcome = String(row.outcome ?? "");
 	const reason = String(row.reason ?? "");
-	const summary = transition === "acknowledged" ? `steering directive acknowledged ${outcome}${reason ? ` ${reason}` : ""}`.trim() : "steering directive queued";
+	const summary =
+		transition === "queued"
+			? "steering directive queued"
+			: transition === "acknowledged"
+				? `steering directive acknowledged ${outcome}${reason ? ` ${reason}` : ""}`.trim()
+				: `steering directive ${transition}`;
 	const idempotencySurface = row.idempotency_surface === null || row.idempotency_surface === undefined ? "" : String(row.idempotency_surface);
 	const authorKind = row.author_kind === null || row.author_kind === undefined ? "" : String(row.author_kind);
 	return eventWarehouseRow(
@@ -1593,6 +1598,10 @@ export async function syncSteeringAudit(state: SyncState, limit: number, source:
 		return;
 	}
 	const pageSize = Math.min(limit, INSERT_BATCH_ROWS);
+	if (!(pageSize >= 1)) {
+		state.details.steering = "skipped:invalid-limit";
+		return;
+	}
 	for (let offset = 0; ; offset += pageSize) {
 		const page = await source.read(pageSize, offset);
 		state.totals.seen += page.length;

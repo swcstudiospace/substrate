@@ -1254,6 +1254,12 @@ describe("steering audit rows (F7 warehouse coverage)", () => {
 		expect(row.surface).toBe("keyed:muse");
 	});
 
+	test("a transition outside queued/acknowledged is named, never mislabelled as queued", () => {
+		const row = steeringEventRow({ ...queuedRow, transition: "superseded" }, ingestedAt);
+		expect(row.kind).toBe("steering.superseded");
+		expect(row.summary).toBe("steering directive superseded");
+	});
+
 	test("parseSyncArgs accepts the steering source", () => {
 		expect(parseSyncArgs(["--source=steering"]).source).toBe("steering");
 		expect(parseSyncArgs(["--source", "steering"]).source).toBe("steering");
