@@ -127,6 +127,18 @@ describe("CF-LEDGER-08 sweep bounds", () => {
 		});
 	}
 
+	test("an hour whose members do not fit a record is refused without reading them", async () => {
+		const world = new World();
+		for (let at = 0; at < 6_001; at++) world.add({}, HOUR0 + at);
+		world.anchor(HOUR0);
+		const harness = world.start(["CF-LEDGER-08"]);
+		world.leafReadMs = 60_000;
+		const started = world.now;
+		await harness.sweep();
+		expect(world.now).toBe(started);
+		expect(await harness.features.list("CF-LEDGER-08", { limit: 10 })).toEqual([]);
+	});
+
 	test("a late event in the newest hour is detected in one run despite a large backlog", async () => {
 		const world = new World();
 		const hours = Array.from({ length: SUPPLEMENT_CHECKS_PER_RUN * 3 }, (_, at) => HOUR0 - (SUPPLEMENT_CHECKS_PER_RUN * 3 - 1 - at) * HOUR_MS);
