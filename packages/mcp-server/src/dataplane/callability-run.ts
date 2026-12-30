@@ -2,7 +2,7 @@
 /**
  * Calls every agent-permitted operation of every data plane feature and fails on any internal error.
  *
- *   SUBSTRATE_TEST_PG_URL=postgres://... [SUBSTRATE_TEST_GREPTIME_URL=http://127.0.0.1:4000] \
+ *   SUBSTRATE_TEST_PG_URL=postgres://... [SUBSTRATE_TEST_GREPTIME_URL=http://127.0.0.1:<scratch port>] \
  *     bun packages/mcp-server/src/dataplane/callability-run.ts [--out report.json] [--only CF-CORE-]
  *
  * The engine is the one `new Substrate(config)` builds, over the Postgres feature store, on a database this script
@@ -30,9 +30,13 @@ if (!testUrl) {
 	process.exit(2);
 }
 const admin = new URL(testUrl);
-// 25432 is this project's production publish port and `substrate` its database name.
+// 25432 and 24000 are this project's production publish ports and `substrate` its database name.
 if (admin.port === "25432" || admin.pathname === "/substrate") {
 	process.stderr.write("refused: SUBSTRATE_TEST_PG_URL looks like a production database\n");
+	process.exit(2);
+}
+if (greptimeUrl && new URL(greptimeUrl).port === "24000") {
+	process.stderr.write("refused: SUBSTRATE_TEST_GREPTIME_URL looks like the production ledger\n");
 	process.exit(2);
 }
 

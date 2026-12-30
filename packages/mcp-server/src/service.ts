@@ -14190,6 +14190,7 @@ export class Substrate {
 			unreadNotices,
 			openHandoffs,
 			peers,
+			regionClaims: this.dataplane?.runs("swarm") ?? false,
 			// With presence off there is no board to publish to, so none is reported missing.
 			hasWorkBoard: board === null || (own?.items.length ?? 0) > 0,
 			recalledRecently: now - (this.recalledAtMs.get(surface) ?? -Infinity) < NUDGE_RECALL_RECENT_MS,

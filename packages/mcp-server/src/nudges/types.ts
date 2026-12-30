@@ -31,6 +31,8 @@ export interface NudgeSignals {
 	readonly unreadNotices: number;
 	readonly openHandoffs: readonly { readonly graph_id: string }[];
 	readonly peers: readonly NudgePeer[];
+	/** This process serves CF-SWARM-20, so a file claim can be proposed. */
+	readonly regionClaims: boolean;
 	readonly hasWorkBoard: boolean;
 	readonly recalledRecently: boolean;
 	readonly driftingItem?: { readonly id: string; readonly text: string } | undefined;

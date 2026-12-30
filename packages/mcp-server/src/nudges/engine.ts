@@ -67,7 +67,7 @@ function candidates(signals: NudgeSignals): Nudge[] {
 
 	// CF-SWARM-20 create is open to any surface; the inputs the signals cannot know (task, host) are named in `why`.
 	const shared = [...new Set(peers.flatMap((other) => other.files))].sort(compare);
-	if (shared.length > 0) {
+	if (signals.regionClaims && shared.length > 0) {
 		found.push({
 			id: "region-claim",
 			tool: "dataplane_act",

@@ -4,7 +4,7 @@ import { SERVED_TOOL_NAMES } from "../tool-names.ts";
 import { proposeNudges } from "./engine.ts";
 import { type NudgeSignals, parseNudgeMode } from "./types.ts";
 
-const QUIET: NudgeSignals = { repo: "o/r", unreadNotices: 0, openHandoffs: [], peers: [], hasWorkBoard: true, recalledRecently: true, andaCommitments: [], andaEntities: [] };
+const QUIET: NudgeSignals = { repo: "o/r", unreadNotices: 0, openHandoffs: [], peers: [], regionClaims: true, hasWorkBoard: true, recalledRecently: true, andaCommitments: [], andaEntities: [] };
 
 const BUSY: NudgeSignals = {
 	...QUIET,
@@ -69,6 +69,10 @@ describe("proposeNudges", () => {
 		expect(claim?.args).toEqual({ feature: regionLease.id, action: "create" });
 		expect(claim?.why).toContain('shared: "a.ts", "b.ts"');
 		expect(regionLease.create.role).toBe("surface");
+	});
+
+	test("without the swarm features no claim is proposed", () => {
+		expect(proposeNudges({ ...QUIET, regionClaims: false, peers: [{ surface: "omp", session_id: "p-1", files: ["a.ts"] }] }).map((n) => n.tool)).toEqual(["context_peek"]);
 	});
 
 	test("a peer with no shared file proposes no claim", () => {

@@ -105,11 +105,11 @@ async function dropOverflow(context: ServerContext): Promise<void> {
 	for (const record of oldest) await context.features.act("CF-LEDGER-01", record.key, "drop");
 }
 
-/** Per run, how many receipts are looked at in each state and how long their ledger reads may take. */
-const RECEIPTS_PER_RUN = 100;
+/** Per run, how long the ledger reads of each state may take; the queue is bounded, so a run may take all of it. */
+const CHAINED_PER_RUN = 100;
 const RECEIPT_BUDGET_MS = 20_000;
-const queuedReceipts = budgetedRotation<ReceiptData>("CF-LEDGER-01", { state: "observed" }, RECEIPTS_PER_RUN);
-const chainedReceipts = budgetedRotation<ReceiptData>("CF-LEDGER-01", { state: "chained" }, RECEIPTS_PER_RUN);
+const queuedReceipts = budgetedRotation<ReceiptData>("CF-LEDGER-01", { state: "observed" }, QUEUE_CAPACITY);
+const chainedReceipts = budgetedRotation<ReceiptData>("CF-LEDGER-01", { state: "chained" }, CHAINED_PER_RUN);
 
 export const receipts: FeatureModule = feature<ReceiptData>({
 	id: "CF-LEDGER-01",

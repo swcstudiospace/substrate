@@ -22,17 +22,17 @@ const COMMIT_RE = /^[0-9a-f]{7,64}$/;
 const SLUG_RE = /[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
 
 /**
- * A blob's bytes from a repository's own objects, or null. Never fetches: a blobless mirror answers only for blobs it
- * already holds, so a server request never reaches the network.
+ * What `git cat-file` answers from a repository's own objects, or null. Never fetches: a blobless mirror answers only
+ * for blobs it already holds, so a server request never reaches the network.
  */
-async function gitBlob(directory: string, spec: string): Promise<Uint8Array | null> {
+async function gitCatFile(directory: string, what: "-s" | "blob", spec: string): Promise<Uint8Array | null> {
 	const env: Record<string, string> = { GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" };
 	for (const name of ["PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"]) {
 		const value = process.env[name];
 		if (value !== undefined) env[name] = value;
 	}
 	try {
-		const proc = Bun.spawn(["git", "cat-file", "blob", spec], { cwd: directory, env, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: GIT_READ_TIMEOUT_MS, killSignal: "SIGKILL" });
+		const proc = Bun.spawn(["git", "cat-file", what, spec], { cwd: directory, env, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: GIT_READ_TIMEOUT_MS, killSignal: "SIGKILL" });
 		const [bytes, code] = await Promise.all([new Response(proc.stdout).bytes(), proc.exited]);
 		return code === 0 ? bytes : null;
 	} catch {
@@ -75,6 +75,8 @@ export function createCorpusHost(deps: CorpusHostDeps): CorpusHost {
 		if (origin === undefined) {
 			origin = gitOriginUrl(directory).then((asked) => {
 				const slug = asked.kind === "value" ? SLUG_RE.exec(asked.url) : null;
+				// Asked again next time: a root probed before its clone exists has no origin yet.
+				if (slug === null) origins.delete(directory);
 				return slug === null ? "" : scopeRepoId(`${slug[1]}/${slug[2]}`);
 			});
 			origins.set(directory, origin);
@@ -116,7 +118,10 @@ export function createCorpusHost(deps: CorpusHostDeps): CorpusHost {
 		}
 		const spec = `${row.commit !== null && COMMIT_RE.test(row.commit) ? row.commit : "HEAD"}:${row.path}`;
 		for (const directory of new Set([...registered, ...clones])) {
-			const bytes = await gitBlob(directory, spec);
+			// The size first: a file that has since grown large is never read into memory.
+			const size = await gitCatFile(directory, "-s", spec);
+			if (size === null || Number(new TextDecoder().decode(size).trim()) !== row.bytes) continue;
+			const bytes = await gitCatFile(directory, "blob", spec);
 			const text = bytes === null ? null : exactText(row, bytes);
 			if (text !== null) return text;
 		}
