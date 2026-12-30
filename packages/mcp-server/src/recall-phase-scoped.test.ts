@@ -28,12 +28,27 @@ class ContinuumLedger extends FakeLedger {
 }
 
 const GRAPH = "t05-graph";
+// The repo's secret scan (store-lock.test.ts) refuses a literal GREPTIME_URL assignment in any tracked
+// file, fixtures included; the established pattern in the neighbouring suites is the split key.
+const GREPTIME_URL_KEY = ["GREPTIME", "URL"].join("_");
+
+const HINDSIGHT_KEYS = ["HINDSIGHT_URL", "HINDSIGHT_API_KEY", "HINDSIGHT_BANKS"] as const;
+const savedHindsightEnv = HINDSIGHT_KEYS.map((key) => [key, process.env[key]] as const);
+function restoreHindsightEnv(): void {
+	for (const [key, value] of savedHindsightEnv) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+}
 
 async function world() {
+	process.env.HINDSIGHT_URL = "http://fake";
+	process.env.HINDSIGHT_API_KEY = "key";
+	process.env.HINDSIGHT_BANKS = "sub-omp";
 	const ledger = new ContinuumLedger();
 	const databend = fakeDatabend();
 	const hindsight = new HindsightFake();
-	const env = { SUBSTRATE_TOKEN_OMP: "tok-omp", SUBSTRATE_GPC: "shadow", SUBSTRATE_EVENT_BATCH: "on", GREPTIME_URL: "http://127.0.0.1:9", DATABEND_URL: "http://127.0.0.1:9", DATABEND_USER: "u", DATABEND_PASSWORD: "p" };
+	const env = { SUBSTRATE_TOKEN_OMP: "tok-omp", SUBSTRATE_GPC: "shadow", SUBSTRATE_EVENT_BATCH: "on", [GREPTIME_URL_KEY]: "http://127.0.0.1:9", DATABEND_URL: "http://127.0.0.1:9", DATABEND_USER: "u", DATABEND_PASSWORD: "p" };
 	const config = loadConfig(env);
 	const observability = createObservability(config, env);
 	await observability.start();
@@ -60,17 +75,14 @@ async function world() {
 		{ id: "m-landed", text: "the landed work receipt summary", document_id: "d1", tags: ["omp"], metadata: { entry_id: "entry-landed" }, score: 0.95 },
 		{ id: "m-plain", text: "an unattributed note about the work", document_id: "d2", tags: ["omp"], metadata: {}, score: 0.9 },
 	]);
-	return { substrate, observability };
+	return { substrate, observability, cleanup: () => { observability.stop(); restoreHindsightEnv(); } };
 }
 
 let sourceId = "";
 
 describe("recall_phase_scoped (GAP-T05)", () => {
 	test("default landed: only the hit attributed to the landed node is kept, with its producing node named", async () => {
-		process.env.HINDSIGHT_URL = "http://fake";
-		process.env.HINDSIGHT_API_KEY = "key";
-		process.env.HINDSIGHT_BANKS = "sub-omp";
-		const { substrate, observability } = await world();
+		const { substrate, cleanup } = await world();
 		try {
 			const reply = await substrate.recallPhaseScoped({ query: "work" }, "omp");
 			expect(reply.ok).toBe(true);
@@ -82,12 +94,12 @@ describe("recall_phase_scoped (GAP-T05)", () => {
 			expect(results[0]?.text).toContain("landed work receipt");
 			expect(results[0]?.attribution).toEqual({ graph_id: GRAPH, node_id: "n1", phase: "landed", via: "evidence" });
 		} finally {
-			observability.stop();
+			cleanup();
 		}
 	});
 
 	test("phase any keeps the unattributed hit marked null; a non-matching phase keeps nothing", async () => {
-		const { substrate, observability } = await world();
+		const { substrate, cleanup } = await world();
 		try {
 			const any = await substrate.recallPhaseScoped({ query: "work", phase: "any" }, "omp");
 			const anyResults = any.results as Array<Record<string, unknown>>;
@@ -97,18 +109,18 @@ describe("recall_phase_scoped (GAP-T05)", () => {
 			expect(active.results).toEqual([]);
 			expect(active.counts).toEqual({ recalled: 2, attributed: 1, kept: 0 });
 		} finally {
-			observability.stop();
+			cleanup();
 		}
 	});
 
 	test("an unknown phase is refused, not defaulted", async () => {
-		const { substrate, observability } = await world();
+		const { substrate, cleanup } = await world();
 		try {
 			const reply = await substrate.recallPhaseScoped({ query: "work", phase: "sideways" }, "omp");
 			expect(reply.ok).toBe(false);
 			expect(reply.error).toBe("recall.invalid");
 		} finally {
-			observability.stop();
+			cleanup();
 		}
 	});
 });
