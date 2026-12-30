@@ -1,10 +1,9 @@
 /** CF-STEERING-01 one directive lifecycle, CF-STEERING-02 an inbox that survives restart. */
 import { z } from "zod";
 import type { SteeringDirective, SteeringRecord } from "../../../planning/steering.ts";
-import { SteeringDirectiveSchema, STEERING_PRIORITIES, STEERING_ACTIONS, STEERING_OUTCOMES } from "../../../planning/steering.ts";
+import { SteeringDirectiveSchema, STEERING_PRIORITIES, STEERING_ACTIONS, STEERING_OUTCOMES, STEERING_DIRECTIVE_ACTION } from "../../../planning/steering.ts";
 import { MESSAGE_DELIVERED_ACTION } from "../../../steering-messaging.ts";
 import { STEERING_QUEUED_ACTION } from "../../../planning/steering-delivery.ts";
-import { STEERING_DIRECTIVE_ACTION } from "../../../loop-steering.ts";
 import type { InboxProjection, UnifiedDirective } from "../../catalogue/steering.ts";
 import { action, creation, feature, query, writerOf, type FeatureApi, type FeatureDeps, type FeatureModule, type FeatureRecord, type ServerContext } from "../../engine/types.ts";
 import type { ControlSteeringCommand } from "../../../planes/spacetime-control.ts";

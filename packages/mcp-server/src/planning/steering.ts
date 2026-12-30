@@ -38,6 +38,7 @@ import { ANONYMOUS_SURFACE } from "../types.ts";
 import { errnoCode } from "./index.ts";
 import { STEERING_ANONYMOUS_ENV, steeringAnonymousMode } from "./steering-anonymous-mode.ts";
 import { SESSION_ID_RE } from "./presence.ts";
+import type { LoopPhase } from "../loop-event.ts";
 
 export const STEERING_ENABLED_ENV = "SUBSTRATE_PLANNING_STEERING";
 export const STEERING_PRINCIPALS_ENV = "SUBSTRATE_PLANNING_STEERING_PRINCIPALS";
@@ -230,6 +231,47 @@ export type SteeringRecord =
 			 */
 			sessionMoved?: boolean;
 	  };
+
+/**
+ * The loop-directive model, folded here from the retired `loop-steering.ts`
+ * (F1-R, SPE-51381): loop directives are read through the steering model, and
+ * the dataplane steering feature (CF-STEERING-01) projects them from the
+ * ledger. Only the pieces with live readers moved; the retired module's
+ * issue/deliver lifecycle had no caller outside its own tests.
+ */
+
+/**
+ * The action a steering-directive loop event maps onto. A stored-data key:
+ * it names loop-directive rows in the ledger, so its value never changes.
+ */
+export const STEERING_DIRECTIVE_ACTION = "loop.steering-directive";
+
+/** The closed set of lifecycle states a loop directive can be in. */
+export const LOOP_STEERING_DIRECTIVE_STATUSES = ["issued", "delivered", "acknowledged", "applied", "expired"] as const;
+export type LoopSteeringDirectiveStatus = (typeof LOOP_STEERING_DIRECTIVE_STATUSES)[number];
+
+/** What a loop directive targets. `nodeId` gates delivery on the node's phase. */
+export interface LoopDirectiveTarget {
+	graphId: string;
+	nodeId?: string;
+	sessionId?: string;
+}
+
+/** One loop steering directive. Lifecycle timestamps are set as it advances. */
+export interface LoopSteeringDirective {
+	id: string;
+	text: string;
+	target: LoopDirectiveTarget;
+	/** The phase the node must be at for delivery; absent means any phase. */
+	phase?: LoopPhase;
+	expiresAtMs: number;
+	status: LoopSteeringDirectiveStatus;
+	issuedAtMs: number;
+	deliveredAtMs?: number;
+	acknowledgedAtMs?: number;
+	appliedAtMs?: number;
+	expiredAtMs?: number;
+}
 
 /** The request a keyed command was made with (phase 77): its caller surface, its key, and the fingerprint of its request. */
 export interface SteeringKeyedRequest {
