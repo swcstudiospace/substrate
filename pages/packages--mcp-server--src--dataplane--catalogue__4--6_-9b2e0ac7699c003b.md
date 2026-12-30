@@ -1,39 +1,39 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src/dataplane/catalogue (4/6)","sourcesHash":"aa60a670775db6bf4c257754459c5255f32cd88c55938a4c1e177f1ab787dbd9","sourceSha":"a3ca0bece40bc04d64bf9be3e91187023b8aa1f8","sources":["packages/mcp-server/src/dataplane/catalogue/operations.ts","packages/mcp-server/src/dataplane/catalogue/planes.ts","packages/mcp-server/src/dataplane/catalogue/planning.ts","packages/mcp-server/src/dataplane/catalogue/realm.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src/dataplane/catalogue (4/6)","sourcesHash":"380d0d0aad3da11c06da47d2216777b0691b5c305e90cbc3dfbce96db974d23a","sourceSha":"de9a709de0a170cbbb852d871c5ac17060e77f25","sources":["packages/mcp-server/src/dataplane/catalogue/operations.ts","packages/mcp-server/src/dataplane/catalogue/planes.ts","packages/mcp-server/src/dataplane/catalogue/planning.ts","packages/mcp-server/src/dataplane/catalogue/realm.ts"]} -->
 # packages/mcp-server/src/dataplane/catalogue (4/6)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase declares the operations, planes, planning, and realm feature catalogues for the Continuum data plane as typed, readonly specification data.
+This module defines typed catalogue specifications for operations, planes, planning and realm features in the Continuum data plane.
 
 ## Interface
 
-- `packages/mcp-server/src/dataplane/catalogue/operations.ts` exports 23 record interfaces, the `OperationsTypes` map, and `OPERATIONS_FEATURES` with entries `CF-OPERATIONS-01` to `CF-OPERATIONS-16`.
-- `packages/mcp-server/src/dataplane/catalogue/planes.ts` exports 26 record interfaces, the `PlanesTypes` map, and `PLANES_FEATURES` with entries `CF-PLANES-01` to `CF-PLANES-17`.
-- `packages/mcp-server/src/dataplane/catalogue/planning.ts` exports 34 record interfaces, the `PlanningTypes` map, and `PLANNING_FEATURES` with entries `CF-PLANNING-01` to `CF-PLANNING-17`.
-- `packages/mcp-server/src/dataplane/catalogue/realm.ts` exports branded string types such as `SessionId`, `ActorId`, and `Sha256`, record interfaces paired with discriminated state unions, the `RealmTypes` map, and `REALM_FEATURES` with entries `CF-REALM-01` to `CF-REALM-12`.
-- No callers of these exports appear in the given source.
+- `packages/mcp-server/src/dataplane/catalogue/operations.ts` exports 23 record interfaces, the `OperationsTypes` map and `OPERATIONS_FEATURES` with entries `CF-OPERATIONS-01` to `CF-OPERATIONS-16`.
+- `packages/mcp-server/src/dataplane/catalogue/planes.ts` exports 26 record interfaces, the `PlanesTypes` map and `PLANES_FEATURES` with entries `CF-PLANES-01` to `CF-PLANES-17`.
+- `packages/mcp-server/src/dataplane/catalogue/planning.ts` exports 34 record interfaces, the `PlanningTypes` map and `PLANNING_FEATURES` with entries `CF-PLANNING-01` to `CF-PLANNING-17`.
+- `packages/mcp-server/src/dataplane/catalogue/realm.ts` exports branded ID and time types, state unions and record interfaces for 12 feature groups, the `RealmTypes` map and `REALM_FEATURES` with entries `CF-REALM-01` to `CF-REALM-12`.
+- No call sites are shown in the given source. Each feature array ends with `as const satisfies readonly FeatureSpec<​...Types>`, which checks the array against the corresponding type map imported from `spec.ts`.
 
 ## Contracts
 
-- Each feature array is declared `as const satisfies readonly FeatureSpec<​…Types>[]`, so entries are readonly at the type level and must match the corresponding type map shape.
-- Every feature entry carries `id`, `surface`, `name`, `problem`, `types`, `states`, `transitions`, `store`, `derived`, `idempotencyKey`, `events`, `authz`, `degradation`, `acceptance`, `dependsOn`, `phase`, `priority`, and `status` fields; the given entries use `status: "built"`.
-- Record fields are `readonly`; several fields are closed string unions, for example `DeployAttempt.failedStage`, `GateCheckResult.status`, and `BackupCoverageEntry.method` in `packages/mcp-server/src/dataplane/catalogue/operations.ts`, and `ReconcileDiscrepancy.comparison` in `packages/mcp-server/src/dataplane/catalogue/planes.ts`.
-- `packages/mcp-server/src/dataplane/catalogue/realm.ts` models lifecycle state differently: as discriminated unions keyed by `status`, where some variants carry extra fields such as `reviewer`, `by`, or `why`.
-- The given files contain type declarations and constant data only; `transitions`, `authz`, `degradation`, and `acceptance` are string data inside entries, not executable logic in these files.
+- Record fields are `readonly` throughout, and categorical fields use string-literal unions, for example `DeployAttempt.failedStage`, `GateCheckResult.status` and `BackupCoverageEntry.method`.
+- Nullable fields mark absent values explicitly, for example `DeployAttempt.finishedAt`, `GateReceiptRecord.unavailable` and `ReadCopyFreshness.lagSeconds`.
+- In `packages/mcp-server/src/dataplane/catalogue/realm.ts`, IDs use the local `Brand<​T, B>` helper, and state types are discriminated unions on `status` whose variants carry different payloads, for example `HeldWriteState` and `ExecControlState`.
+- Each feature entry declares `id`, `surface`, `name`, `problem`, `types`, `states`, `transitions`, `store`, `derived`, `idempotencyKey`, `events`, `authz`, `degradation`, `acceptance`, `dependsOn`, `phase`, `priority` and `status` as data.
+- The given source contains no functions, so no runtime validation, transition execution or failure handling is shown. `transitions`, `authz`, `degradation` and `acceptance` are string content in the entries, not code paths in these files.
 
 ## Connections
 
-- All four files import the type `FeatureSpec` from `./spec.ts`.
-- Entries name backing stores as strings, predominantly `postgres:…`, with some `timescale:…`, and list `derived` targets such as `dragonfly:…`, `greptime:…`, `databend:…`, and `spacetimedb:…`.
-- Cross-references appear only as `dependsOn` id strings, for example `CF-OPERATIONS-03` depends on `CF-SUBSTRATE-09` and `CF-OPERATIONS-01`, `CF-PLANES-04` on `CF-PLANES-03`, `CF-PLANNING-09` on `CF-PLANNING-08`, and `CF-OPERATIONS-15` on `CF-OPERATIONS-12` and `CF-OPERATIONS-13`. Several referenced ids are not defined in the given source.
+- The only code import shown in all four files is `import type { FeatureSpec } from "./spec.ts"` in each file.
+- Feature `dependsOn` values reference other catalogue IDs. Within these files they include cross-references such as `CF-OPERATIONS-03` depending on `CF-OPERATIONS-01`, several planes entries depending on `CF-PLANES-03`, and `CF-PLANNING-09` depending on `CF-PLANNING-08`.
+- `CF-OPERATIONS-03` also declares a dependency on `CF-SUBSTRATE-09`, which is not defined in the given source.
+- Entries name stores and derived sources as strings, including `postgres:`, `timescale:`, `greptime:`, `dragonfly:`, `spacetimedb:` and `databend:` prefixes. No store client code is shown.
 
 ## Review notes
 
-- Check that each entry's `types` array matches keys in its file's type map, and that new interfaces are added to both.
-- Check that every transition endpoint names a value present in that entry's `states` array, and that `surface` matches the file's surface string.
-- Check `dependsOn` ids resolve to intended entries, especially ids defined outside the given files.
-- Check `store`, `derived`, and `events` strings for naming consistency when adding entries, since they are plain strings in these files.
-- In `packages/mcp-server/src/dataplane/catalogue/realm.ts`, preserve the discriminated-union shape and branded id types rather than copying the flat-interface style of the other files.
+- When adding or renaming a record type, check that the interface, the corresponding entry in the `...Types` map and every feature `types` array stay in sync.
+- When editing `states` or `transitions`, check that every state named in a transition appears in the entry's `states` list and that `types` still matches the declared state owner.
+- Treat changes to `store`, `derived`, `events`, `authz`, `degradation` and `acceptance` as specification changes only; the given files do not execute them.
+- Check `idempotencyKey` values, which appear as `[redacted]` in the given source, and the partially redacted `SecretLeaseId` and `SecretLeaseState` definitions in `packages/mcp-server/src/dataplane/catalogue/realm.ts`, against the unredacted file before relying on them.
 
 <!-- openwiki:generated -->
 
