@@ -1,33 +1,31 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (46/52)","sourcesHash":"f4e8dcb406b49b6f3aac74e37c7d88de48c956ce9394d9b244f943c8cded8906","sourceSha":"de9a709de0a170cbbb852d871c5ac17060e77f25","sources":["packages/mcp-server/src/room-watch.ts","packages/mcp-server/src/route-policy.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (46/52)","sourcesHash":"c05b9e79dc21b4cb8e17b37aa66a381fadbd4fa211ea53b26ead3c87af63b192","sourceSha":"a0e50fbea7357430f56c6c25cd559f238559595f","sources":["packages/mcp-server/src/room-watch.ts","packages/mcp-server/src/route-policy.ts"]} -->
 # packages/mcp-server/src (46/52)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase provides room-thread watching with durable replay handling and per-route/per-tool access declarations for scoped callers.
+This part of `packages/mcp-server/src` contains the room-thread watcher that emits notices for externally arriving messages, and the declarative route/tool policy tables used for scoped-caller decisions.
 
 ## Interface
 
-`packages/mcp-server/src/room-watch.ts` exports `ROOM_WATCH_THREADS_MAX` (`32`), `ROOM_WATCH_BACKOFF_MIN_MS` (`1000`), `ROOM_WATCH_BACKOFF_MAX_MS` (`60000`), `WatchedThread` (`graphId`, `threadId`, nullable `to`), `WatchedMessage` (`id`, `from`), `WatchSink` (`message`, `live`), `RoomWatchPorts`, and `RoomWatcher`. `RoomWatcher.follow(thread)` starts holding a thread as not remembered, `resume()` re-holds previously returned threads, and `stop()` aborts all held watches and awaits in-flight runs. No external callers are shown in the given source.
+`packages/mcp-server/src/room-watch.ts` exports constants `ROOM_WATCH_THREADS_MAX` (32), `ROOM_WATCH_BACKOFF_MIN_MS` (1,000), and `ROOM_WATCH_BACKOFF_MAX_MS` (60,000); interfaces `WatchedThread` (`graphId`, `threadId`, nullable `to`), `WatchedMessage` (`id`, `from`), `WatchSink` (`message`, `live`), and `RoomWatchPorts`; and class `RoomWatcher`. `RoomWatcher.follow(thread)` starts holding a thread, `resume()` re-holds previously recorded threads, and `stop()` aborts all holds. All external effects go through injected `RoomWatchPorts`: `watch`, `threads`, `remember`, `seen`, `mark`, `notice`, `delay`, `log`. No caller outside this file is shown.
 
-`packages/mcp-server/src/route-policy.ts` exports `Declaration` (`{kind:"repo-gated",by}` or `{kind:"global",reason}`), `REST_ROUTE_POLICY`, `MCP_TOOL_POLICY`, `restDeclaration(path)`, and `toolDeclaration(tool)`. Both lookup functions return `Declaration | undefined`. No callers of these lookups are shown in the given source.
+`packages/mcp-server/src/route-policy.ts` exports type `Declaration` (`{kind:"repo-gated", by}` or `{kind:"global", reason}`), readonly records `REST_ROUTE_POLICY` and `MCP_TOOL_POLICY` keyed by route path or tool name, and lookup functions `restDeclaration(path)` and `toolDeclaration(tool)`, each returning the stored `Declaration` or `undefined`. The key derivation inside `restDeclaration` is redacted in the given source, so its exact form is not described here.
 
 ## Contracts
 
-In `packages/mcp-server/src/room-watch.ts`, `hold()` returns immediately if stopping, refreshes an already-held `threadId` to most-recent position, otherwise inserts a new `AbortController` and aborts/deletes oldest entries while size exceeds `32`. `resume()` retries `threads()` until non-null or abort, catches rejection as `null`, takes at most the first `32`, reverses that slice, and skips already-held threads. `stop()` aborts the stopping controller and every held controller, clears `held`, and awaits all `running` promises.
+`RoomWatcher` holds at most 32 threads in an insertion-ordered map: re-holding a held `threadId` moves it to the newest position without starting another watch; inserting beyond 32 aborts and removes oldest entries and logs each eviction. Retry delay is `min(60_000, 1_000 * 2 ** attempt)`. `keep()` loops until its signal aborts, calls `remember` until it returns true, and resets `attempt` only when a queued processing step returns true.
 
-`keep()` reconnects until aborted: it OR-accumulates `remember(thread)`, logs when still unregistered, calls `connect()`, logs non-abort failures, then delays by `backoff(attempt)` and increments `attempt`; successful steps invoke the callback that resets `attempt` to `0`. `backoff()` is `min(60000, 1000 * 2**attempt)`.
+In `connect()`, a `null` result from `seen()` throws. Messages arriving before `live()` are buffered. On `live()`, if not baselined, `baseline()` marks each buffered id then marks `null`, with no notices; if baselined, it delivers only messages after the last buffered id present in `seen.ids`. `deliver()` calls `notice` at most once per distinct `from` within a batch, calls `notice` before `mark` for each message, and returns `false` on the first failing `notice` or `mark`. Processing steps are chained serially on one promise; a failed step sets a failure flag, aborts the watch via a secondary controller, and causes later queued steps to be skipped.
 
-`connect()` throws when `seen()` returns `null`. Messages arriving before `live()` are buffered; after `live()` they go through a serialized promise chain. A step that returns `false` or rejects sets `failed`, logs, aborts the cut signal, and prevents later steps in that chain from running. If not baselined, buffered messages are individually `mark()`ed followed by `mark(thread, null)`. If baselined, `unseen()` keeps only messages after the last buffered id present in `seen.ids`. `deliver()` sends at most one `notice()` per `from` per batch, calls `notice()` before `mark()` for each message, and returns `false` immediately on either failing, leaving remaining messages in that batch unprocessed.
-
-In `packages/mcp-server/src/route-policy.ts`, the two records are keyed by exact REST path strings and exact tool-name strings as written. `toolDeclaration()` uses `Object.hasOwn(MCP_TOOL_POLICY, tool)`. `restDeclaration()` first computes a derived `key` — the derivation expression is redacted in the given source — then uses `Object.hasOwn(REST_ROUTE_POLICY, key)`. Undeclared keys therefore yield `undefined` from these functions; any refusal behaviour is not implemented in the shown code.
+`route-policy.ts` itself only stores declarations and performs `Object.hasOwn` lookups; it contains no handler or enforcement code in the shown source.
 
 ## Connections
 
-`packages/mcp-server/src/room-watch.ts` has no imports; all I/O is injected through `RoomWatchPorts`: `watch`, `threads`, `remember`, `seen`, `mark`, `notice`, `delay`, and `log`. `packages/mcp-server/src/route-policy.ts` imports `routeKey` from `./insights/route.ts`; its visible use is within the redacted derivation noted above.
+`room-watch.ts` has no imports shown; it depends solely on the injected `RoomWatchPorts` implementation and on `AbortController`/`AbortSignal`. `route-policy.ts` imports `routeKey` from `./insights/route.ts`; no unredacted use of it is visible in the given source.
 
 ## Review notes
 
-Check cap/eviction order, `resume()` slicing before reversing, backoff reset only on successful steps, `seen() === null` reconnect behaviour, baseline versus `unseen()` cutoff, one-notice-per-sender-per-batch scope, and notice-before-mark ordering with early `false` exit. For policy changes, check that new paths/tools are present under the exact lookup key, have the intended `kind`, and that `/insights/:id` handling in `restDeclaration()` remains consistent with the redacted key derivation.
+When changing `room-watch.ts`, check eviction order, the notice-before-mark ordering, per-batch sender deduplication, baseline versus replay slicing in `unseen()`, backoff reset conditions, and that `stop()` awaits the tracked running promises. When changing `route-policy.ts`, check that every new route path or tool name has an entry or the lookup returns `undefined`, and verify the named `by` checker or `reason` against the actual handlers elsewhere, since those behaviours are not implemented in this file.
 
 <!-- openwiki:generated -->
 
