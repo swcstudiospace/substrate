@@ -20,8 +20,8 @@ function registeredToolNames(): Set<string> {
 	return names;
 }
 
-/** Declared in MCP_TOOL_POLICY but registered on a surface this test does not parse: the dataplane tools are registered by the dataplane registrar and the context tools are REST routes audited under tool names (server.ts). */
-const DECLARED_ELSEWHERE = new Set(["dataplane_act", "dataplane_describe", "dataplane_get", "dataplane_query", "context_append", "context_window"]);
+/** Declared in MCP_TOOL_POLICY but registered on a surface this test does not parse: the dataplane tools are registered by the dataplane registrar and the context tools are REST routes audited under tool names (server.ts), and the operator_token_* tools are registered by the FR-20.2 branch, which this branch stacks on at merge time. */
+const DECLARED_ELSEWHERE = new Set(["dataplane_act", "dataplane_describe", "dataplane_get", "dataplane_query", "context_append", "context_window", "operator_token_revoke", "operator_token_revocations"]);
 
 describe("route policy declaration completeness (FR-22.2)", () => {
 	test("every registered MCP tool is declared", () => {

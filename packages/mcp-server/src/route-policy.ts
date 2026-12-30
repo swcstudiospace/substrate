@@ -271,6 +271,8 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	// phase-F16:begin
 	skill_lend_grant: GATED("skillLendGrant: operator only, refused to a non-operator before anything is written"),
 	skill_lend_status: GATED("skillLendStatus: operator only; names grants and refusal counts, never a skill's text"),
+	operator_token_revoke: GATED("operatorTokenRevoke: operator only, refused to a non-operator before anything is written; the store holds digests, no repository data"),
+	operator_token_revocations: GATED("operatorTokenRevocations: operator only; digests and metadata only, never a token value"),
 	skill_borrow: GATED("skillBorrow: closed until the owner's grant; every refusal about the owner or the skill answers the same not-found"),
 	// phase-F16:end
 	// phase-F7:begin
