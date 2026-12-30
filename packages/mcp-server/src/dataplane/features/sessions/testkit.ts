@@ -138,8 +138,10 @@ export function registry(entries: LiveEntry[] = []) {
 	const sessionRegistrySnapshot = async () => ({
 		ok: true as const,
 		snapshot: {
-			entries: state.entries.map((entry) => ({ session_id: entry.session_id, surface: entry.surface, repo: entry.repo ?? REPO, worktree_path: entry.worktree_path ?? null, ...(entry.host === undefined ? {} : { host: entry.host }), graph_id: null, node_id: null, lease_state: null, epoch: null, expires_at: null, files: entry.files ?? [], files_truncated: false })),
+			entries: state.entries.map((entry) => ({ session_id: entry.session_id, surface: entry.surface, repo: entry.repo ?? REPO, worktree_path: entry.worktree_path ?? null, ...(entry.host === undefined ? {} : { host: entry.host }), graph_id: null, node_id: null, lease_state: null, epoch: null, expires_at: null, files: entry.files ?? [], files_truncated: false, binding_state: "unbound" as const, stale: false, stale_node_id: null, stale_reason: null })),
 			conflicts: [],
+			node_conflicts: [],
+			lease_events: [],
 			as_of: new Date(START).toISOString(),
 			degraded: state.degraded,
 		},

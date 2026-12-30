@@ -355,6 +355,8 @@ export type SteeringError =
 	| { code: "invalid-directive" | "invalid-acknowledgement"; issues: string[] }
 	| { code: "rate-limited"; retryAfterMs: number }
 	| { code: "audit-unavailable"; attempts: number; lastErrorCode: string }
+	/** ENH-004 (GAP-001): the session-registry join behind `steering_list` failed; the read refuses rather than returning partial state. */
+	| { code: "registry-unavailable"; attempts: number; lastErrorCode: string }
 	| { code: SimpleSteeringCode };
 
 export type SteeringResult<T> = { ok: true; value: T } | { ok: false; error: SteeringError };

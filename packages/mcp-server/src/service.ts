@@ -217,6 +217,9 @@ import { dragonflyStreamBackend, parseCount as parseStreamCount, parsePosition, 
 // phase-G8:end
 // phase-G11:begin
 import { checkPayload, describeSchemas, EVENT_SCHEMA_UNREGISTERED_ACTION, schemaDefectPayload, schemaRefusalText, schemaRefuses, unregisteredPair } from "./event-schema.ts";
+import { labelPlaneRead, schemaModes, type PlaneModeLabel } from "./fabric/event-plane.ts";
+/** ENH-014 (GAP-002): per-schema plane-mode overrides. None are recorded yet, so every schema reports unknown rather than inheriting the global mode. */
+const SCHEMA_PLANE_MODES: ReadonlyMap<string, PlaneModeLabel> = new Map();
 // phase-G11:end
 // phase-G18:begin
 import { planRetention, type RetentionPlan, windowDaysFor } from "./retention-plan.ts";
@@ -730,7 +733,7 @@ import {
 	type WorktreeReport,
 	type WorktreeReportOutcome,
 } from "./worktree-registry.ts";
-import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
+import { detectSessionConflicts, SessionRegistry, steeringBindingFor, type SessionRegistrySnapshot } from "./session-registry.ts";
 // phase-F21:begin
 import { buildSnapshotNote, parseSnapshotNote, resumeFrom } from "./loop-phase-checkpoint.ts";
 import { stampedTransitions, stateAsOf } from "./loop-state-as-of.ts";
@@ -2844,6 +2847,13 @@ export class Substrate {
 			noteDelivered: (caller, owner, sessionId, directives) => this.noteSteeringDelivered(caller, owner, sessionId, directives),
 			idempotency: new SteeringIdempotency<SteeringAcknowledgeReply>(),
 			durable: this.steeringDurable,
+			// ENH-004/ENH-008 (GAP-001): steering_list joins the session registry beside session_state.
+			// A refused registry read answers null, and the read refuses loudly instead of going partial.
+			registryBinding: async (sessionId) => {
+				const result = await this.sessionRegistrySnapshot({ repo: null }, null);
+				if (!("snapshot" in result)) return null;
+				return steeringBindingFor(result.snapshot.entries, sessionId);
+			},
 			executeLiveCall: (invocation, effect, dispatch) => this.executeLiveCall(invocation, effect, dispatch),
 			closeAttention: async (caller, input) => {
 				const surface = caller.surface;
@@ -6603,8 +6613,13 @@ export class Substrate {
 	// phase-E3:end
 
 	/** `events_schemas` (G11): the registry of payload schemas with versions and digests, the mode in force, and the unregistered pairs discovery has counted. */
-	eventSchemas(): { mode: string; schemas: ReturnType<typeof describeSchemas>; unregistered: Array<{ surface: string; kind: string; action: string; count: number }>; unregistered_overflow: number } {
-		return { mode: this.config.eventSchema, schemas: describeSchemas(), unregistered: [...this.unregisteredActions.values()].sort((a, b) => b.count - a.count).slice(0, 50), unregistered_overflow: this.unregisteredOverflow };
+	eventSchemas(): { mode: string; schemas: ReturnType<typeof describeSchemas>; schema_modes: ReturnType<typeof schemaModes>; source_plane: PlaneModeLabel; shadow: boolean; unregistered: Array<{ surface: string; kind: string; action: string; count: number }>; unregistered_overflow: number } {
+		const schemas = describeSchemas();
+		// ENH-014 (GAP-002): mode per schema — a schema with no recorded plane mode of its own reports
+		// unknown, never the global mode inherited as if it were the schema's. ENH-010: the read itself
+		// is labelled with the plane it was served from.
+		const labelled = labelPlaneRead({ mode: this.config.eventSchema, schemas, schema_modes: schemaModes(schemas.map((schema) => schema.id), SCHEMA_PLANE_MODES) }, this.config.eventSchema === "enforce" ? "authoritative" : "shadow");
+		return { ...labelled, unregistered: [...this.unregisteredActions.values()].sort((a, b) => b.count - a.count).slice(0, 50), unregistered_overflow: this.unregisteredOverflow };
 	}
 	// phase-G11:end
 
@@ -12172,11 +12187,11 @@ export class Substrate {
 		const withAttestation = attestation ? { attestation } : {};
 		const empty = (): { ok: true; snapshot: SessionRegistrySnapshot; attestation?: IdentityAttestation } => ({
 			ok: true,
-			snapshot: { entries: [], conflicts: [], as_of: new Date().toISOString(), degraded: false },
+			snapshot: { entries: [], conflicts: [], node_conflicts: [], lease_events: [], as_of: new Date().toISOString(), degraded: false },
 			...withAttestation,
 		});
 		if (repos !== null && repos.length === 0) return empty();
-		if (this.index === null) return { ok: true, snapshot: { entries: [], conflicts: [], as_of: new Date().toISOString(), degraded: true }, ...withAttestation };
+		if (this.index === null) return { ok: true, snapshot: { entries: [], conflicts: [], node_conflicts: [], lease_events: [], as_of: new Date().toISOString(), degraded: true }, ...withAttestation };
 		if (this.sessionRegistryReader === null) this.sessionRegistryReader = new SessionRegistry(this.index.sessionRegistry());
 		const snapshot = await this.sessionRegistryReader.current();
 		let entries = snapshot.entries;
