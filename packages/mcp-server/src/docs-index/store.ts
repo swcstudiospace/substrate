@@ -1,3 +1,4 @@
+import { sanitizeIndexText } from "./chunk.ts";
 /**
  * Where the document index keeps its pages and their chunks (ADR 0029), and how it ranks them.
  *
@@ -260,17 +261,17 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 		},
 
 		async put(document) {
-			const rows = document.chunks.map((chunk, ordinal) => ({ ordinal, heading_path: chunk.headingPath, content: chunk.content, embedding: vectorLiteral(chunk.embedding) }));
+			const rows = document.chunks.map((chunk, ordinal) => ({ ordinal, heading_path: sanitizeIndexText(chunk.headingPath), content: sanitizeIndexText(chunk.content), embedding: vectorLiteral(chunk.embedding) }));
 			await sql.begin(async (tx: SQL) => {
 				// The chunks go with their document (`on delete cascade`).
 				await tx`delete from doc_index_documents where dataset = ${document.dataset} and source_url = ${document.sourceUrl}`;
 				await tx`
 					insert into doc_index_documents (dataset, source_url, document_id, title, commit_sha, sha256, version, model, chunk_count, updated_at)
-					values (${document.dataset}, ${document.sourceUrl}, ${document.documentId}, ${document.title}, ${document.commit}, ${document.sha256}, ${document.version}, ${document.model}, ${rows.length}, now())`;
+					values (${document.dataset}, ${document.sourceUrl}, ${document.documentId}, ${sanitizeIndexText(document.title)}, ${document.commit}, ${document.sha256}, ${document.version}, ${document.model}, ${rows.length}, now())`;
 				// `text::jsonb`: a bare `::jsonb` bind JSON-encodes the string a second time.
 				await tx`
 					insert into doc_index_chunks (document_id, ordinal, dataset, title, heading_path, content, embedding)
-					select ${document.documentId}, r.ordinal, ${document.dataset}, ${document.title}, r.heading_path, r.content, r.embedding::vector
+					select ${document.documentId}, r.ordinal, ${document.dataset}, ${sanitizeIndexText(document.title)}, r.heading_path, r.content, r.embedding::vector
 					from jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb) as r(ordinal int, heading_path text, content text, embedding text)`;
 			});
 		},

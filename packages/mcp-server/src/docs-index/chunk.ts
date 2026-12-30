@@ -7,6 +7,38 @@
  * longer than {@link CHUNK_MAX_CHARS} is split at line ends, and a single line longer than that is cut.
  */
 
+/** Replacement for text Postgres cannot hold: a NUL or an unpaired surrogate. */
+export const JSONB_UNSAFE_REPLACEMENT = "\uFFFD";
+
+/**
+ * Make text safe for the chunk writer's `JSON.stringify(rows)::text::jsonb` cast (SUBSTRATE-350):
+ * Postgres jsonb refuses a `\u0000` escape and unpaired surrogates with "unsupported Unicode escape
+ * sequence", which failed whole pages of the planning refresh. NULs and unpaired surrogates become
+ * U+FFFD; paired surrogates and every other character pass through unchanged.
+ */
+export function sanitizeIndexText(text: string): string {
+	let out = "";
+	for (let i = 0; i < text.length; i += 1) {
+		const code = text.charCodeAt(i);
+		if (code === 0) {
+			out += JSONB_UNSAFE_REPLACEMENT;
+		} else if (code >= 0xd800 && code <= 0xdbff) {
+			const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+			if (next >= 0xdc00 && next <= 0xdfff) {
+				out += text[i] + text[i + 1];
+				i += 1;
+			} else {
+				out += JSONB_UNSAFE_REPLACEMENT;
+			}
+		} else if (code >= 0xdc00 && code <= 0xdfff) {
+			out += JSONB_UNSAFE_REPLACEMENT;
+		} else {
+			out += text[i];
+		}
+	}
+	return out;
+}
+
 /** The size a chunk is packed up to: about 300 tokens, inside the embedding model's 512 with its heading trail. */
 export const CHUNK_TARGET_CHARS = 1200;
 /** No chunk is longer than this. */
