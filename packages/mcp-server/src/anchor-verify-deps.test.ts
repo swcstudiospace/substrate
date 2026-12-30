@@ -3,7 +3,7 @@
  * no real clock: every read arrives through the ports, and `nowMs` is fixed.
  */
 import { describe, expect, test } from "bun:test";
-import { buildSignerRotateEvent, formatMemo, HOUR_MS, merkleRootHex, type Rpc, type TransactionMemo } from "@substrate/ledger";
+import { ANCHOR_SIGNER_ROTATE_ACTION, buildSignerRotateEvent, formatMemo, HOUR_MS, merkleRootHex, type Rpc, type TransactionMemo } from "@substrate/ledger";
 import { DEVNET_GENESIS_HASH } from "./anchor.ts";
 import {
 	anchorEvidenceFor,
@@ -342,7 +342,15 @@ describe("the signer set: the configured key plus operator rotations", () => {
 		const result = await verifyEventRef(w.ports, "evt_v16_note");
 		expect(result.status).toBe("anchored");
 		const rotationQueries = w.ledger.queries.filter((query) => query.match?.surface !== undefined && query.match.session_id === undefined);
-		expect(rotationQueries).toEqual([{ match: { kind: "note", surface: OPERATOR }, limit: LOOKUP_ROW_LIMIT, order: "desc", includePayload: true }]);
+		expect(rotationQueries).toEqual([
+			{
+				match: { kind: "note", surface: OPERATOR },
+				payloadPair: { key: "action", value: ANCHOR_SIGNER_ROTATE_ACTION },
+				limit: LOOKUP_ROW_LIMIT,
+				order: "desc",
+				includePayload: true,
+			},
+		]);
 	});
 
 	test("the same rotation written by a surface that is not an operator is never read: the new key is a mismatch", async () => {
