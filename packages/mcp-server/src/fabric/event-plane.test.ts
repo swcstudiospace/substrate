@@ -68,6 +68,30 @@ describe("GAP-002 enhancements (ENH-009…014)", () => {
 		expect(pollTransitions([], 9)).toEqual({ events: [], next_cursor: 9, gap: null });
 	});
 
+	test("ENH-012 edges: lag exactly at budget is ok; an open breaker with unmeasured lag is unknown, not degraded-by-guess", () => {
+		const status = perStreamStatus(
+			[
+				{ stream: "AT-BUDGET", subject: null, breaker: "closed", lag_ms: 5_000 },
+				{ stream: "OPEN-UNMEASURED", subject: null, breaker: "open", lag_ms: null },
+				{ stream: "HALF-OPEN", subject: null, breaker: "half-open", lag_ms: 0 },
+			],
+			5_000,
+		);
+		expect(status.map((row) => row.state)).toEqual(["ok", "unknown", "degraded"]);
+	});
+
+	test("ENH-011: a hole inside the retained window is signalled as a gap", () => {
+		const poll = pollTransitions(
+			[
+				{ seq: 3, subject: "cf.transition", payload: null },
+				{ seq: 5, subject: "cf.transition", payload: null },
+			],
+			2,
+		);
+		expect(poll.gap).toEqual({ from_seq: 4, to_seq: 4 });
+		expect(poll.events.map((event) => event.seq)).toEqual([3, 5]);
+	});
+
 	test("eventPlaneStatus assembles gate and streams", () => {
 		const status = eventPlaneStatus("shadow", [{ name: "probe", ok: true }], [{ stream: "LEDGER", subject: null, breaker: "closed", lag_ms: 1 }], 1_000);
 		expect(status.promotion.mode).toBe("shadow");

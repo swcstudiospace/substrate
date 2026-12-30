@@ -277,6 +277,17 @@ describe("GAP-001 enhancements (ENH-001…008)", () => {
 		expect(epochRegression(null, 5)).toBe(false);
 	});
 
+	test("ENH-003/005: two holders of one node each keep their lifecycle (no silent overwrite in the diff)", () => {
+		const before = buildSessionRegistry(rows({ nodes: [heldNode("sess-1", 3, NOW + 600_000), heldNode("sess-2", 1, NOW + 600_000)] }), NOW, { worktreeTtlMs: TTL_MS });
+		const after = buildSessionRegistry(rows({ nodes: [heldNode("sess-2", 1, NOW + 600_000)] }), NOW, { worktreeTtlMs: TTL_MS });
+		const events = leaseLifecycleEvents(before, after);
+		expect(events).toHaveLength(1);
+		expect(events[0]).toMatchObject({ kind: "expiry", session_id: "sess-1", old_epoch: 3 });
+		const takeover = leaseLifecycleEvents(before, buildSessionRegistry(rows({ nodes: [heldNode("sess-2", 1, NOW + 600_000), heldNode("sess-3", 4, NOW + 600_000)] }), NOW, { worktreeTtlMs: TTL_MS }));
+		expect(takeover).toHaveLength(1);
+		expect(takeover[0]).toMatchObject({ kind: "takeover", session_id: "sess-3", previous_session_id: "sess-1", old_epoch: 3, new_epoch: 4 });
+	});
+
 	test("SessionRegistry diffs lease events between successful reads; the first read is the baseline", async () => {
 		let current = rows({ nodes: [heldNode("sess-1", 3, NOW + 600_000)] });
 		const store = { async snapshot(): Promise<RegistryRows> { return current; } };
@@ -288,6 +299,26 @@ describe("GAP-001 enhancements (ENH-001…008)", () => {
 		const second = await registry.current(NOW);
 		expect(second.lease_events).toHaveLength(1);
 		expect(second.lease_events[0]).toMatchObject({ kind: "renewal", old_epoch: 3, new_epoch: 4, receipted: true });
+	});
+
+	test("a degraded answer never re-emits the previous read's lease events", async () => {
+		let down = false;
+		let current = rows({ nodes: [heldNode("sess-1", 3, NOW + 600_000)] });
+		const store = {
+			async snapshot(): Promise<RegistryRows> {
+				if (down) throw new Error("index down");
+				return current;
+			},
+		};
+		const registry = new SessionRegistry(store, { worktreeTtlMs: TTL_MS });
+		await registry.current(NOW);
+		current = rows({ nodes: [heldNode("sess-1", 4, NOW + 900_000)] });
+		const renewed = await registry.current(NOW);
+		expect(renewed.lease_events).toHaveLength(1);
+		down = true;
+		const degraded = await registry.current(NOW);
+		expect(degraded.degraded).toBe(true);
+		expect(degraded.lease_events).toEqual([]);
 	});
 });
 

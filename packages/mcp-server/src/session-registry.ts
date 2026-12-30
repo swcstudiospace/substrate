@@ -412,34 +412,62 @@ export function detectNodeConflicts(entries: readonly RegistryEntry[]): NodeConf
  * shows up as a sequence gap downstream rather than silent state drift.
  */
 export function leaseLifecycleEvents(previous: readonly RegistryEntry[], next: readonly RegistryEntry[]): LeaseLifecycleEvent[] {
+	// Held entries keyed by (graph, node, session): two live sessions can hold one node at once (the
+	// ENH-005 conflict case), and keying by node alone would silently drop one holder's transitions.
 	const heldOf = (entries: readonly RegistryEntry[]): Map<string, RegistryEntry> => {
 		const held = new Map<string, RegistryEntry>();
 		for (const entry of entries) {
 			if (entry.lease_state !== "held" || entry.graph_id === null || entry.node_id === null) continue;
-			held.set(`${entry.graph_id}\0${entry.node_id}`, entry);
+			held.set(`${entry.graph_id}\0${entry.node_id}\0${entry.session_id}`, entry);
 		}
 		return held;
 	};
 	const before = heldOf(previous);
 	const after = heldOf(next);
 	const events: LeaseLifecycleEvent[] = [];
+	const base = (entry: RegistryEntry) => ({ graph_id: entry.graph_id as string, node_id: entry.node_id as string });
+	// A node whose holder set changed hands: pair the departed holder with the arriving one as a
+	// takeover (one event per departed/arriving pair, in sorted order); a pure arrival is a grant and
+	// a pure departure an expiry, both handled by the per-holder diff below.
+	const holdersOf = (held: Map<string, RegistryEntry>): Map<string, RegistryEntry[]> => {
+		const byNode = new Map<string, RegistryEntry[]>();
+		for (const entry of held.values()) {
+			const key = `${entry.graph_id}\0${entry.node_id}`;
+			const list = byNode.get(key);
+			if (list) list.push(entry);
+			else byNode.set(key, [entry]);
+		}
+		return byNode;
+	};
+	const beforeByNode = holdersOf(before);
+	const afterByNode = holdersOf(after);
+	const paired = new Set<string>();
+	for (const [nodeKey, afterHolders] of afterByNode) {
+		const beforeHolders = beforeByNode.get(nodeKey) ?? [];
+		const departed = beforeHolders.filter((entry) => !afterHolders.some((holder) => holder.session_id === entry.session_id)).sort((a, b) => byCodeUnit(a.session_id, b.session_id));
+		const arriving = afterHolders.filter((entry) => !beforeHolders.some((holder) => holder.session_id === entry.session_id)).sort((a, b) => byCodeUnit(a.session_id, b.session_id));
+		for (const [index, entry] of arriving.entries()) {
+			const prior = departed[index];
+			if (prior === undefined) continue;
+			paired.add(`${nodeKey}\0${entry.session_id}`);
+			paired.add(`${nodeKey}\0${prior.session_id}`);
+			events.push({ kind: "takeover", session_id: entry.session_id, previous_session_id: prior.session_id, ...base(entry), old_epoch: prior.epoch, new_epoch: entry.epoch, old_expires_at: prior.expires_at, new_expires_at: entry.expires_at, receipted: prior.epoch !== null && entry.epoch !== null });
+		}
+	}
 	for (const [key, entry] of after) {
+		if (paired.has(key)) continue;
 		const prior = before.get(key);
 		if (prior === undefined) {
-			events.push({ kind: "grant", session_id: entry.session_id, previous_session_id: null, graph_id: entry.graph_id as string, node_id: entry.node_id as string, old_epoch: null, new_epoch: entry.epoch, old_expires_at: null, new_expires_at: entry.expires_at, receipted: entry.epoch !== null });
-			continue;
-		}
-		if (prior.session_id !== entry.session_id) {
-			events.push({ kind: "takeover", session_id: entry.session_id, previous_session_id: prior.session_id, graph_id: entry.graph_id as string, node_id: entry.node_id as string, old_epoch: prior.epoch, new_epoch: entry.epoch, old_expires_at: prior.expires_at, new_expires_at: entry.expires_at, receipted: prior.epoch !== null && entry.epoch !== null });
+			events.push({ kind: "grant", session_id: entry.session_id, previous_session_id: null, ...base(entry), old_epoch: null, new_epoch: entry.epoch, old_expires_at: null, new_expires_at: entry.expires_at, receipted: entry.epoch !== null });
 			continue;
 		}
 		if (prior.expires_at !== entry.expires_at || prior.epoch !== entry.epoch) {
-			events.push({ kind: "renewal", session_id: entry.session_id, previous_session_id: null, graph_id: entry.graph_id as string, node_id: entry.node_id as string, old_epoch: prior.epoch, new_epoch: entry.epoch, old_expires_at: prior.expires_at, new_expires_at: entry.expires_at, receipted: prior.epoch !== null && entry.epoch !== null });
+			events.push({ kind: "renewal", session_id: entry.session_id, previous_session_id: null, ...base(entry), old_epoch: prior.epoch, new_epoch: entry.epoch, old_expires_at: prior.expires_at, new_expires_at: entry.expires_at, receipted: prior.epoch !== null && entry.epoch !== null });
 		}
 	}
 	for (const [key, entry] of before) {
-		if (after.has(key)) continue;
-		events.push({ kind: "expiry", session_id: entry.session_id, previous_session_id: null, graph_id: entry.graph_id as string, node_id: entry.node_id as string, old_epoch: entry.epoch, new_epoch: null, old_expires_at: entry.expires_at, new_expires_at: null, receipted: entry.epoch !== null });
+		if (paired.has(key) || after.has(key)) continue;
+		events.push({ kind: "expiry", session_id: entry.session_id, previous_session_id: null, ...base(entry), old_epoch: entry.epoch, new_epoch: null, old_expires_at: entry.expires_at, new_expires_at: null, receipted: entry.epoch !== null });
 	}
 	return events.sort((a, b) => byCodeUnit(a.graph_id, b.graph_id) || byCodeUnit(a.node_id, b.node_id) || byCodeUnit(a.kind, b.kind));
 }
@@ -517,7 +545,9 @@ export class SessionRegistry {
 			this.previousEntries = entries;
 			return snapshot;
 		} catch {
-			if (this.lastKnown !== null) return { ...this.lastKnown, degraded: true };
+			// A degraded answer replays the last-known entries but never its lease events: those were
+			// the previous read's transitions, and re-emitting them would double-count the lifecycle.
+			if (this.lastKnown !== null) return { ...this.lastKnown, degraded: true, lease_events: [] };
 			return { entries: [], conflicts: [], node_conflicts: [], lease_events: [], as_of: new Date(nowMs).toISOString(), degraded: true };
 		}
 	}

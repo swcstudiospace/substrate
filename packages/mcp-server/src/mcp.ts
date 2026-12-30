@@ -26,7 +26,7 @@ import { buildFabricCompliance } from "./fabric/compliance.ts";
 import { gatherFabricFacts } from "./fabric/gather.ts";
 import { buildFabricSuggestions } from "./fabric/optimize.ts";
 import { buildFabricStatus } from "./fabric/status.ts";
-import { eventPlaneStatus, labelPlaneRead } from "./fabric/event-plane.ts";
+import { eventPlaneStatus } from "./fabric/event-plane.ts";
 import { DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT } from "./greptime.ts";
 import { MAX_LEASE_TTL_SECONDS, MIN_LEASE_TTL_SECONDS } from "./lease.ts";
 import { acknowledgeSteeringWithState, DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_INPUT, LIVE_SESSION_UPDATE_INPUT, LiveSessionBoundaryError, SESSION_BINDING_INPUT, queueSteering, STEERING_ACKNOWLEDGE_INPUT, STEERING_LIST_INPUT, STEERING_QUEUE_INPUT, listSteering, steeringFailed, type PreparedLiveDispatch, type SteeringCaller, type SteeringWriteResult } from "./planning/steering-tools.ts";
@@ -1810,9 +1810,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		},
 		async (args) => {
 			const outcome = await substrate.queryEventsFor(args, callerSurface);
-			// ENH-010 (GAP-002): event data carries the plane it was served from in the response, so
-			// shadow-sourced data is never passed off as authoritative.
-			return outcome.ok ? json(labelPlaneRead(outcome.result as unknown as Record<string, unknown>, substrate.config.eventSchema === "enforce" ? "authoritative" : "shadow")) : { ...json(outcome.body), isError: true };
+			return outcome.ok ? json(outcome.result) : { ...json(outcome.body), isError: true };
 		},
 	);
 
@@ -4841,7 +4839,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				[
 					{ name: "nats-probe", ok: nats === undefined ? null : nats.state !== "unknown" },
 					{ name: "breaker-closed", ok: nats === undefined ? null : nats.breaker === "closed" },
-					{ name: "stream-lag-within-budget", ok: lags === undefined || lags === null ? null : lags.every((lag) => lag.lag_seconds === null || lag.lag_seconds <= 60) },
+					{ name: "stream-lag-within-budget", ok: lags === undefined || lags === null ? null : lags.every((lag) => lag.lag_seconds !== null && lag.lag_seconds <= 60) },
 				],
 				(lags ?? []).map((lag) => ({ stream: lag.programme, subject: lag.name, breaker: nats?.breaker ?? null, lag_ms: lag.lag_seconds === null ? null : lag.lag_seconds * 1000 })),
 				60_000,

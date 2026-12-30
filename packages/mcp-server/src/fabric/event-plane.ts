@@ -87,9 +87,11 @@ export interface StreamGapReport {
 /**
  * ENH-013 (GAP-002): ledger-to-stream gap detection with a repair path. Compares the ledger's
  * sequence set against what the stream delivered: each missing run is listed as a range, and is
- * repairable exactly when the ledger still holds it (by construction it does — the ledger set is
- * the input; a sequence the caller marks pruned via `prunedThrough` is unrepairable and the report
- * says the stream stays incomplete).
+ * repairable exactly when the ledger still holds it. `ledgerSeqs` is the set the ledger still
+ * holds — a pruned sequence is absent from it and so is never counted missing; `prunedThrough`
+ * additionally marks a delivered-side watermark: a missing sequence at or below it is labelled
+ * unrepairable (the repair path will not re-deliver it) and the report says the stream stays
+ * incomplete after repair.
  */
 export function detectStreamGaps(ledgerSeqs: readonly number[], deliveredSeqs: readonly number[], prunedThrough = 0): StreamGapReport {
 	const delivered = new Set(deliveredSeqs);
@@ -145,8 +147,20 @@ export function pollTransitions(retained: readonly TransitionEvent[], cursor: nu
 	const ordered = [...retained].sort((a, b) => a.seq - b.seq);
 	if (ordered.length === 0) return { events: [], next_cursor: cursor, gap: null };
 	const oldest = ordered[0] as TransitionEvent;
-	const gap = cursor < oldest.seq - 1 ? { from_seq: cursor + 1, to_seq: oldest.seq - 1 } : null;
+	let gap = cursor < oldest.seq - 1 ? { from_seq: cursor + 1, to_seq: oldest.seq - 1 } : null;
 	const events = ordered.filter((event) => event.seq > cursor);
+	// A hole inside the retained window is a missed range too: name the first one rather than
+	// delivering around it as if the stream were continuous.
+	if (gap === null) {
+		for (let index = 1; index < events.length; index += 1) {
+			const prior = events[index - 1] as TransitionEvent;
+			const current = events[index] as TransitionEvent;
+			if (current.seq > prior.seq + 1) {
+				gap = { from_seq: prior.seq + 1, to_seq: current.seq - 1 };
+				break;
+			}
+		}
+	}
 	return { events, next_cursor: events.length > 0 ? (events[events.length - 1] as TransitionEvent).seq : cursor, gap };
 }
 

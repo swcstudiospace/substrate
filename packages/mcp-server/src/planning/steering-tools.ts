@@ -400,22 +400,23 @@ export async function listSteering(wiring: SteeringWiring, caller: SteeringCalle
   const directives = wiring.inbox.recordsFor(checked.access.sessionId).map((record): ListedSteeringDirective => {
    const { directive } = record; return { id: directive.id, author_principal_id: directive.author.principalId, priority: directive.priority, action: directive.action, body: directive.body, plan_ref: directive.planRef ?? null, conflicts_with_active_plan: directive.conflictsWithActivePlan, created_at_ms: directive.createdAtMs, queued_at_ms: record.queuedAtMs, state: record.state, outcome: record.state === "acknowledged" ? record.outcome : null, confirmed: record.state === "acknowledged" && record.confirmed, acknowledged_at_ms: record.state === "acknowledged" ? record.acknowledgedAtMs : null, reason: record.state === "acknowledged" ? record.reason ?? null : null };
   });
-  // ENH-004/ENH-008 (GAP-001): join the registry binding in beside session_state. A wired join that
-  // fails refuses the read loudly — partial state is never returned as if it were the whole read.
+  await wiring.boundary.recheck(prepared);
+  // ENH-004/ENH-008 (GAP-001): join the registry binding in beside session_state, after the boundary
+  // recheck so a failed recheck never has registry state read under it. A wired join that fails
+  // refuses the read loudly — partial state is never returned as if it were the whole read.
   let binding: SteeringBinding | null = null;
   if (wiring.registryBinding !== undefined) {
    try { binding = await wiring.registryBinding(checked.access.sessionId); }
    catch (cause) { return { status: "refused", error: { code: "registry-unavailable", attempts: 1, lastErrorCode: errnoCode(cause) } }; }
    if (binding === null) return { status: "refused", error: { code: "registry-unavailable", attempts: 1, lastErrorCode: "registry-binding-missing" } };
   }
-  await wiring.boundary.recheck(prepared);
   wiring.noteDelivered?.(checked.access.caller.surface, checked.snapshot.ownerSurface, checked.access.sessionId, directives.filter(directive => directive.state === "queued"));
   if (binding === null) return { status: "listed", target_session_id: checked.access.sessionId, directives, session_state: { status: "held", state: checked.snapshot.session.state } };
   // ENH-008: an epoch that moved backwards since this wiring last listed the session is a conflict.
   const epochs = lastLeaseEpochs.get(wiring) ?? new Map<string, number>();
   const previousEpoch = binding.lease_epoch === null ? undefined : epochs.get(checked.access.sessionId);
   const conflict = previousEpoch !== undefined && epochRegression(previousEpoch, binding.lease_epoch) ? { code: "epoch-regression" as const, previous_epoch: previousEpoch, current_epoch: binding.lease_epoch as number } : undefined;
-  if (binding.lease_epoch !== null) { epochs.set(checked.access.sessionId, binding.lease_epoch); lastLeaseEpochs.set(wiring, epochs); }
+  if (binding.lease_epoch !== null) { if (epochs.size >= 1024) epochs.clear(); epochs.set(checked.access.sessionId, binding.lease_epoch); lastLeaseEpochs.set(wiring, epochs); }
   return { status: "listed", target_session_id: checked.access.sessionId, directives, session_state: { status: "held", state: checked.snapshot.session.state, lease_epoch: binding.lease_epoch, graph_id: binding.graph_id, node_id: binding.node_id }, registry_binding: binding, ...(conflict === undefined ? {} : { binding_conflict: conflict }) };
  }, dispatch); } catch (cause) { if (cause instanceof LiveSessionBoundaryError) return cause.refusal; throw cause; }
 }
