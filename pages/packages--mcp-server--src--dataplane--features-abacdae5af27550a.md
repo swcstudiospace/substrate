@@ -1,41 +1,52 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src/dataplane/features","sourcesHash":"dff9f6cbc527346f03f66d2e31c2d6dde1ee2817afa9dace44c28575a056a8b1","sourceSha":"971a65ee15b8fdfa765dd0306f0c222e444e309a","sources":["packages/mcp-server/src/dataplane/features/rotation.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src/dataplane/features","sourcesHash":"55fcd9500a3be4fe024ee5f0acb265c012110723e7dad7e80d3aeaaa1a46a750","sourceSha":"a3e06a414ea0e9d192b583167092a56d46f6406c","sources":["packages/mcp-server/src/dataplane/features/rotation.ts"]} -->
 # packages/mcp-server/src/dataplane/features
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module provides bounded, resumable sweeps over feature records in `packages/mcp-server/src/dataplane/features/rotation.ts`.
+This module provides time-bounded, paginated rotation over feature records in `packages/mcp-server/src/dataplane/features/rotation.ts`, so repeated runs progress through a backlog rather than restarting each time.
 
 ## Interface
 
-The only export shown is `rotation<​D = unknown>(feature, filter, limit)` in `packages/mcp-server/src/dataplane/features/rotation.ts`. It takes a `FeatureId`, a `filter` containing only `state` and `keyPrefix` from `FeatureFilter`, and a numeric `limit`. It returns an async function accepting a context picked to `features` and `deps` from `ServerContext`, which resolves to `FeatureRecord<​D>[]`. No callers are shown in the provided source.
+- `deadline(deps, ms)` — exported. Takes `Pick<​FeatureDeps, "now">` and a duration in milliseconds; returns a `() => boolean` predicate. No call sites are shown in the given source.
+- `budgetedRotation<​D = unknown>(feature, filter, limit)` — exported. Takes a `FeatureId`, `Pick<​FeatureFilter, "state" | "keyPrefix">`, and a numeric `limit`. Returns an async function `(context, expired, handle) => Promise<​void>` where `context` is `Pick<​ServerContext, "features" | "deps">`, `expired` is `() => boolean`, and `handle` is `(record: FeatureRecord<​D>) => Promise<​unknown>`. No call sites are shown in the given source.
+- `pageAfter(features, feature, filter, limit, after)` — internal, not exported. Returns `Promise<​FeatureRecord<​D>[]>` from a single `features.list` call, with a possible second call (see Contracts).
 
 ## Contracts
 
-Each `rotation(...)` call creates one `WeakMap<​FeatureDeps, FeatureRecord<​D>>` captured in the closure. The returned function reads the current position with `positions.get(deps)`, so continuation state is keyed by the identity of the `deps` object and held only in that map.
-
-Every invocation calls `features.list<​D>(feature, read)` where `read` is `{ ...filter, order: "oldest", limit }`, adding `after` set to the stored record when one exists. It does not truncate, sort, or filter the returned page itself; the size, ordering, and filtering behaviour of the page are whatever `features.list` does with those arguments.
-
-If the first page is empty and a stored `after` existed, it retries exactly once with the same `read` without `after`. It then examines the final page: if `page.length <​ limit` or the page has no last element, it deletes the position for `deps`; otherwise it stores `page.at(-1)` as the next position. A short or empty page therefore makes the next call for that `deps` start without `after`, and a page of exactly `limit` makes the next call continue from its last record.
-
-There is no validation of `limit`, `feature`, or `filter`, and no error handling. If either `features.list` call rejects, the returned promise rejects and the delete/set at the end is not reached, so the previously stored position is left as it was.
+- `deadline` captures `end = deps.now().getTime() + ms` once at creation; the returned predicate re-reads `deps.now()` on each call and returns `deps.now().getTime() >= end`.
+- `pageAfter` builds `read = { ...filter, order: "oldest", limit }`. If `after` is `undefined`, it calls `features.list(feature, read)`; otherwise it calls `features.list(feature, { ...read, after })`. If that page is empty and `after` was defined, it calls `features.list(feature, read)` again and returns that result; otherwise it returns the first page.
+- `budgetedRotation`'s returned function fetches one page via `pageAfter` using the position stored for the current `deps` object, then iterates that page in order.
+- `expired()` is not checked before the first record of a page; it is checked before every subsequent record, and iteration breaks when it returns true after at least one record has been handled.
+- A throwing `handle` does not stop iteration: the error is kept only if no earlier error was kept (`failure ??= cause`), remaining records are still handled subject to `expired()`, and the first captured error is thrown after the loop and after the position update.
+- A record whose `handle` throws still counts as `handled` for position purposes.
+- Position is stored in a `WeakMap<​FeatureDeps, FeatureRecord<​D>>` created per `budgetedRotation` call, keyed by the `deps` object identity. After the loop: if no record was handled, or the last handled record is the page's last element and `page.length <​ limit`, the entry for `deps` is deleted; otherwise the entry is set to the last handled record.
+- Consequences of that update rule: an exhausted short page or an empty page resets the next call to no `after`; a full page or a mid-page break leaves the next call positioned after the last handled record. Position is in-memory only and held weakly by `deps`.
 
 ## Connections
 
-`packages/mcp-server/src/dataplane/features/rotation.ts` imports only types from `../engine/types.ts`: `FeatureDeps`, `FeatureFilter`, `FeatureId`, `FeatureRecord`, and `ServerContext`, via `import type`, so there is no runtime import shown. Its only runtime dependency shown is the `features.list` method on the supplied context.
+- Imports only types from `../engine/types.ts`: `FeatureDeps`, `FeatureFilter`, `FeatureId`, `FeatureRecord`, `ServerContext`. No runtime imports are shown.
+- At runtime it depends on two injected surfaces: `features.list(feature, query)` returning a promise of records, and `deps.now()` returning an object with `getTime()`. All state is otherwise local closure state (the `WeakMap`, `end`, `handled`, `failure`).
 
 ## Review notes
 
-Check any change to the end-of-sweep condition: switching `page.length <​ limit` to another comparison, or storing a position for a short page, changes whether the next call restarts or makes an extra empty fetch. Check the stored `after` value and confirm what `features.list` in `../engine/types.ts`'s implementations do with it, since that behaviour is not in the provided source.
-
-Check keying changes carefully: replacing the `WeakMap` or keying by something other than the `deps` object changes which contexts share a position. There is no locking around the get/fetch/set sequence, so concurrent calls sharing one `deps` object can interleave their position updates. Also verify failure cases still leave the position unchanged, and that the empty-page case still performs at most one retry without `after`.
+- Check any change to the `page.length <​ limit` comparison and to `handled === page.at(-1)`: together they decide reset versus resume, and a change alters wrap-around behaviour on exact-limit final pages.
+- Check the placement of the `expired()` test; moving it before the first iteration would allow zero-record runs and change the `positions.delete` path.
+- Check the position update relative to the `throw failure`: reordering it changes whether a failing sweep advances or retries from the same position.
+- Check the `WeakMap` key: keying by anything other than the `deps` object identity changes which runs share a position.
+- Check `pageAfter`'s empty-page retry: removing it makes a position past the end return an empty page once before resetting on the following call.
+- Check `deadline`'s `>=` boundary and its capture-at-creation semantics if `now` or `ms` handling changes.
 
 <!-- openwiki:generated -->
 
 ## Used by
 
+- `packages/mcp-server/src/dataplane/features/corpus/regression-root.ts`
+- `packages/mcp-server/src/dataplane/features/ledger/audit.ts`
+- `packages/mcp-server/src/dataplane/features/ledger/receipts.ts`
 - `packages/mcp-server/src/dataplane/features/ledger/supplements.ts`
 - `packages/mcp-server/src/dataplane/features/planes/chain.ts`
 - `packages/mcp-server/src/dataplane/features/planes/repair.ts`
+- `packages/mcp-server/src/dataplane/features/substrate/flags.ts`
 
 ## Files
 

@@ -1,45 +1,54 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src/dataplane/engine","sourcesHash":"5d79c57db455a993f0bffea9bdf0cd253b838399a91e2d3ee95e84706fa41d6f","sourceSha":"6503ecdd88a991ddaba7df0c434dcaee0e32dcd9","sources":["packages/mcp-server/src/dataplane/engine/engine.ts","packages/mcp-server/src/dataplane/engine/locks.ts","packages/mcp-server/src/dataplane/engine/memory-store.ts","packages/mcp-server/src/dataplane/engine/migration.ts","packages/mcp-server/src/dataplane/engine/paging.ts","packages/mcp-server/src/dataplane/engine/pg-store.ts","packages/mcp-server/src/dataplane/engine/registry.ts","packages/mcp-server/src/dataplane/engine/search.ts","packages/mcp-server/src/dataplane/engine/store.ts","packages/mcp-server/src/dataplane/engine/testing.ts","packages/mcp-server/src/dataplane/engine/tools.ts","packages/mcp-server/src/dataplane/engine/types.ts","packages/mcp-server/src/dataplane/engine/writer.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src/dataplane/engine","sourcesHash":"c7f8626b376fde6a42107bee11a94c78c1e59ab1ff0616536ebdd91510fb0610","sourceSha":"a3e06a414ea0e9d192b583167092a56d46f6406c","sources":["packages/mcp-server/src/dataplane/engine/engine.ts","packages/mcp-server/src/dataplane/engine/locks.ts","packages/mcp-server/src/dataplane/engine/memory-store.ts","packages/mcp-server/src/dataplane/engine/migration.ts","packages/mcp-server/src/dataplane/engine/paging.ts","packages/mcp-server/src/dataplane/engine/pg-store.ts","packages/mcp-server/src/dataplane/engine/registry.ts","packages/mcp-server/src/dataplane/engine/search.ts","packages/mcp-server/src/dataplane/engine/store.ts","packages/mcp-server/src/dataplane/engine/testing.ts","packages/mcp-server/src/dataplane/engine/tools.ts","packages/mcp-server/src/dataplane/engine/types.ts","packages/mcp-server/src/dataplane/engine/writer.ts"]} -->
 # packages/mcp-server/src/dataplane/engine
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module is the runtime that executes catalogue-defined data plane features over a single record store, enforcing lifecycle, access, replay, event, observer, and sweep behaviour.
+This module runs catalogue-defined feature lifecycles over one record store, exposing them to MCP callers and server-side code while applying parsing, role and repository checks, guarded transitions, replay handling, history, events, observers, and sweeps.
 
-## Interface
+### Interface
 
-- `packages/mcp-server/src/dataplane/engine/engine.ts` exports `FeatureEngine`, whose callers use `describe`, `get`, `list`, `create`, `act`, `query`, `runs`, `serverContext`, `serverQuery`, `features`, `observe`, `start`, `stop`, `sweep`, `idle`, `enabledCount`, and `counts`; it also exports `createServiceEngine`, `serviceLedger`, `withStringsCleaned`, `MAX_DATA_BYTES`, `MAX_KEY_CHARS`, `MAX_OBSERVE_DEPTH`, `MAX_RUNNING_SWEEPS`, and `SWEEP_SLOT_MS`.
-- `packages/mcp-server/src/dataplane/engine/types.ts` defines `FeatureModule`, `Creation`, `Action`, `Query`, `FeatureApi`, `ServerContext`, `FeatureRecord`, `Actor`, `Role`, `Outcome`, `QueryOutcome`, `Refusal`, and the authoring helpers `creation`, `action`, `query`, and `feature`.
+- `packages/mcp-server/src/dataplane/engine/engine.ts` exports `FeatureEngine`, `createServiceEngine`, `serviceLedger`, `withStringsCleaned`, `MAX_DATA_BYTES`, `MAX_KEY_CHARS`, `MAX_OBSERVE_DEPTH`, `MAX_RUNNING_SWEEPS`, `SWEEP_SLOT_MS`, and related outcome, options, timer, and count types. `FeatureEngine` provides `describe`, `enabledCount`, `get`, `list`, `create`, `act`, `query`, `runs`, `modules`, `serverContext`, `serverQuery`, `features`, `observe`, `start`, `stop`, `sweep`, `idle`, and `counts`.
+- `packages/mcp-server/src/dataplane/engine/tools.ts` exports `dataplaneInstructions` and `registerDataplaneTools`; the latter registers `dataplane_describe`, `dataplane_get`, `dataplane_act`, and `dataplane_query` and forwards their arguments to the engine.
+- `packages/mcp-server/src/dataplane/engine/types.ts` defines `FeatureModule`, `Creation`, `Action`, `Query`, `FeatureRecord`, `Actor`, `Role`, `Outcome`, `QueryOutcome`, `FeatureApi`, `ServerContext`, `FeatureDeps`, `LedgerFilter`, `FeatureFilter`, `QueryRefusal`, authoring helpers `creation`, `action`, `query`, and `feature`, and re-exports paging and writer helpers.
 - `packages/mcp-server/src/dataplane/engine/store.ts` defines `FeatureStore`, `StoreFilter`, `Transition`, and `UnavailableFeatureStore`; implementations are `MemoryFeatureStore` in `packages/mcp-server/src/dataplane/engine/memory-store.ts` and `PostgresFeatureStore` in `packages/mcp-server/src/dataplane/engine/pg-store.ts`.
-- `packages/mcp-server/src/dataplane/engine/locks.ts` exports `createLocks`, `Lock`, and `Locks`; `packages/mcp-server/src/dataplane/engine/search.ts` exports `createSearchIndex`, `searchTerms`, and `searchLimit`; `packages/mcp-server/src/dataplane/engine/paging.ts` exports `walkRecords`, `walkLedger`, and `WALK_MAX`.
-- `packages/mcp-server/src/dataplane/engine/registry.ts` exports `FEATURE_MODULES`; `packages/mcp-server/src/dataplane/engine/tools.ts` exports `registerDataplaneTools`, which registers `dataplane_describe`, `dataplane_get`, `dataplane_act`, and `dataplane_query`; `packages/mcp-server/src/dataplane/engine/testing.ts` exports `testHarness`; `packages/mcp-server/src/dataplane/engine/writer.ts` exports `stampWriter`, `writerOf`, and `trustedRunner`.
+- Other exports include `createLocks` and lock types from `packages/mcp-server/src/dataplane/engine/locks.ts`, `walkRecords`, `walkLedger`, and `WALK_MAX` from `packages/mcp-server/src/dataplane/engine/paging.ts`, `createSearchIndex`, `searchLimit`, `searchTerms`, and search limits from `packages/mcp-server/src/dataplane/engine/search.ts`, `FEATURE_MODULES` from `packages/mcp-server/src/dataplane/engine/registry.ts`, migration SQL constants from `packages/mcp-server/src/dataplane/engine/migration.ts`, `testHarness` from `packages/mcp-server/src/dataplane/engine/testing.ts`, and `stampWriter`, `writerOf`, `trustedRunner`, `WRITER_FIELD`, and `Writer` from `packages/mcp-server/src/dataplane/engine/writer.ts`.
 
-## Contracts
+### Contracts
 
-- The constructor throws for a module absent from the catalogue, a duplicate module id, or an action named `create`. Guest surfaces receive `dataplane.forbidden`, unknown features `dataplane.unknown-feature`, and disabled surfaces `dataplane.disabled`.
-- Inputs are parsed with Zod before guards run. Create and action calls enforce role rules for `surface`, `owner`, `peer`, `operator`, and `server`, repository scope where a repo is named or stored, module read rules for reads and create replay, and state membership for create and `from` states for actions.
-- Stored data passes through `withStringsCleaned`, JSON round-tripping, and the `MAX_DATA_BYTES` size check. Record keys are redacted before storage and lookup and length-checked against `MAX_KEY_CHARS`.
-- Creates use insert-if-absent; actions use version compare-and-swap with an appended `Transition`. A repeated create replays the readable stored record unless `conflict` returns a reason. An action replays only when the latest transition matches action, actor surface, input digest, and version, and only unless `repeat` is `"move"`.
-- `publish` emits the action or creation event after storage; effect, observer, ledger-event, and sweep failures increment `counts()` categories and do not replace the stored outcome. `observe` drops work after `MAX_OBSERVE_DEPTH`, beyond queue capacity `1000`, or after stop, counting drops. Sweeps run at most `MAX_RUNNING_SWEEPS` concurrently, release a slot after `SWEEP_SLOT_MS`, and do not overlap per module through the `sweeping` map.
-- `createLocks` serialises holders per name within the process; a nested lock for an already-held name runs immediately, and a nested new name reuses the outer transaction when one exists.
+- `FeatureEngine` rejects duplicate module ids, modules absent from the catalogue, and modules with a `create` action name. Disabled-surface entries remain registered but `admit` rejects guest surfaces, unknown features, and disabled features.
+- Outside calls are parsed with the module’s Zod schemas before repository-scope, role, guard, or state logic runs. `roleRefusal` implements `surface`, `owner`, `peer`, `operator`, and `server` roles; server actors bypass role and repository-scope refusals in the shown paths.
+- Record keys are redacted before lookup and must satisfy the shown length check. Stored data is passed through `withStringsCleaned`, JSON-serialized, rejected when larger than `MAX_DATA_BYTES`, and parsed back before storage. Create validates the starting state against the catalogue spec.
+- Creation first checks for an existing record and may replay it after scope and read checks and the module’s optional `conflict` callback. Otherwise it runs the optional guard, builds data, inserts version `1`, publishes, then runs the optional effect.
+- Actions require the record to exist, satisfy role and scope checks, be in `action.from`, and pass the optional guard. A move increments `version`; `store.swap` is expected to store the record and transition only when the stored version is `record.version - 1`. If swapping fails, the engine rechecks repeat state before returning `dataplane.conflict`.
+- Repeat detection is disabled for `repeat: "move"`; otherwise it compares the latest transition’s version, action, actor surface, and SHA-256 digest of parsed input. Create replay and action replay return `replayed: true` without publishing or running an effect in the shown paths.
+- Publishing is skipped when `row.event` is null. Publish, effect, observer, and sweep failures increment `counts()` categories and write selected messages to stderr; effect failure does not replace the successful move outcome.
+- `observe` drops work when stopped, when there are no observers, when derived depth exceeds `MAX_OBSERVE_DEPTH`, or when the queue reaches its capacity. `start` schedules sweepers by period; `runSweep` coalesces concurrent runs per module, `startWaiting` admits at most `MAX_RUNNING_SWEEPS`, and a slot is released after `SWEEP_SLOT_MS` or completion. `stop` cancels timers, clears queued observations, waits through `idle`, and closes locks.
+- `createLocks` serializes holders per name within the process, reuses an open outer hold for already-held names, uses `AsyncLocalStorage` to track holds, and, with a pool, takes `pg_advisory_xact_lock` inside `pool.begin`. Its `close` ends the supplied pool.
+- `UnavailableFeatureStore` rejects every store operation with the same “no index database” error.
 
-## Connections
+### Connections
 
-- `packages/mcp-server/src/dataplane/engine/engine.ts` depends on the catalogue `FEATURES`, `repo-scope.ts` authorisation, `redact.ts`, canonical JSON from `event.ts`, the substrate emit and scoped-refusal surface, and the store, locks, and search modules in this directory.
-- `packages/mcp-server/src/dataplane/engine/pg-store.ts` and `packages/mcp-server/src/dataplane/engine/migration.ts` use `dataplane_records` and `dataplane_transitions`; the Postgres store derives dataset names from catalogue `store` values.
-- `packages/mcp-server/src/dataplane/engine/registry.ts` aggregates feature module arrays from the feature packages by surface. `packages/mcp-server/src/dataplane/engine/testing.ts` wires `FeatureEngine` to `MemoryFeatureStore`, a stub substrate, and an in-memory ledger.
+- The engine depends on the catalogue `FEATURES`, feature specs, `canonicalJson`, payload-value checks, `redact`, repository-scope helpers, service `Substrate` types, guest-surface checks, and its local locks, search, store, and types modules.
+- `FeatureEngineOptions` injects modules, a `FeatureStore`, `FeatureDeps`, and optional locks, emit function, and sweep timers. Default emit sends through `deps.substrate.emit` with writer `"server"`; default locks are process-local; default timers use unref’d Node timers.
+- `createServiceEngine` builds a separate Bun `SQL` lock pool when both `sql` and a Postgres URL are present and constructs `FeatureDeps` from the substrate, its config, `serviceLedger(substrate)`, and the current time.
+- `PostgresFeatureStore` reads catalogue dataset names from feature specs and uses migration SQL from `packages/mcp-server/src/dataplane/engine/migration.ts`; that file defines `dataplane_records`, `dataplane_transitions`, their indexes, and optional hypertable conversion SQL.
+- `testHarness` wires `FeatureEngine` to `MemoryFeatureStore`, a stubbed substrate, config defaults, an in-memory ledger view, and wrappers that wait for `engine.idle()` except inside observers or sweeps.
 
-## Review notes
+### Review notes
 
-- Check any change to replay, digest, version, or `lastTransition` handling against both stores, because replay detection depends on the latest stored transition matching the current record version.
-- Check role, read-rule, and repository-scope changes across `get`, `list`, `query`, create replay, and the scoped `viewFor` paths; they implement related filtering separately.
-- Check lock changes for pool separation, per-name ordering, nested-name handling, and the re-read of the record under an action lock in `move`.
-- Check observer changes for `hop`/`depthOf` propagation, queue bounds, drain behaviour, and `stop` waiting on in-flight work; check sweep changes for slot release, per-module joining, and timer spreading in `start`.
-- Check search changes for deterministic ordering, prefix and stemming rules, and the enabled-only index built lazily in `find`.
+- Check that catalogue ids, spec surfaces, states, transitions, and module registrations remain aligned across `packages/mcp-server/src/dataplane/engine/engine.ts`, `packages/mcp-server/src/dataplane/engine/registry.ts`, and `packages/mcp-server/src/dataplane/engine/types.ts`.
+- Check changes to admission order: guest, unknown-feature, disabled, schema parsing, scope, role, read-rule, guard, state, and lock behavior are sequenced differently across `get`, `list`, `create`, `act`, and `query`.
+- Check replay paths for changes to key derivation, input digest, latest-transition checks, repository scope, read rules, and `conflict` handling.
+- Check store changes against the `FeatureStore` contract, especially insert-if-absent, version-checked swap, transition writes, cursor ordering, visible-repository filtering, and key-prefix handling in both store implementations.
+- Check lock changes for per-name ordering, nested-hold reuse, pool separation from the store pool, transaction lifetime, and `close` behavior.
+- Check observer and sweep changes for depth calculation, queue capacity, dropped counts, per-module coalescing, slot release, backlog reporting, and `stop`/`idle` waiting behavior.
+- Check search changes for term stemming, field weights, phrase scoring, explicit feature-id matching, surface filtering, actor-dependent scaling, and limit clamping.
 
 <!-- openwiki:generated -->
 
 ## Used by
 
+- `packages/mcp-server/src/dataplane/callability-run.ts`
 - `packages/mcp-server/src/dataplane/features/collectors/capture.ts`
 - `packages/mcp-server/src/dataplane/features/collectors/hosts.ts`
 - `packages/mcp-server/src/dataplane/features/collectors/index.ts`
@@ -59,7 +68,6 @@ This module is the runtime that executes catalogue-defined data plane features o
 - `packages/mcp-server/src/dataplane/features/core/outbox.ts`
 - `packages/mcp-server/src/dataplane/features/core/planning.ts`
 - `packages/mcp-server/src/dataplane/features/core/repo.ts`
-- `packages/mcp-server/src/dataplane/features/core/rollback.ts`
 
 ## Files
 
