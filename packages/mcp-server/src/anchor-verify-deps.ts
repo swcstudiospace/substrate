@@ -304,7 +304,14 @@ async function readSignerSet(ports: AnchorVerifyPorts, ledger: AnchorLedger): Pr
 			}
 			let rows: Array<Record<string, unknown>>;
 			try {
-				rows = await ledger.queryEvents({ match: { kind: "note", surface }, limit: LOOKUP_ROW_LIMIT, order: "desc", includePayload: true, ...(until !== undefined ? { until } : {}) });
+				rows = await ledger.queryEvents({
+					match: { kind: "note", surface },
+					payloadPair: { key: "action", value: ANCHOR_SIGNER_ROTATE_ACTION },
+					limit: LOOKUP_ROW_LIMIT,
+					order: "desc",
+					includePayload: true,
+					...(until !== undefined ? { until } : {}),
+				});
 			} catch (cause) {
 				gap = `the signer rotation events of ${surface} could not be read: ${describe(cause)}`;
 				break;

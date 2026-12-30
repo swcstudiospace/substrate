@@ -10,7 +10,7 @@ import type { Surface } from "../../../types.ts";
 import type { SignedReceipt } from "../../catalogue/ledger.ts";
 import { captureOf } from "../../receipts.ts";
 import { action, creation, feature, type FeatureDeps, type FeatureModule, query, writerOf } from "../../engine/types.ts";
-import { allRecords, anchoredHour, leafRoot, locate, noInput, refusal, sessionEvent, store, surfaceWriter, zId, zRepo } from "./common.ts";
+import { allRecords, anchoredHour, leafRoot, noInput, refusal, sessionEvent, store, surfaceWriter, zId, zRepo } from "./common.ts";
 
 export interface SignedData extends SignedReceipt {
 	sessionId: string;
@@ -19,11 +19,10 @@ export interface SignedData extends SignedReceipt {
 	writer: Surface;
 }
 
-/** When the ledger ingested the event, from its hour's members; null while it cannot be found. */
-async function ingestTime(deps: FeatureDeps, eventId: string, eventTs: string): Promise<string | null> {
-	const found = await locate(deps, eventId, [eventTs, deps.now().toISOString()]);
-	const leaf = found?.leaves[found.index];
-	return leaf === undefined ? null : new Date(leaf.ingested_at).toISOString();
+/** When the ledger ingested the event: its first ingest record, in ISO-8601; null while none is recorded. */
+async function ingestTime(deps: FeatureDeps, eventId: string): Promise<string | null> {
+	const ingestedAt = await store(deps).ingestTimeOf(eventId);
+	return ingestedAt === null ? null : new Date(ingestedAt).toISOString();
 }
 
 const PKCS8_ED25519 = Buffer.from("302e020100300506032b657004220420", "hex");
@@ -87,13 +86,13 @@ export function signedReceipts(): FeatureModule {
 					const writer = surfaceWriter(writerOf(event));
 					if (writer === null) return "the event's writer is not proven";
 					if (!actor.isServer && writer !== actor.surface) return "only the event's writer is given its receipt";
-					return (await ingestTime(deps, event.id, event.ts)) === null ? "the ledger has not recorded when it ingested this event" : null;
+					return (await ingestTime(deps, event.id)) === null ? "the ledger has not recorded when it ingested this event" : null;
 				}),
 			data: async ({ deps, input }) => {
 				const event = await sessionEvent(deps, input.session_id, input.event_id);
 				const secret = deps.config.handoffKeys.get(input.key_id);
 				const writer = event === null ? null : surfaceWriter(writerOf(event));
-				const ingestedAt = event === null ? null : await ingestTime(deps, event.id, event.ts);
+				const ingestedAt = event === null ? null : await ingestTime(deps, event.id);
 				if (event === null || writer === null || ingestedAt === null || secret === undefined) throw new Error("the event or its signing key is gone");
 				const { privateKey, publicKey } = signingKey(secret);
 				const receipt = { eventId: event.id, hash: event.hash, ingestedAt, keyId: input.key_id };

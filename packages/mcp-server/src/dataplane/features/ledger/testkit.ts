@@ -99,6 +99,17 @@ export class World {
 				this.now += this.leafReadMs;
 				return [...(this.hours.get(ms) ?? [])].sort((a, b) => a.ingested_at - b.ingested_at);
 			},
+			ingestTimeOf: async (eventId: string) => {
+				up();
+				let first: number | null = null;
+				for (const leaves of this.hours.values()) {
+					for (const leaf of leaves) {
+						if (leaf.event_id !== eventId) continue;
+						if (first === null || leaf.ingested_at < first) first = leaf.ingested_at;
+					}
+				}
+				return first;
+			},
 			anchorsBetween: async (from: number, to: number) => {
 				up();
 				return [...this.anchors].filter(([ms]) => ms >= from && ms < to).sort(([a], [b]) => a - b).map(([, row]) => row);

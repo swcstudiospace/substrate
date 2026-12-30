@@ -2111,6 +2111,36 @@ describe("hourLeaves", () => {
 	});
 });
 
+describe("ingestTimeOf", () => {
+	const TIE = Date.UTC(2026, 8, 26, 10) + 5 * 60_000 + 10;
+
+	test("returns the epoch ms of the earliest row and issues the exact statement", async () => {
+		const { sql } = stubFetch((statement) =>
+			statement.includes('FROM "event_ingest"')
+				? records(["event_id", "ingested_at"], [["evt_e1", TIE]])
+				: defaultReply(statement),
+		);
+		const at = await new GreptimeClient(config).ingestTimeOf("evt_e1");
+		expect(at).toBe(TIE);
+		expect(
+			sql.some((statement) =>
+				statement.includes(
+					`SELECT "event_id", "ingested_at" FROM "event_ingest" WHERE "event_id" = 'evt_e1' ORDER BY "ingested_at" ASC LIMIT 1`,
+				),
+			),
+		).toBe(true);
+	});
+
+	test("returns null when the statement returns no rows", async () => {
+		stubFetch((statement) =>
+			statement.includes('FROM "event_ingest"')
+				? records(["event_id", "ingested_at"], [])
+				: defaultReply(statement),
+		);
+		expect(await new GreptimeClient(config).ingestTimeOf("evt_e1")).toBeNull();
+	});
+});
+
 describe("anchors", () => {
 	const H10 = Date.UTC(2026, 8, 26, 10);
 	const H11 = H10 + 3_600_000;

@@ -321,9 +321,9 @@ const APPEND_MODE_TTL_MS = 30_000;
  * dozens of scans of `event_ingest` and `agent_events` and every ledger sweep
  * was re-reading the same hours. A late arrival is seen up to this late.
  */
-const HOUR_LEAVES_TTL_MS = 60_000;
+const HOUR_LEAVES_TTL_MS = 1_800_000;
 /** Closed hours whose members are kept at once; the first one read is dropped past this. */
-const HOUR_LEAVES_CACHE_MAX = 16;
+const HOUR_LEAVES_CACHE_MAX = 64;
 
 const DAY_MS = 86_400_000;
 
@@ -2007,6 +2007,19 @@ export class GreptimeClient {
 		const ingestedAt = epochMs(row.ingested_at);
 		if (!Number.isFinite(ingestedAt)) throw new GreptimeError(`ingest record for ${id} has a time that is not a number`);
 		return { id, ingestedAt };
+	}
+
+	/**
+	 * The ledger's first ingest time for one event id, in epoch milliseconds; null when no ingest record names it.
+	 * One statement, unlike {@link hourLeaves}: it never reads an hour's members.
+	 */
+	async ingestTimeOf(eventId: string): Promise<number | null> {
+		const rows = await this.sql(
+			`SELECT "event_id", "ingested_at" FROM "event_ingest" WHERE "event_id" = ${this.q(eventId)} ` +
+				`ORDER BY "ingested_at" ASC LIMIT 1`,
+		);
+		const row = rows[0];
+		return row === undefined ? null : epochMs(row.ingested_at);
 	}
 
 	/** The newest position — where a stream that sent no cursor starts: live, nothing replayed. */
