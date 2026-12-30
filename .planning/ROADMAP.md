@@ -28,7 +28,7 @@
 - 🚧 **v1.20 Huddle Continuum and operator programme (Phases 139–144 plus unnumbered programme items, opened 2026-12-24)**: in progress; nothing is verified or complete. Huddle plan: [milestones/v1.20-huddle-continuum.md](milestones/v1.20-huddle-continuum.md). See "v1.20" below.
 - 🚧 **v1.21 New-host parity (Phases 145–151, opened 2026-12-27)**: status line, plane health, live steering and deploy safety after the host migration. Plan and Linear map: [milestones/v1.21-host-parity.md](milestones/v1.21-host-parity.md).
 - 🚧 **v1.23 Continuum data plane v2 (Phases 156–166, opened 2026-12-28)**: tool-call receipts, three-level memory banks, context windows, hypertables, statecharts, live state, lakehouse and the 400-feature catalogue. All eleven phases are built (gap closure 2026-12-29); every VERIFICATION reads `human_needed` on owner steps, so the milestone is not complete. Plan: [milestones/v1.23-continuum-dataplane.md](milestones/v1.23-continuum-dataplane.md).
-- 🚧 **v1.24 Consolidated data mesh (Phases 167–171, opened 2026-12-29)**: ClickHouse and Redpanda tuning with a memory-fabric Superset dashboard, tool-call telemetry, `context_peek`, presence work boards with drift steering, tool nudges, dataset ownership and v1.23 debt. All five phases are built; 170 and 171 passed live, 167-169 read `human_needed` on owner steps. Plan: [milestones/v1.24-consolidated-data-mesh.md](milestones/v1.24-consolidated-data-mesh.md).
+- ✅ **v1.24 Consolidated data mesh (Phases 167–171, opened 2026-12-29; completed 2026-12-30)**: ClickHouse and Redpanda tuning with a memory-fabric Superset dashboard, tool-call telemetry, `context_peek`, presence work boards with drift steering, tool nudges, dataset ownership and v1.23 debt. All five phases verified passed (170 and 171 live; 167–169 on the owner's reported owner checks of 2026-12-30). Audit: [milestones/v1.24-MILESTONE-AUDIT.md](milestones/v1.24-MILESTONE-AUDIT.md). Archive: [milestones/v1.24-ROADMAP.md](milestones/v1.24-ROADMAP.md) · phases: `milestones/v1.24-phases/`. Plan: [milestones/v1.24-consolidated-data-mesh.md](milestones/v1.24-consolidated-data-mesh.md).
 
 <details>
 <summary>⚠️ v1.0 build plan (Phases 0-6, with 0.5) — CLOSED 2026-10-01 with known gaps</summary>
@@ -1692,13 +1692,14 @@ devnet. The data plane is on for all surfaces in production since 2026-12-29.
 ## v1.24 Consolidated data mesh (Phases 167–171)
 
 Requirement ids `DM-167-NN`, `AW-168-NN`, `NG-169-NN`, `MS-170-NN`, `BD-171-NN`. Built and verified 2026-12-29 (substrate#680)
-and applied live the same day; 170 passed, the others read `human_needed` on the owner items listed in STATE.
+and applied live the same day; completed 2026-12-30. Phases 170 and 171 passed live; 167–169 passed on the owner's
+reported owner checks of 2026-12-30 (records and gaps in the phase VERIFICATION files). Audit: [v1.24-MILESTONE-AUDIT.md](milestones/v1.24-MILESTONE-AUDIT.md).
 
-- [ ] Phase 167: [Optimise ClickHouse and Redpanda; memory-fabric dashboard](phases/167-optimise-telemetry-stores/CONTEXT.md) ([human_needed](phases/167-optimise-telemetry-stores/167-VERIFICATION.md), 5/5; [167-01-SUMMARY](phases/167-optimise-telemetry-stores/167-01-SUMMARY.md))
-- [ ] Phase 168: [Agent awareness](phases/168-agent-awareness/CONTEXT.md) ([human_needed](phases/168-agent-awareness/168-VERIFICATION.md), 4/4; [168-01-SUMMARY](phases/168-agent-awareness/168-01-SUMMARY.md))
-- [ ] Phase 169: [Tool nudges into sessions](phases/169-tool-nudges/CONTEXT.md) ([human_needed](phases/169-tool-nudges/169-VERIFICATION.md), 4/4; [169-01-SUMMARY](phases/169-tool-nudges/169-01-SUMMARY.md))
-- [x] Phase 170: [Data mesh registry and Continuum rules](phases/170-data-mesh-registry/CONTEXT.md) ([passed](phases/170-data-mesh-registry/170-VERIFICATION.md), 2/2; [170-01-SUMMARY](phases/170-data-mesh-registry/170-01-SUMMARY.md))
-- [ ] Phase 171: [Backlog debt from v1.23](phases/171-v123-backlog-debt/CONTEXT.md) ([human_needed](phases/171-v123-backlog-debt/171-VERIFICATION.md), 3/3; [171-01-SUMMARY](phases/171-v123-backlog-debt/171-01-SUMMARY.md))
+- [x] Phase 167: [Optimise ClickHouse and Redpanda; memory-fabric dashboard](milestones/v1.24-phases/167-optimise-telemetry-stores/CONTEXT.md) ([passed](milestones/v1.24-phases/167-optimise-telemetry-stores/167-VERIFICATION.md), 5/5; [167-01-SUMMARY](milestones/v1.24-phases/167-optimise-telemetry-stores/167-01-SUMMARY.md))
+- [x] Phase 168: [Agent awareness](milestones/v1.24-phases/168-agent-awareness/CONTEXT.md) ([passed](milestones/v1.24-phases/168-agent-awareness/168-VERIFICATION.md), 4/4; [168-01-SUMMARY](milestones/v1.24-phases/168-agent-awareness/168-01-SUMMARY.md))
+- [x] Phase 169: [Tool nudges into sessions](milestones/v1.24-phases/169-tool-nudges/CONTEXT.md) ([passed](milestones/v1.24-phases/169-tool-nudges/169-VERIFICATION.md), 4/4; [169-01-SUMMARY](milestones/v1.24-phases/169-tool-nudges/169-01-SUMMARY.md))
+- [x] Phase 170: [Data mesh registry and Continuum rules](milestones/v1.24-phases/170-data-mesh-registry/CONTEXT.md) ([passed](milestones/v1.24-phases/170-data-mesh-registry/170-VERIFICATION.md), 2/2; [170-01-SUMMARY](milestones/v1.24-phases/170-data-mesh-registry/170-01-SUMMARY.md))
+- [x] Phase 171: [Backlog debt from v1.23](milestones/v1.24-phases/171-v123-backlog-debt/CONTEXT.md) ([passed](milestones/v1.24-phases/171-v123-backlog-debt/171-VERIFICATION.md), 3/3; [171-01-SUMMARY](milestones/v1.24-phases/171-v123-backlog-debt/171-01-SUMMARY.md))
 
 ## Progress
 
@@ -1832,8 +1833,8 @@ and applied live the same day; 170 passed, the others read `human_needed` on the
 | 164. Lakehouse, analytics and tracing | v1.23 | 0/0 | Built (#658, #665); human_needed 4/4 | - |
 | 165. Catalogue delivery waves | v1.23 | 1/1 | Built (#658, #663, #665); human_needed 4/4 | - |
 | 166. Substrate subsystem enhancements | v1.23 | 1/1 | Built (#660, #662); human_needed 4/4 | - |
-| 167. Optimise ClickHouse and Redpanda; memory-fabric dashboard | v1.24 | 1/1 | Built (#680); human_needed 5/5 | - |
-| 168. Agent awareness | v1.24 | 1/1 | Built (#680); human_needed 4/4 | - |
-| 169. Tool nudges into sessions | v1.24 | 1/1 | Built (#680); human_needed 4/4 | - |
+| 167. Optimise ClickHouse and Redpanda; memory-fabric dashboard | v1.24 | 1/1 | Built (#680); passed 5/5 (owner check reported 2026-12-30) | 2026-12-30 |
+| 168. Agent awareness | v1.24 | 1/1 | Built (#680); passed 4/4 (owner checks reported 2026-12-30) | 2026-12-30 |
+| 169. Tool nudges into sessions | v1.24 | 1/1 | Built (#680); passed 4/4 (owner check reported 2026-12-30) | 2026-12-30 |
 | 170. Data mesh registry and Continuum rules | v1.24 | 1/1 | Built (#680); passed 2/2, live | 2026-12-29 |
 | 171. Backlog debt from v1.23 | v1.24 | 1/1 | Built (#680); passed 3/3, live | 2026-12-30 |

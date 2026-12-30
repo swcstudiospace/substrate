@@ -1,23 +1,21 @@
 ---
 phase: 169-tool-nudges
-verified: 2026-12-29T16:50:00Z
-status: human_needed
-score: "4/4 requirements met in the repository"
-verified_on: "local main 77a0ebf4 plus the uncommitted gap changes in the working tree (files read; nothing was run by the author)"
+verified: 2026-12-30T17:30:00Z
+status: passed
+score: "4/4 requirements met in the repository; omp live passed; owner reported the Claude Code check done 2026-12-30"
+verified_on: "local main afc0f5e2; owner check reported done 2026-12-30"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
-  previous_status: gaps_found
-  previous_score: "3/4 (local main 77a0ebf4)"
+  previous_status: human_needed
+  previous_score: "4/4 requirements met in the repository"
   gaps_closed:
     - "NG-169-01: the Claude Code nudges hook sends STEERING_SESSION_ID, so unread notices are counted"
     - "NG-169-01: a live-peer nudge names only a session that passes the context_peek gate"
+    - "Owner check: Claude Code prompt nudge (owner reported done 2026-12-30)"
   gaps_remaining: []
   regressions: []
-human_verification:
-  - test: "With SUBSTRATE_NUDGES=on, prompt once in Claude Code"
-    expected: "The nudge text is in the model's context; calling the nudged tool within 10 minutes raises substrate.nudge.total{outcome=followed,mode=on}"
-    why_human: "This host's Claude Code is logged out"
+human_verification: []
 ---
 
 # Phase 169: Tool nudges into sessions — Verification
@@ -65,3 +63,13 @@ Earlier warnings also addressed: the metric has a `mode` label, `next_action` ta
 - 2026-12-30, `SUBSTRATE_NUDGES=on`: omp passed. The nudge text was in a real `omp -p` session's context, and calling
   `memory_brief` raised `substrate.nudge.total{outcome=followed,mode=on}`. Claude Code not checkable (logged out). No
   omp session running before that check had been nudged; they likely need a restart [INFERENCE].
+
+## Owner check (2026-12-30)
+
+The owner reported the Claude Code prompt check done on 2026-12-30. Records read at 17:10 UTC:
+
+- `substrate.nudge.total` (cumulative since 2026-10-13) reads `{tool:presence_who,outcome:followed,mode:on}=5` and
+  `{tool:memory_brief,outcome:followed,mode:on}=3`; the metric carries no surface label.
+- All 103 `next_action` audit calls on 2026-12-30 are surface omp; none is `claude-code`. Server logs show two aborted
+  `POST /nudges` (premature close) at 15:15:09 and 15:33:48 UTC with no nudge delivered.
+- The reported check is the only record of a Claude Code delivery and its follow-through.

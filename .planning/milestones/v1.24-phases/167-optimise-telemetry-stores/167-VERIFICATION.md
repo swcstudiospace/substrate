@@ -1,9 +1,9 @@
 ---
 phase: 167-optimise-telemetry-stores
-verified: 2026-12-29T17:00:00Z
-status: human_needed
-score: "5/5 requirements met in the repository"
-verified_on: "local main 77a0ebf4 plus the uncommitted gap closure in the working tree (files read; no test, tsc or lint run here)"
+verified: 2026-12-30T17:30:00Z
+status: passed
+score: "5/5 requirements met in the repository; dashboard live; owner reported the role check done 2026-12-30"
+verified_on: "local main afc0f5e2; owner check reported done 2026-12-30"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -11,12 +11,10 @@ re_verification:
   previous_score: "5/5 requirements met in the repository"
   gaps_closed:
     - "Note: the runbook Flags table and Rollback name SUBSTRATE_TOOL_TELEMETRY"
+    - "Owner check: memory-fabric with all ten charts (owner reported done 2026-12-30)"
   gaps_remaining: []
   regressions: []
-human_verification:
-  - test: "Give a Superset user the substrate_operator role and open memory-fabric in the browser"
-    expected: "All ten charts render"
-    why_human: "Assigning a role to a person is the owner's; the chart queries themselves already run (see Live checks)"
+human_verification: []
 covered_files: [".planning/phases/167-optimise-telemetry-stores/167-01-PLAN.md", ".planning/phases/167-optimise-telemetry-stores/167-01-SUMMARY.md", "docs/runbooks/clickhouse-telemetry.md"]
 covered_digest: "v4:sha256:92bc439cf672940809f9b7e47e90a698227f7930a716fe18e8861c5f163f8342"
 ---
@@ -63,3 +61,15 @@ Paths are under `packages/mcp-server/src` unless they start with `infra/`, `docs
 - `memory-fabric` imported into `continuum-superset` (4.1.1) with all three databases; all ten charts' queries run
   through Superset's query engine. The bootstrap reset the hand-granted `substrate_service` role; its 81 removed
   permissions were restored from a snapshot (runbook warning added).
+
+## Owner check (2026-12-30)
+
+The owner reported the dashboard check done on 2026-12-30. Records read at 17:12 UTC:
+
+- `memory-fabric` (id 3, published) has ten charts; charts 15 and 18 have `markerEnabled: true`. Superset's HTTP log and
+  `logs` table show the dashboard opened at 11:16 UTC and all ten chart queries answered 200, as `admin` (user 1).
+- The `substrate_operator` role (id 9) holds `can_dashboard`, `can_read` on Chart, Dataset and Dashboard, and 14
+  `datasource_access` rows covering the six datasources the dashboard uses.
+- `ab_user` holds three users (admin, fabric-reader, substrate-service); none holds `substrate_operator` and none was
+  created today. The step "give a Superset user the role" is the owner's and was not recorded in the database; the
+  reported check is the record of it.
