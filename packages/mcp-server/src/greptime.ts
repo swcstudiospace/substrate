@@ -74,6 +74,8 @@ export interface GreptimeClientOptions {
 	ledger?: LedgerSettings;
 	/** The transport every statement is sent through. Absent, each call reads `globalThis.fetch` when it is made, as before. */
 	fetch?: typeof fetch;
+	/** How long `hourLeaves` reuses one closed hour's members; 0 reads every time. Default: {@link HOUR_LEAVES_TTL_MS}. */
+	hourLeavesTtlMs?: number;
 }
 
 /**
@@ -312,6 +314,16 @@ const MAX_SESSION_ROWS = 10_000;
 
 /** How long a definite `append_mode` answer is trusted before it is asked again. */
 const APPEND_MODE_TTL_MS = 30_000;
+
+/**
+ * How long `hourLeaves` reuses a closed hour's members within one process. A
+ * closed hour changes only by a late arrival, while reading a flooded hour costs
+ * dozens of scans of `event_ingest` and `agent_events` and every ledger sweep
+ * was re-reading the same hours. A late arrival is seen up to this late.
+ */
+const HOUR_LEAVES_TTL_MS = 60_000;
+/** Closed hours whose members are kept at once; the first one read is dropped past this. */
+const HOUR_LEAVES_CACHE_MAX = 16;
 
 const DAY_MS = 86_400_000;
 
@@ -896,6 +908,10 @@ export class GreptimeClient {
 	/** The transport every statement goes through; see {@link GreptimeClientOptions.fetch}. */
 	private readonly fetchImpl: (input: string, init?: RequestInit) => Promise<Response>;
 	private readonly ledger: LedgerSettings;
+	/** See {@link GreptimeClientOptions.hourLeavesTtlMs}. */
+	private readonly hourLeavesTtlMs: number;
+	/** Closed hours' members as last read: hour start -> when read, and the shared read. */
+	private readonly hourLeavesCache = new Map<number, { at: number; leaves: Promise<HourLeaf[]> }>();
 
 	/**
 	 * Each session's chain tip as this process last saw it (uplift-2 R5): seeded
@@ -926,6 +942,7 @@ export class GreptimeClient {
 		this.archive = options.archive ?? { flag: "off" };
 		this.fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
 		this.ledger = options.ledger ?? DEFAULT_LEDGER_SETTINGS;
+		this.hourLeavesTtlMs = options.hourLeavesTtlMs ?? HOUR_LEAVES_TTL_MS;
 		this.chainTips = this.ledger.chainCache ? new ChainTipCache(this.ledger.chainCacheMax) : null;
 		this.knownSecrets = credentialNeedles(this.config);
 	}
@@ -2137,8 +2154,31 @@ export class GreptimeClient {
 	 * stored event changes the recomputed root. A member with no event row,
 	 * a hash that is not 64 lowercase hex, or two stored hashes for one id
 	 * throws naming the event: the digest never returns a partial root.
+	 *
+	 * A closed hour (its end plus {@link INGEST_LAG_MS} has passed) is memoised for
+	 * {@link HOUR_LEAVES_TTL_MS}, sharing one in-flight read, so the sweeps that
+	 * recompute the same hours do not each pay its scans. A failed read is never kept.
 	 */
 	async hourLeaves(startMs: number): Promise<HourLeaf[]> {
+		const closed = isClosed(startMs, this.clock(), INGEST_LAG_MS);
+		const shared = closed && this.hourLeavesTtlMs > 0 ? this.hourLeavesCache.get(startMs) : undefined;
+		if (shared !== undefined && this.clock() - shared.at < this.hourLeavesTtlMs) return shared.leaves;
+		const read = this.readHourLeaves(startMs);
+		if (!closed || this.hourLeavesTtlMs <= 0) return read;
+		this.hourLeavesCache.delete(startMs);
+		this.hourLeavesCache.set(startMs, { at: this.clock(), leaves: read });
+		for (const oldest of this.hourLeavesCache.keys()) {
+			if (this.hourLeavesCache.size <= HOUR_LEAVES_CACHE_MAX) break;
+			this.hourLeavesCache.delete(oldest);
+		}
+		void read.catch(() => {
+			if (this.hourLeavesCache.get(startMs)?.leaves === read) this.hourLeavesCache.delete(startMs);
+		});
+		return read;
+	}
+
+	/** One hour's members read from the ledger: the work behind {@link hourLeaves}. */
+	private async readHourLeaves(startMs: number): Promise<HourLeaf[]> {
 		const ingestAppend = await this.ensureIngestAppendMode();
 		if (ingestAppend !== true) {
 			throw new GreptimeError(
