@@ -27,7 +27,7 @@
  * contradicts it), 2 usage.
  */
 import { readFileSync, statSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
+import { homedir, hostname } from "node:os";
 import { resolve } from "node:path";
 import { dataplaneEnabled } from "../../../projector/src/dataplane/client.ts";
 import {
@@ -114,7 +114,13 @@ export const USAGE =
 	"substrate corpus prove --repo R --path P [--out FILE] [--server URL]   (prints the inclusion proof of one document)\n" +
 	"substrate corpus verify FILE [--online] [--server URL] [--json]   (0 valid, 1 invalid, 2 usage; offline unless --online)\n";
 
-export const DEFAULT_ROOT = "/root/src/repos";
+/**
+ * The default corpus root: `src/repos` under the running user's home (SUBSTRATE-350). The old
+ * literal `/root/src/repos` named a home only root has; on the estate's Texas host the repos live
+ * under the administrator's home, so an unconfigured sweep scanned a dead path and failed every
+ * repo with `git ls-files` exit 128. `--root` and `SUBSTRATE_CORPUS_ROOTS` still override it.
+ */
+export const DEFAULT_ROOT = join(homedir(), "src", "repos");
 export const DEFAULT_BATCH_DOCS = 20;
 export const DEFAULT_BATCH_BYTES = 1_000_000;
 /**
