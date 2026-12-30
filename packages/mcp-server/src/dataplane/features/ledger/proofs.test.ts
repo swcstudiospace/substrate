@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { HOUR_MS, merkleRootHex, verifyMerkleProofAgainstCommitment } from "@substrate/ledger";
+import type { AnchorRow } from "../../../greptime.ts";
 import { verifyIngestReceipt } from "./signed.ts";
 import { subrootLeaf } from "./proofs.ts";
 import { HOUR0, OMP, PERIOD, SERVER, World } from "./testkit.ts";
@@ -56,6 +57,28 @@ describe("CF-LEDGER-03", () => {
 		const signers = listed.ok ? (listed.result as Array<{ keyId: string; publicKey: string }>) : [];
 		const old = signers.find((signer) => signer.keyId === "k1");
 		expect(made.ok && old !== undefined && verifyIngestReceipt(made.record.data, old.publicKey)).toBe(true);
+	});
+
+	test("Given issued records in an hour whose anchor is absent, then one sweep reads each distinct hour's anchor once and leaves every record issued.", async () => {
+		const world = new World();
+		const reads: number[] = [];
+		const anchors: Map<number, AnchorRow> = world.anchors;
+		const get = anchors.get.bind(anchors);
+		anchors.get = (key: number) => {
+			reads.push(key);
+			return get(key);
+		};
+		const first = world.add();
+		const second = world.add();
+		const nextHour = world.add({}, HOUR0 + HOUR_MS + 500);
+		const harness = world.start(["CF-LEDGER-03"]);
+		for (const accepted of [first, second, nextHour]) {
+			expect((await harness.create(OMP, "CF-LEDGER-03", { event_id: accepted.id, session_id: "s-1", key_id: "k1" })).ok).toBe(true);
+		}
+		await harness.sweep();
+		const records = await harness.features.list("CF-LEDGER-03");
+		expect(records.map((record) => record.state)).toEqual(["issued", "issued", "issued"]);
+		expect([...reads].sort((a, b) => a - b)).toEqual([HOUR0, HOUR0 + HOUR_MS]);
 	});
 });
 

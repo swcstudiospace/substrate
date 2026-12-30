@@ -899,6 +899,8 @@ export class GreptimeClient {
 	 */
 	ingestAppendMode: boolean | null = null;
 	private ingestAppendModeCheckedAt = 0;
+	/** Whether `migrate()` has already checked and added the ledger's inverted indexes. */
+	private invertedIndexesChecked = false;
 
 	/** The budget one ledger statement gets before it is abandoned. The write path reads it to bound its own waits. */
 	readonly timeoutMs: number;
@@ -1141,10 +1143,10 @@ export class GreptimeClient {
 		// lose a row quietly.
 		const columns = `
 				"ts"                TIMESTAMP TIME INDEX,
-				"id"                STRING,
+				"id"                STRING INVERTED INDEX,
 				"surface"           STRING,
-				"session_id"        STRING,
-				"graph_id"          STRING,
+				"session_id"        STRING INVERTED INDEX,
+				"graph_id"          STRING INVERTED INDEX,
 				"node_id"           STRING,
 				"linear_identifier" STRING,
 				"step"              BIGINT,
@@ -1170,7 +1172,7 @@ export class GreptimeClient {
 
 		try {
 			await this.sql(
-				`CREATE TABLE IF NOT EXISTS "event_ingest" ("ingested_at" TIMESTAMP TIME INDEX, "event_id" STRING, "event_ts" TIMESTAMP, "graph_id" STRING) WITH ('append_mode' = 'true')`,
+				`CREATE TABLE IF NOT EXISTS "event_ingest" ("ingested_at" TIMESTAMP TIME INDEX, "event_id" STRING INVERTED INDEX, "event_ts" TIMESTAMP, "graph_id" STRING INVERTED INDEX) WITH ('append_mode' = 'true')`,
 			);
 		} catch (cause) {
 			// Unlike agent_events above, there is no plain-CREATE fallback here: a
@@ -1311,6 +1313,7 @@ export class GreptimeClient {
 			warnings.push("could not confirm event_ingest is in append_mode");
 		}
 
+		await this.ensureInvertedIndexes(warnings);
 		await this.applyTtl(warnings, this.archive);
 
 		return { warnings };
@@ -1372,6 +1375,54 @@ export class GreptimeClient {
 				await this.alterTtl(table, wanted);
 			} catch (cause) {
 				warnings.push(`${table}: SUBSTRATE_LEDGER_TTL=${wanted} was not applied (live ttl ${live ?? "unset"}): ${String(cause)}`);
+			}
+		}
+	}
+
+	/**
+	 * Give the ledger's hot filter columns inverted indexes on a table that
+	 * predates them. New tables carry them in the `CREATE TABLE` DDL; an older
+	 * table only gains one from `ALTER TABLE ... MODIFY COLUMN ... SET INVERTED
+	 * INDEX`, and an index added that way applies to data written and compacted
+	 * afterwards. Asked once per process, and every failure is a boot warning.
+	 */
+	private async ensureInvertedIndexes(warnings: string[]): Promise<void> {
+		if (this.invertedIndexesChecked) return;
+		this.invertedIndexesChecked = true;
+		const indexed: ReadonlyArray<readonly [TtlTable, readonly string[]]> = [
+			["agent_events", ["id", "session_id", "graph_id"]],
+			["event_ingest", ["event_id", "graph_id"]],
+		];
+		for (const [table, columns] of indexed) {
+			let rows: Array<Record<string, unknown>>;
+			try {
+				rows = await this.sql(`SHOW CREATE TABLE "${table}"`);
+			} catch (cause) {
+				warnings.push(`${table}: could not read its DDL to check inverted indexes: ${String(cause)}`);
+				continue;
+			}
+			const ddl = rows
+				.map((row) =>
+					Object.values(row)
+						.map((value) => String(value))
+						.join("\n"),
+				)
+				.join("\n");
+			for (const column of columns) {
+				const line = ddl.split("\n").find((candidate) => candidate.trimStart().startsWith(`"${column}" `));
+				if (!line || /inverted\s+index/i.test(line)) continue;
+				try {
+					// Built only from the fixed table and column lists above, so it
+					// goes to send() directly (assertAppendOnly refuses ALTER), as the
+					// TTL and latency-column ALTERs do.
+					await this.send(
+						`ALTER TABLE "${table}" MODIFY COLUMN "${column}" SET INVERTED INDEX`,
+						this.timeoutMs,
+						"alter",
+					);
+				} catch (cause) {
+					warnings.push(`${table}: could not add inverted index on ${column}: ${String(cause)}`);
+				}
 			}
 		}
 	}
