@@ -343,15 +343,18 @@ restart_units() {
 	units_settled
 }
 
-# Presence also runs from current. With the default unit list it is restarted
-# only when already active, never started. The dispatcher is left running: a
+# Presence and the steering exporter also run from current. With the default unit
+# list each is restarted only when already active, never started. The dispatcher is left running: a
 # restart would end the sessions it dispatched, and its release is kept while
 # it runs (releases_in_use).
 add_active_units() {
 	[[ "$RESTART" == "1" && -z "${SUBSTRATE_RELEASE_UNITS:-}" ]] || return 0
-	if systemctl is-active --quiet substrate-presence.service; then
-		units+=(substrate-presence.service)
-	fi
+	local unit
+	for unit in substrate-presence.service substrate-steering-exporter.service; do
+		if systemctl is-active --quiet "$unit"; then
+			units+=("$unit")
+		fi
+	done
 }
 
 # Last ExecStart in the unit file and its drop-ins wins, matching systemd.

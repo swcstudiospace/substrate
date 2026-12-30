@@ -193,7 +193,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-02",
@@ -224,7 +224,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: ["CF-COLLECTORS-04"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-03",
@@ -256,7 +256,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: ["CF-COLLECTORS-04"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-04",
@@ -286,7 +286,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-05",
@@ -315,7 +315,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: ["CF-COLLECTORS-04"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-06",
@@ -343,7 +343,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-07",
@@ -372,7 +372,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-08",
@@ -401,7 +401,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-09",
@@ -431,7 +431,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-10",
@@ -458,7 +458,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: ["CF-COLLECTORS-09"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-11",
@@ -487,8 +487,8 @@ export const COLLECTORS_FEATURES = [
 		],
 		dependsOn: [],
 		phase: 166,
-		priority: "P1",
-		status: "catalogued",
+		priority: "P0",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-12",
@@ -516,7 +516,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: ["CF-COLLECTORS-11"],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-13",
@@ -547,7 +547,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-14",
@@ -576,7 +576,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-15",
@@ -605,7 +605,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-16",
@@ -636,7 +636,7 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-COLLECTORS-17",
@@ -668,6 +668,6 @@ export const COLLECTORS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<CollectorsTypes>[];

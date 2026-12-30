@@ -290,7 +290,7 @@ export const RECALL_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-02",
@@ -321,7 +321,7 @@ export const RECALL_FEATURES = [
 		dependsOn: ["CF-RECALL-01"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-03",
@@ -351,7 +351,7 @@ export const RECALL_FEATURES = [
 		dependsOn: ["CF-RECALL-02"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-04",
@@ -380,7 +380,7 @@ export const RECALL_FEATURES = [
 		dependsOn: ["CF-RECALL-01", "CF-RECALL-03"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-05",
@@ -408,7 +408,7 @@ export const RECALL_FEATURES = [
 		dependsOn: ["CF-RECALL-01"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-06",
@@ -437,7 +437,7 @@ export const RECALL_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-07",
@@ -468,7 +468,7 @@ export const RECALL_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-08",
@@ -498,7 +498,7 @@ export const RECALL_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-09",
@@ -528,7 +528,7 @@ export const RECALL_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-10",
@@ -557,7 +557,7 @@ export const RECALL_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-11",
@@ -586,7 +586,7 @@ export const RECALL_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-12",
@@ -614,7 +614,7 @@ export const RECALL_FEATURES = [
 		dependsOn: ["CF-RECALL-10", "CF-RECALL-11"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-13",
@@ -646,7 +646,7 @@ export const RECALL_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-14",
@@ -678,7 +678,7 @@ export const RECALL_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-15",
@@ -709,7 +709,7 @@ export const RECALL_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-16",
@@ -740,7 +740,7 @@ export const RECALL_FEATURES = [
 		dependsOn: ["CF-RECALL-01"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-RECALL-17",
@@ -772,6 +772,6 @@ export const RECALL_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<RecallTypes>[];

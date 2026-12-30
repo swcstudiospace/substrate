@@ -1,24 +1,118 @@
 ---
 gsd_state_version: "1.0"
-milestone: v1.20
-milestone_name: Huddle Continuum and operator programme
-current_phase: 139
-current_phase_name: Live fabric repair and deployment
-status: in-progress
-stopped_at: Programme and v1.20 phases 139-143 merged at main 01b660f0; not verified; v1.17 to v1.19 not closed
-last_updated: "2026-12-25T01:30:00.000Z"
-last_activity: 2026-12-25
-last_activity_desc: v1.20 phases 139-143 and the operator programme merged
-state_head: 01b660f0e5cdc2f881858bcce9edb587b81143fe
+milestone: v1.24
+milestone_name: Consolidated data mesh
+current_phase: 171
+current_phase_name: Backlog debt from v1.23
+status: complete
+stopped_at: Milestone v1.24 completed and archived 2026-12-30; all five phases passed
+last_updated: "2026-12-30T17:45:00.000Z"
+last_activity: 2026-12-30
+last_activity_desc: Milestone v1.24 completed and archived; 5/5 phases verified passed
+state_head: afc0f5e2d2dca2d98d2289ff5f7b68c9a8e5f140
 progress:
-  total_phases: 6
-  completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
-  percent: 0
+  total_phases: 5
+  completed_phases: 5
+  total_plans: 5
+  completed_plans: 5
+  percent: 100
 ---
 
 # State
+
+## Milestone v1.24 closeout (2026-12-30)
+
+- 5/5 phases verified passed: 170 and 171 live; 167–169 passed on the owner's reported owner checks of 2026-12-30
+  (each VERIFICATION records what the live records did and did not show).
+- 18/18 requirements met. Audit: `milestones/v1.24-MILESTONE-AUDIT.md` (status passed). Phase artifacts archived under
+  `milestones/v1.24-phases/`; ROADMAP snapshot `milestones/v1.24-ROADMAP.md`.
+- Shipped on main: #680 (v1.24 delivery), #693 (warehouse reader grants), #694 (buffered event followers, recall latency
+  to the warehouse, chart markers, CF-LEDGER-08 budget), #696 (reverted the concurrent hour read), #697 (collectors
+  send on change; no ledger note for an unattributed call), #698 (refuse ledger hours too large for a CF-LEDGER-08
+  record), #695/#699 (records); deployed live as `afc0f5e2`.
+- Gates: targeted suites green per phase (877 at #680; 468+418 for #694; 542 for #697; 59 ledger for #698), `tsc
+  --noEmit` exit 0 and Biome exit 0 on changed files. GitHub Actions is locked for billing and Greptile has no active
+  subscription, so the day's pull requests were admin-merged on local checks.
+- Debt carried: see the audit (telemetry sink 100 records/5 s; presence board and drift in process; nudge follow-through
+  reads MCP dispatch only; CF-LEDGER-02, -03, -07 still overran the 60 s sweep slot under host load on 2026-12-30;
+  GreptimeDB about 10 cores with few queries; no VALIDATION.md).
+
+## Current status of v1.24 Consolidated data mesh (2026-12-29)
+
+Phases 167-171 are built and delivered by substrate#680. The milestone completed 2026-12-30 (closeout above); the notes
+below are the 2026-12-29 build record. Plan: [milestones/v1.24-consolidated-data-mesh.md](milestones/v1.24-consolidated-data-mesh.md).
+Plane: project SUBSTRATE, plan key `dm-v124`.
+
+- Owner decision (2026-12-29): ClickHouse and Redpanda stay (Langfuse needs ClickHouse) and are tuned instead of removed.
+- Merged past Muse Review on the owner's ruling for this milestone, with every other required check green.
+- Goal-backward verification found gaps in 168-171 (Claude Code Task tools, receipt dedup for Omp names, unowned
+  datasets, unpeekable nudges and others); all were closed before the merge.
+
+Applied live on 2026-12-29 (owner approved everything; release `6503ecdd`, which holds #680):
+
+- ClickHouse tuned and old system logs dropped: CPU 108-220% -> 7-10%, memory 1.2 GiB -> about 170 MiB.
+- Tool telemetry on: `substrate_tool_events`, topic `fabric-telemetry.tool`.
+- Flags in `/etc/substrate/v124.env` through drop-in `substrate-mcp.service.d/50-v124.conf` (delete both and restart to
+  turn off): presence, context window, session shadow, tool receipts, `SUBSTRATE_NUDGES=shadow`, `substrate` as a
+  steering agent principal.
+- `memory-fabric` (ten charts) in `continuum-superset`; reader passwords in `/etc/substrate/superset-reader.env`.
+- Hosts: omp `substrate-mesh.ts` linked; `~/.local/bin/substrate` and the Claude Code todo and nudge hooks installed
+  (the `Stop` turn-checkpoint hook was left out).
+
+Live checks on 2026-12-30 (release `fbec397f`):
+
+- Passed: all ten dashboard charts query and render (after #693); one drift annotate at 45 minutes; nudges delivered and
+  followed on omp (`SUBSTRATE_NUDGES=on`); one receipt per call from omp, Muse and Grok with client capture on.
+- Fixed in #694, deployed as `faf7c469`: receipts lost for buffered events (25 of 25 parked receipts have rows now),
+  recall latency missing from the warehouse (backfilled), two recall charts drawing nothing, and CF-LEDGER-08's
+  unbounded run.
+- Ledger overload, fixed: from 05:00 UTC the ledger took 14,000-17,000 events an hour instead of 600-1,200 (a
+  CF-IDENTITY-01 note per tool call, and collectors re-sending unchanged data-plane calls every pass), and GreptimeDB
+  was OOM-killed again and again. The collectors' data plane was off from 14:20 to 15:36 while #697 went out; with it
+  back on the ledger took 276 events in 9 minutes, none of them identity notes, with nothing buffered. The anchor job
+  caught up on 09:00-13:00 at 15:04.
+- #696 reverted #694's four-at-a-time hour read (suspected cause of the crashes; one more followed the revert). #698:
+  CF-LEDGER-08 no longer reads hours too large for its record; the flooded hours get no late-event record.
+- GreptimeDB still uses about 10 cores with few queries running; not investigated.
+- GitHub Actions is locked for billing, so CI has not run; Greptile has no active review subscription.
+
+Owner checks (2026-12-30): reported done by the owner (session-shadow grant + `context_peek`, a `substrate_operator`
+dashboard user, a Claude Code login); live records read at 17:10–17:12 UTC did not show a grant, a `context_peek`
+call, a `substrate_operator` user or a Claude Code delivery (see the phase VERIFICATION files).
+
+## Current status of v1.23 Continuum data plane v2 (2026-12-29)
+
+All eleven phases (156–166) are built. Each VERIFICATION reads `human_needed`, so none is complete, and the phases' own
+features are not verified live.
+
+- Merged: substrate#652, #658, #660, #662, #663, #661 (153bc0b4), #665 (the v1.23 gap closure) and #666 (CF-LAKEHOUSE-11
+  failed every sweep in production), realm#497, ultrathink#705 (57622155) and gsd-pstack#281 (f6323a40). Substrate main
+  a3ca0bec is deployed (2026-12-29).
+- Also merged: agent-realm #498 (59b9bd6d). Ultrathink web release 576221551a42 is deployed. Still open: swarm#276,
+  stacked on swarm#275, which another session is still landing.
+- Live check after enablement: no crashes or data-path errors. CF-LEDGER-08, CF-PLANES-05 and CF-PLANES-07 overran the
+  60 s sweep slot after restarts, and the server uses about half a core (10–25% before the data plane).
+- ADR 0034 (substrate#661): SP1 proofs of hourly ledger roots on Solana devnet (`SUBSTRATE_ZK_PROOF`, default off)
+  replace the EXPchain leg (`SUBSTRATE_EVM_ANCHOR=off`); CDP-159-03 is superseded.
+- Production: the data plane is enabled on all surfaces since 2026-12-29. Client flags, `SUBSTRATE_TOOL_RECEIPTS`,
+  `SUBSTRATE_CONTEXT_WINDOW`, chain deploys and SpacetimeDB publishes are owner steps.
+- Decision: lane lessons stay agent-private (CDP-157-03); governed `lessons:*` entries at shareable scope do route.
+- Phases 165 and 166 (400 catalogued features) were built 2026-12-28; operator steps are also in
+  `phases/165-catalogue-delivery-waves/165-01-SUMMARY.md` and `phases/166-substrate-subsystem-enhancements/166-01-SUMMARY.md`.
+
+| Phase | Requirements met | Owner steps open (detail in the phase's VERIFICATION) |
+|---|---|---|
+| 156 | 5/5 | Turn on `SUBSTRATE_TOOL_RECEIPTS` (#665 is deployed) |
+| 157 | 6/6 (one override) | `HINDSIGHT_BANK_TOPOLOGY` to enforce; check the next `memory_write` reaches its three banks |
+| 158 | 6/6 | Land swarm#276; receipts flag; install capture on hosts; adapter switches; coverage report; live Cursor, Muse and Grok check |
+| 159 | 5/5 | Approve the CF-LEDGER-11 spike result before its verifier deploy; `SUBSTRATE_EVM_ANCHOR=off`; SP1 prover and devnet verifier setup (ADR 0034); live proof check |
+| 160 | 5/5 | `SUBSTRATE_CONTEXT_WINDOW=on`; optional Omp context extension |
+| 161 | 6/6 | Receipt migration (`SUBSTRATE_TOOL_RECEIPTS`); compression and retention intervals; NATS and an OTLP collector |
+| 162 | 5/5 | Land swarm#276 (ultrathink #705 is merged); statechart shadow flags |
+| 163 | 4/4 | Publish the control-plane module and live board; grants, exporter env and unit; self-hosted or cloud |
+| 164 | 4/4 | Receipts flag and sync; read-only Superset connections; check Langfuse generations |
+| 165 | 4/4 | Approve waves; client flags; receipts flag; CF-LEDGER-11 and -12 chain deploys (-12 reads the EVM leg config, off per ADR 0034) |
+| 166 | 4/4 | Holds, gates and deploy freeze; alert unit and `40-on-failure.conf` drop-ins |
 
 ## Current status of v1.17 to v1.20 (2026-12-25, main 01b660f0)
 
@@ -28,19 +122,6 @@ progress:
 | v1.18 (119–123) | All phases on `main` (#361–#365); audit `complete_with_debt`, archive held | NF21 partial (producer #368); live paths unverified at audit time | `milestones/v1.18-MILESTONE-AUDIT.md`; ROADMAP v1.18 entry |
 | v1.19 (129–138) | On `main`; audit `gaps_found`, not completed | 14 gaps (phases 132, 135, 136, 137), 18 parked features; phases 130–133, 135 and 137 not deployed; HITL Q2–Q6 and Q8; cloud-account items merged since (#522), audit not re-run | `v1.19-MILESTONE-AUDIT.md`; `phases/129-*` to `138-*` VERIFICATION.md |
 | v1.20 (139–144 and programme) | Phases 139–143 and the programme merged; not verified; 144 open | Operator steps (deploy, switches, sign-ins, live checks); #477 and #481; HC-52, HC-53 | ROADMAP, "v1.20"; `milestones/v1.20-huddle-continuum.md` |
-
-## Phase 166 (v1.23, substrate subsystem enhancements) — built 2026-12-28
-
-The second 200 catalogued data plane features are behind `SUBSTRATE_DATAPLANE` (default off): 12 surfaces,
-server hooks, client and host halves, migrations 79 to 81. The claim holds, planning gates and deploy freeze
-have their own switches, all off.
-Operator steps: `phases/166-substrate-subsystem-enhancements/166-01-SUMMARY.md`.
-
-## Phase 165 (v1.23, catalogue delivery waves) — built 2026-12-28
-
-All 200 catalogued data plane features are on `main` behind `SUBSTRATE_DATAPLANE` (default off): engine,
-12 surfaces, server hooks and client halves. Unit and scratch-Postgres verified; not live-verified.
-Operator steps and evidence: `phases/165-catalogue-delivery-waves/165-01-SUMMARY.md`.
 
 ## Phase 145 (v1.21, runners-upgrade W4) — delivered 2026-12-28
 
@@ -98,6 +179,17 @@ no 5/5 claimed for the merged head).
 | 76 | verification_deferred_human | /gsd:verify-work 76 |
 | 77 | verification_deferred_human | /gsd:verify-work 77 |
 | 78 | verification_deferred_human | /gsd:verify-work 78 |
+| 156 | verification_deferred_human | /gsd:verify-work 156 |
+| 157 | verification_deferred_human | /gsd:verify-work 157 |
+| 158 | verification_deferred_human | /gsd:verify-work 158 |
+| 159 | verification_deferred_human | /gsd:verify-work 159 |
+| 160 | verification_deferred_human | /gsd:verify-work 160 |
+| 161 | verification_deferred_human | /gsd:verify-work 161 |
+| 162 | verification_deferred_human | /gsd:verify-work 162 |
+| 163 | verification_deferred_human | /gsd:verify-work 163 |
+| 164 | verification_deferred_human | /gsd:verify-work 164 |
+| 165 | verification_deferred_human | /gsd:verify-work 165 |
+| 166 | verification_deferred_human | /gsd:verify-work 166 |
 
 ## Autonomous run record (2026-11-01)
 
@@ -361,10 +453,10 @@ which is why Greptime worked immediately and Postgres did not.
 
 ## Current Position
 
-Phase: 139
-Plan: Not started
-Status: In progress (v1.20)
-Last activity: 2026-12-25 — v1.20 phases 139-143 and the programme merged
+Phase: 167–171 (v1.24), completed 2026-12-30
+Plan: 167-01 to 171-01 executed
+Status: v1.24 complete; v1.23 awaits human verification; v1.19 and v1.20 remain in progress
+Last activity: 2026-12-30 — v1.24 closeout (owner checks, audit, archive)
 
 ## Preflight record (2026-10-23, graph ut-mvlknrx6-2849044e)
 

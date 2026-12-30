@@ -1,5 +1,6 @@
 /** The durable presence focus board (CF-SESSIONS-04) and live file contention episodes (05). */
 import { z } from "zod";
+import { PRESENCE_MAX_ITEM_ID, PRESENCE_MAX_ITEM_TEXT, PRESENCE_MAX_ITEMS, type PresenceItem } from "../../../presence.ts";
 import { redact } from "../../../redact.ts";
 import { scopeRepoId } from "../../../event.ts";
 import { detectSessionConflicts, type RegistryEntry, type SessionConflict } from "../../../session-registry.ts";
@@ -19,12 +20,18 @@ export interface FocusData {
 	readonly repo: string;
 	readonly files: readonly string[];
 	readonly intent: string;
+	/** Absent on records stored before work items. */
+	readonly items?: readonly PresenceItem[];
 	readonly expiresAt: string;
 }
 
 const focusFields = {
 	files: z.array(z.string().min(1).max(300)).max(50),
 	intent: z.string().max(280),
+	items: z
+		.array(z.strictObject({ id: z.string().min(1).max(PRESENCE_MAX_ITEM_ID), text: z.string().max(PRESENCE_MAX_ITEM_TEXT), status: z.enum(["pending", "in_progress", "completed", "blocked"]), since: z.iso.datetime() }))
+		.max(PRESENCE_MAX_ITEMS)
+		.optional(),
 	ttl_s: z.number().int().min(30).max(86_400).optional(),
 };
 const FocusInput = z.strictObject({ session_id: SessionId, repo: RepoName, ...focusFields, surface: SurfaceName.optional() });
@@ -56,6 +63,7 @@ const focus = feature<FocusData>({
 			repo: scopeRepoId(context.input.repo),
 			files: context.input.files,
 			intent: context.input.intent,
+			items: context.input.items ?? [],
 			expiresAt: focusExpiry(context, context.input.ttl_s),
 		}),
 	}),
@@ -83,7 +91,7 @@ const focus = feature<FocusData>({
 			input: RepublishInput,
 			event: "sessions.focus.published",
 			guard: own,
-			data: (context) => ({ ...context.record.data, files: context.input.files, intent: context.input.intent, expiresAt: focusExpiry(context, context.input.ttl_s) }),
+			data: (context) => ({ ...context.record.data, files: context.input.files, intent: context.input.intent, items: context.input.items ?? [], expiresAt: focusExpiry(context, context.input.ttl_s) }),
 		}),
 	},
 	sweep: {
@@ -101,6 +109,7 @@ export interface FocusPublication {
 	readonly sessionId: string;
 	readonly files: readonly string[];
 	readonly intent: string;
+	readonly items?: readonly PresenceItem[];
 	readonly ttlS: number;
 }
 
@@ -111,7 +120,13 @@ export interface FocusPublication {
 export async function publishFocus(context: ServerContext, surface: Surface, publication: FocusPublication): Promise<{ degraded: boolean }> {
 	const prefix = focusPrefix(surface, publication.sessionId);
 	const key = focusKey(surface, publication.sessionId, publication.repo);
-	const fields = { files: publication.files.map((file) => redact(file)), intent: redact(publication.intent), ttl_s: publication.ttlS };
+	const fields = {
+		files: publication.files.map((file) => redact(file)),
+		intent: redact(publication.intent),
+		// Redaction can lengthen a text past its bound, which would refuse the whole focus.
+		items: (publication.items ?? []).map((item) => ({ ...item, text: redact(item.text).slice(0, PRESENCE_MAX_ITEM_TEXT) })),
+		ttl_s: publication.ttlS,
+	};
 	try {
 		return await context.lock(`sessions.focus:${prefix}`, async () => {
 			// A session that moved to another repository no longer holds its old focus.

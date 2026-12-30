@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { receiptId } from "./contracts.ts";
+import { CAPTURE_LIMITS, parseToolCallCapture, receiptId } from "./contracts.ts";
 import { event, receiptEvent } from "./fixtures.testkit.ts";
 import { buildToolCallReceipt } from "./receipts.ts";
 
@@ -26,5 +26,21 @@ describe("building a receipt", () => {
 		expect(buildToolCallReceipt(event())).toBeNull();
 		expect(buildToolCallReceipt(receiptEvent({}, { outcome: "maybe" }))).toBeNull();
 		expect(buildToolCallReceipt(receiptEvent({ session_id: null }))).toBeNull();
+	});
+});
+
+describe("parsing a reported capture", () => {
+	const payload = receiptEvent().payload;
+
+	test("a 201 character call_id is refused by name", () => {
+		expect(parseToolCallCapture({ ...payload, call_id: "c".repeat(CAPTURE_LIMITS.id) }).ok).toBe(true);
+		expect(parseToolCallCapture({ ...payload, call_id: "c".repeat(201) })).toEqual({ ok: false, problem: "call_id" });
+	});
+
+	test("unknown keys are dropped", () => {
+		const parsed = parseToolCallCapture({ ...payload, raw_args: { token: "secret" } });
+		expect(parsed.ok).toBe(true);
+		expect(parsed).not.toHaveProperty("value.raw_args");
+		expect(parsed).not.toHaveProperty("value.action");
 	});
 });

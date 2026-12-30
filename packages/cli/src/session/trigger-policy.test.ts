@@ -25,7 +25,7 @@ describe("the defaults", () => {
 		expect(PLAN_STEP_MIN_INTERVAL_MS).toBe(10_000);
 		expect([...CHECKPOINT_HOOK_TRIGGERS]).toEqual(["turn", "plan-step", "steering", "baseline"]);
 		// `context` and `room` are hook triggers that print text; they are never a checkpoint trigger, so the policy has no row for it.
-		expect([...HOOK_TRIGGERS]).toEqual([...CHECKPOINT_HOOK_TRIGGERS, "context", "room"]);
+		expect([...HOOK_TRIGGERS]).toEqual([...CHECKPOINT_HOOK_TRIGGERS, "context", "room", "todo", "nudges"]);
 	});
 });
 

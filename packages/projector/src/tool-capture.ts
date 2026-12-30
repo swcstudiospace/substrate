@@ -1,7 +1,8 @@
 /**
  * What every harness capture shares: the `tool.receipt` event built from one finished tool call,
  * and the bounded, fail-open POST /events that reports it. Arguments and results never leave the
- * host: only the digest and top-level key names of the arguments do.
+ * host: only the digest and top-level key names of the arguments do. A report the server did not take
+ * for a passing reason is parked on disk and sent again (tool-spool.ts).
  *
  * With `SUBSTRATE_DATAPLANE` on as well, a receipt carries the call's position and trace carrier (see
  * dataplane/session.ts). Off unless `SUBSTRATE_CAPTURE_TOOLS` is on. See docs/tool-capture.md.
@@ -12,14 +13,17 @@ import {
 	argsKeys,
 	CAPTURE_LIMITS,
 	normalizeToolName,
+	receiptId,
 	TOOL_RECEIPT_ACTION,
 	type ToolCallCapture,
 	type ToolOutcome,
 } from "../../mcp-server/src/dataplane/contracts.ts";
 import { envFlag } from "../../mcp-server/src/env-flag.ts";
 import { redact } from "../../mcp-server/src/redact.ts";
+import type { Surface } from "../../mcp-server/src/types.ts";
 import { type Env, type FetchLike, type Link, postEvent } from "./dataplane/client.ts";
 import { afterReceipt, type ReceiptStamp } from "./dataplane/session.ts";
+import { drainReceipts, parkReceipt, recordDrop, retryable } from "./tool-spool.ts";
 
 export interface FinishedToolCall {
 	surface: string;
@@ -47,6 +51,9 @@ interface ToolReceiptEvent {
 	summary: string;
 	trace_id?: string;
 	span_id?: string;
+	/** Fixed at the first attempt, so a replay is the same event. */
+	ts: string;
+	idempotency_key: string;
 	payload: ToolCallCapture & {
 		action: typeof TOOL_RECEIPT_ACTION;
 		call_seq?: number;
@@ -92,6 +99,8 @@ function receiptEvent(call: FinishedToolCall): ToolReceiptEvent {
 		session_id: call.sessionId,
 		...(call.repo === undefined ? {} : { repo: call.repo }),
 		summary,
+		ts: new Date().toISOString(),
+		idempotency_key: `tcr:${receiptId(call.surface, call.sessionId, call.callId.slice(0, CAPTURE_LIMITS.id))}`,
 		...trace,
 		payload: {
 			action: TOOL_RECEIPT_ACTION,
@@ -108,13 +117,21 @@ function receiptEvent(call: FinishedToolCall): ToolReceiptEvent {
 	};
 }
 
-/** Reports one call. Never throws; false when the substrate did not accept it. */
+/** Reports one call. Never throws; false when the substrate did not accept it, parked or not. */
 export async function reportToolCall(call: FinishedToolCall, env: Env, fetchImpl: FetchLike = fetch): Promise<boolean> {
 	try {
 		const link: Link = { surface: call.surface, env, fetchImpl };
 		const event = receiptEvent(call);
 		const sent = await postEvent(link, { ...event });
-		if (sent.ok && call.stamp !== undefined) await afterReceipt(link, call.sessionId, call.stamp, { tool: event.payload.tool, result: call.result }, sent.id);
+		if (sent.ok) {
+			if (call.stamp !== undefined) await afterReceipt(link, call.sessionId, call.stamp, { tool: event.payload.tool, result: call.result }, sent.id);
+			// The server is taking events again: send what an outage parked.
+			await drainReceipts(env, fetchImpl);
+		} else if (retryable(sent.status)) {
+			parkReceipt(env, { ...event, surface: call.surface as Surface, payload: { ...event.payload } }, sent.status);
+		} else {
+			recordDrop(env, call.surface, "refused");
+		}
 		return sent.ok;
 	} catch {
 		return false;

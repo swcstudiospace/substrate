@@ -4,6 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../event.ts";
+import { SERVED_TOOL_NAMES } from "../tool-names.ts";
 
 /** The toolkit members whose tool calls get a memory bank of their own. */
 export const CONTINUUM_MEMBERS = ["ultrathink", "substrate", "swarm", "realm", "core"] as const;
@@ -14,6 +15,12 @@ export type ToolOutcome = (typeof TOOL_OUTCOMES)[number];
 
 /** The `payload.action` of a `tool.call` event whose payload carries a {@link ToolCallCapture}. */
 export const TOOL_RECEIPT_ACTION = "tool.receipt";
+
+/** Ends the summary of a receipt the server made itself, so coverage does not count it as a harness's. */
+export const SERVER_RECEIPT_MARK = " (server capture)";
+
+/** Request header of a capture or collector's own post: the server makes no receipt for that request. */
+export const REPORT_HEADER = "x-substrate-report";
 
 /** Bounds on what a harness may report; a capture over any of them is refused. */
 export const CAPTURE_LIMITS = { id: 200, tool: 200, summary: 1000, argsKeys: 64, key: 100, durationMs: 7 * 24 * 60 * 60 * 1000 } as const;
@@ -51,20 +58,48 @@ export interface ToolCallReceipt extends ToolCallCapture {
 
 /** Every prefix ends on a name boundary, so a look-alike server (`mcp__gsdx`) is not attributed to a member. */
 const MEMBER_PREFIXES: ReadonlyArray<readonly [ContinuumMember, readonly string[]]> = [
-	["substrate", ["mcp__substrate__", "mcp__plugin_substrate_", "mcp__plugin_ultrathink_substrate__", "substrate_"]],
+	["substrate", ["mcp__substrate_", "mcp__plugin_substrate_", "mcp__plugin_ultrathink_substrate__", "substrate_"]],
 	["ultrathink", ["mcp__ultrathink_", "mcp__ultrathink-", "mcp__plugin_ultrathink_", "mcp__plugin_ultrathink-", "ultrathink_"]],
-	["swarm", ["mcp__swarm__", "mcp__agent-swarm__", "mcp__plugin_swarm_", "mcp__plugin_agent-swarm_", "swarm_"]],
-	["realm", ["mcp__realm__", "mcp__agent-realm__", "mcp__plugin_agent-realm_", "realm_"]],
-	["core", ["mcp__gsd_", "mcp__gsd-", "mcp__core__", "gsd_", "gsd-"]],
+	["swarm", ["mcp__swarm_", "mcp__agent-swarm_", "mcp__agent_swarm_", "mcp__plugin_swarm_", "mcp__plugin_agent-swarm_", "swarm_"]],
+	["realm", ["mcp__realm_", "mcp__agent-realm_", "mcp__agent_realm_", "mcp__plugin_agent-realm_", "realm_"]],
+	["core", ["mcp__gsd_", "mcp__gsd-", "mcp__core_", "gsd_", "gsd-"]],
 ];
 
 /** The toolkit member a tool belongs to, or null for a harness's own tool. */
 export function memberForTool(tool: string): ContinuumMember | null {
-	const name = tool.toLowerCase();
+	let name = tool.toLowerCase();
+	// Cursor reports an MCP tool as `MCP:<tool>`, without its server: the tool's own name has to tell.
+	if (name.startsWith("mcp:")) {
+		name = name.slice(4);
+		if (SERVED_TOOL_NAMES.includes(name)) return "substrate";
+		if (name.startsWith("plane_")) return "ultrathink";
+	}
+	// Grok reports it as `server__tool`, without the `mcp__` mount prefix.
+	if (!name.startsWith("mcp__") && name.includes("__")) name = `mcp__${name}`;
 	for (const [member, prefixes] of MEMBER_PREFIXES) {
 		if (prefixes.some((prefix) => name.startsWith(prefix))) return member;
 	}
 	return null;
+}
+
+/** The server or member name a mount or the member itself puts before a tool's own name. */
+const OWN_PREFIXES: Record<ContinuumMember, RegExp> = {
+	substrate: /^substrate[_-]/i,
+	ultrathink: /^ultrathink[_-](?:plane[_-](?=plane[_-]))?/i,
+	swarm: /^(?:(?:agent[_-])?swarm[_-])+/i,
+	realm: /^(?:(?:agent[_-])?realm[_-])+/i,
+	core: /^(?:(?:core|gsd)[_-])+/i,
+};
+
+/**
+ * A tool without its mount and member prefixes: `mcp__swarm__run`, Omp's `mcp__swarm_run` and the member's own
+ * `swarm_run` are all `run`.
+ */
+export function ownToolName(member: ContinuumMember | null, tool: string): string {
+	const name = tool.replace(/^mcp:/i, "").replace(/^mcp__/i, "");
+	const separator = name.lastIndexOf("__");
+	const own = separator === -1 ? name : name.slice(separator + 2);
+	return member === null ? own : own.replace(OWN_PREFIXES[member], "");
 }
 
 const SHELL_TOOLS = new Set(["bash", "Bash", "_bash", "shell"]);
@@ -74,11 +109,18 @@ export function normalizeToolName(tool: string, input: unknown): string {
 	if (!SHELL_TOOLS.has(tool) || input === null || typeof input !== "object") return tool;
 	const command = (input as { command?: unknown }).command;
 	if (typeof command !== "string") return tool;
-	const [head = "", sub = ""] = command.trimStart().split(/\s+/, 2);
+	const [head = "", sub = "", next = ""] = command.trimStart().split(/\s+/, 3);
 	if (/^mcp__[a-z0-9_-]+$/i.test(head)) return head;
 	const server = /^mcp-([a-z0-9_-]+)$/i.exec(head)?.[1];
 	if (server === undefined) return tool;
-	return /^[a-z][a-z0-9_-]*$/i.test(sub) ? `mcp__${server}__${sub.replaceAll("-", "_")}` : `mcp__${server}__`;
+	if (!/^[a-z][a-z0-9_-]*$/i.test(sub)) return `mcp__${server}__`;
+	let name = sub.replaceAll("-", "_");
+	// Omp also mounts substrate's tools by group (`memory write`); after a served tool, a second word is its argument.
+	if (server === "substrate" && !SERVED_TOOL_NAMES.includes(name)) {
+		const grouped = `${name}_${next.replaceAll("-", "_")}`;
+		if (SERVED_TOOL_NAMES.includes(grouped)) name = grouped;
+	}
+	return `mcp__${server}__${name}`;
 }
 
 const sha256Hex = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -102,19 +144,22 @@ const READ_ONLY_TOOLS = new Set([
 	"grep_search", "file_search", "codebase_search", "search_files", "notebookread", "toolsearch", "web_search", "websearch", "web_fetch", "webfetch",
 	"wait", "bashoutput", "taskoutput", "job_output", "askuserquestion", "status",
 	"steering_list", "steering_acknowledge", "steering_wait", "steering_mark_read", "steering_receipts", "steering_session_heartbeat",
-	"memory_recall", "memory_brief", "docs_search", "events_query", "dataplane_get", "dataplane_query", "presence_who", "room_read", "inbox_read",
+	"memory_recall", "memory_search", "memory_brief", "docs_search", "events_query", "dataplane_get", "dataplane_query", "presence_who", "room_read", "inbox_read",
 	"kb_search", "lessons_read", "lessons_search", "skills_list", "skills_read", "checkpoint_list", "claude_delegation_result",
 ]);
 
 /** Whether a pause gate holds a tool back: every tool not known to be read-only. An MCP tool is judged by its own name. */
 export function mutatingTool(tool: string): boolean {
-	const own = tool.startsWith("mcp__") ? tool.slice(tool.lastIndexOf("__") + 2) : tool;
+	// Omp's `mcp__<server>_<tool>` has no second separator: a member's server name has to be taken off by name.
+	// Past index 3: the separator inside the `mcp__` mount prefix is not a server/tool one.
+	const own = !tool.startsWith("mcp__") ? tool : tool.lastIndexOf("__") > 3 ? tool.slice(tool.lastIndexOf("__") + 2) : ownToolName(memberForTool(tool), tool);
 	return !READ_ONLY_TOOLS.has(own.replace(/^_+/, "").toLowerCase());
 }
 
+/** The argument names a capture reports, within what `parseToolCallCapture` accepts: no empty name, none over the bound. */
 export function argsKeys(args: unknown): string[] {
 	if (args === null || typeof args !== "object" || Array.isArray(args)) return [];
-	return Object.keys(args).sort().slice(0, CAPTURE_LIMITS.argsKeys).map((key) => key.slice(0, CAPTURE_LIMITS.key));
+	return Object.keys(args).filter((key) => key !== "").sort().slice(0, CAPTURE_LIMITS.argsKeys).map((key) => key.slice(0, CAPTURE_LIMITS.key));
 }
 
 export type ParsedCapture = { ok: true; value: ToolCallCapture } | { ok: false; problem: string };

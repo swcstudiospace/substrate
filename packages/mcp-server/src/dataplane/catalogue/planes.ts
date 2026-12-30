@@ -223,7 +223,7 @@ export const PLANES_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-02",
@@ -253,7 +253,7 @@ export const PLANES_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-03",
@@ -287,7 +287,7 @@ export const PLANES_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-04",
@@ -317,7 +317,7 @@ export const PLANES_FEATURES = [
 		dependsOn: ["CF-PLANES-03"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-05",
@@ -345,7 +345,7 @@ export const PLANES_FEATURES = [
 		dependsOn: ["CF-PLANES-03"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-06",
@@ -373,7 +373,7 @@ export const PLANES_FEATURES = [
 		dependsOn: ["CF-PLANES-03"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-07",
@@ -404,7 +404,7 @@ export const PLANES_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-08",
@@ -435,7 +435,7 @@ export const PLANES_FEATURES = [
 		dependsOn: ["CF-PLANES-03"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-09",
@@ -464,7 +464,7 @@ export const PLANES_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-10",
@@ -494,7 +494,7 @@ export const PLANES_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-11",
@@ -525,7 +525,7 @@ export const PLANES_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-12",
@@ -559,7 +559,7 @@ export const PLANES_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-13",
@@ -590,7 +590,7 @@ export const PLANES_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-14",
@@ -621,7 +621,7 @@ export const PLANES_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-15",
@@ -650,7 +650,7 @@ export const PLANES_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-16",
@@ -682,7 +682,7 @@ export const PLANES_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANES-17",
@@ -713,6 +713,6 @@ export const PLANES_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<PlanesTypes>[];

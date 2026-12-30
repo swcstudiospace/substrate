@@ -71,6 +71,7 @@ import { Admission, isRefusal, LONG_POLL_RETRY_AFTER_S, longPollBody, LongPollSl
 import type { SteeringAcknowledgeReply } from "./planning/steering-delivery.ts";
 import { LeaseExpirySweeper, loadLeaseReapSettings } from "./lease-sweeper.ts";
 import { parseAcknowledgeBody, parseDirectivesQuery, parseQueueBody, parseSessionsQuery, parseWaitQuery, restDirective, steeringHttpStatus, steeringRetryAfterS, SteeringReadUnavailableError } from "./planning/steering-rest.ts";
+import { isAnonymousSteeringRequest } from "./planning/steering-anonymous.ts";
 import { acknowledgeSteeringWithState, DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_INPUT, LIVE_SESSION_UPDATE_INPUT, LiveSessionBoundaryError, queueSteering, type SteeringWriteResult } from "./planning/steering-tools.ts";
 import { z, ZodError } from "zod";
 import { parseSessionContextArgs, SESSION_CONTEXT_DISABLED, SESSION_CONTEXT_DISABLED_MESSAGE } from "./session-context.ts";
@@ -101,6 +102,8 @@ import { MetricHistoryMemo, bucketedValues, metricHistoryAnswer } from "./metric
 import { registeredClients } from "./client-registry.ts";
 import { redact } from "./redact.ts";
 import { restDeclaration } from "./route-policy.ts";
+import { REPORT_HEADER } from "./dataplane/contracts.ts";
+import { restReport, type ServerReceipts } from "./dataplane/server-receipts.ts";
 import { bearerOf, clientAddress, elevated, identityContext, refusesBearer, sendThrottled, throttledRefusal } from "./dataplane/hooks/identity.ts";
 import { IDENTITY } from "./dataplane/features/identity/index.ts";
 // insights:begin
@@ -123,7 +126,7 @@ import {
 } from "./skills/request.ts";
 import { PROPOSE_BATCH_MAX } from "./skills/propose.ts";
 import { approvalBodyProblem, approvalFailure, toApprovalRequest } from "./skills/registry.ts";
-import { EVENT_KINDS, isGuestSurface, SURFACES, type Surface } from "./types.ts";
+import { ANONYMOUS_SURFACE, EVENT_KINDS, isGuestSurface, SURFACES, type Surface } from "./types.ts";
 import { guestRouteRefusal } from "./guest-tenants.ts";
 import { parseClaimsQuery } from "./worktree-claims.ts";
 import { parseWorktreeListQuery, validateWorktreeReport, WORKTREE_REPORT_MAX_BYTES } from "./worktree-registry.ts";
@@ -276,6 +279,8 @@ export interface HttpServerOptions {
 	streamIdleMs?: number;
 	/** `/events/stream` slow-consumer cap; production uses `STREAM_MAX_BACKLOG_BYTES`. */
 	streamMaxBacklogBytes?: number;
+	/** How long `close` waits for open connections before cutting them; production uses `CLOSE_GRACE_MS`. */
+	closeGraceMs?: number;
 	/** Directory the merge-trigger's local docs ingest scans; production runs from the repo root. */
 	docsIngestBaseDir?: string;
 }
@@ -295,6 +300,11 @@ const NEARDUP_MAX_BODY_BYTES = MAX_NEARDUP_ITEMS * (MAX_NEARDUP_TEXT_CHARS * 4 +
 /** How long a request may take to arrive: its headers, then the whole request. Bounds a slow client, not a response. */
 const HEADERS_TIMEOUT_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 120_000;
+/**
+ * How long `server.close` waits for requests in flight before cutting them. Longer than the Greptime statement timeout
+ * (5 s), so an event still being appended ends up stored or parked, and well inside the unit's 90 s stop timeout.
+ */
+const CLOSE_GRACE_MS = 25_000;
 
 /** Hostnames a loopback caller uses. The bound port is checked beside them. */
 const LOOPBACK_HOSTNAMES: Record<string, true> = { "127.0.0.1": true, localhost: true, "[::1]": true };
@@ -309,6 +319,8 @@ const JSON_BODY_ROUTES: Record<string, true> = {
 	"/memory": true,
 	"/memory/recall": true,
 	"/context/append": true,
+	"/presence/publish": true,
+	"/nudges": true,
 	"/handoff": true,
 	"/drift": true,
 	"/verify": true,
@@ -559,6 +571,9 @@ function bodySurface(body: Record<string, unknown>): Surface | null {
 	return typeof body.surface === "string" ? (body.surface as Surface) : null;
 }
 
+/** Requests whose audited call gets a server receipt (CDP-158-04); none while `SUBSTRATE_TOOL_RECEIPTS` is off. */
+const restReceipts = new WeakMap<ServerResponse, ServerReceipts>();
+
 /**
  * Audit a route, and answer the caller ourselves if the audit refuses.
  *
@@ -576,15 +591,28 @@ async function auditedRest(
 	body: Record<string, unknown>,
 ): Promise<boolean> {
 	const denial = await auditRest(observability, surface, tool, body);
+	const receipts = restReceipts.get(res);
+	if (receipts !== undefined && surface !== null && !restReport(tool, body)) {
+		const startedAt = Date.now();
+		const started = performance.now();
+		const call = { id: null, tool, args: body };
+		if (denial !== null) receipts.offer({ surface, call, outcome: "denied", startedAt, durationMs: 0 });
+		else {
+			res.once("finish", () => {
+				const outcome = res.statusCode < 400 ? "ok" : res.statusCode === 401 || res.statusCode === 403 ? "denied" : "error";
+				receipts.offer({ surface, call, outcome, startedAt, durationMs: performance.now() - started });
+			});
+		}
+	}
 	if (denial === null) return true;
 	sendJson(res, 503, { error: denial });
 	return false;
 }
 
 /**
- * The shared opening of a steering route (phase 67): a bearer that names a surface, and steering switched on. Answers 401 or 404
+ * The shared opening of a steering route (phase 67): a caller with a surface, and steering switched on. Answers 401 or 404
  * itself and returns false when it refuses. The anonymous bridge does not reach these routes: a directive and a session list are
- * both about who is asking.
+ * both about who is asking. An anonymous steering caller (ADR 0036) arrives with the reserved `anonymous` surface.
  */
 function steeringRouteOpen(res: ServerResponse, substrate: Substrate, surface: Surface | null): boolean {
 	if (surface === null) {
@@ -686,10 +714,18 @@ export function createHttpServer(
 	// The held long polls: their own slots, not a token of the shared budget (`admission.ts`, `LongPollSlots`).
 	const longPolls = new LongPollSlots();
 	const streams = new StreamSlots();
+	// Aborted by `server.close`: every open event stream ends then, and its client resumes from Last-Event-ID.
+	const streamShutdown = new AbortController();
 	// The configured public origin, parsed once. When it does not parse, only loopback is answered.
 	const publicOrigin = parsePublicOrigin(config.publicOrigin);
 	// XFD-41: a scope per request, so the plane calls it makes are children of its span.
-	const server = createServer((req, res) => void runInSpanScope(() => handleRequest(req, res)));
+	// Requests not yet answered or dropped: what `server.close` cuts when its grace passes.
+	const inFlight = new Set<IncomingMessage>();
+	const server = createServer((req, res) => {
+		inFlight.add(req);
+		res.on("close", () => inFlight.delete(req));
+		void runInSpanScope(() => handleRequest(req, res));
+	});
 	async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		// A malformed Host or request target is the caller's error: a 400, not a throw out of this async listener,
 		// which used to take the process down. A Host that is neither loopback on the bound port nor the public
@@ -741,6 +777,7 @@ export function createHttpServer(
 			"/corpus/status": "corpus_status", "/corpus/plan": "corpus_status", "/corpus/neardup": "corpus_status", "/corpus/gaps": "corpus_status", "/corpus/root": "corpus_status", "/corpus/proof": "corpus_status", "/corpus/anchor": "corpus_status",
 			"/skills/propose": "skills_propose", "/skills/approve": "skills_approve", "/skills": "skills_list",
 			"/session/context": "session_context", "/context/append": "context_append", "/worktrees": "worktree_list", "/worktrees/report": "worktree_report",
+			"/presence/publish": "presence_publish", "/nudges": "next_action",
 			"/cross-repo/fanout": "cross_repo_fanout", "/cross-repo/status": "cross_repo_status", "/cross-repo/compensate": "cross_repo_compensate",
 			"/repo-scope/status": "repo_scope_status", "/insights": "insight_list",
 		};
@@ -792,6 +829,10 @@ export function createHttpServer(
 			return;
 		}
 		const surface: Surface | null = fabric.surface;
+		// ADR 0036: an untokened caller on this host (or the tailnet) may be admitted to live steering, and to nothing else.
+		const anonymousSteering = surface === null && isAnonymousSteeringRequest(config.steeringAnonymous, { method: req.method ?? "GET", pathname: url.pathname, headers: req.headers, remoteAddress: req.socket.remoteAddress });
+		// The identity a steering route acts as. Admission, audit of everything else and the metrics keep `surface`.
+		const steeringSurface: Surface | null = anonymousSteering ? ANONYMOUS_SURFACE : surface;
 		// Superset's alert webhook, admitted by its own secret. It names no surface and opens no other route. It passes the public
 		// edge on purpose: the twin is another host and Superset can sign in only from the URL. A holder of that secret can publish a
 		// numbers-only alert event and nothing more; docs/runbooks/cloud-accounts.md says where to narrow who can reach the route.
@@ -890,7 +931,7 @@ export function createHttpServer(
 			!supersetWebhook &&
 			(unmappedBearer(config, authorization) ||
 				publicEdgeNeedsBearer(req.headers[PUBLIC_EDGE_HEADER], req.method, url.pathname, surface) ||
-				(!openHealth && !config.allowAnonymous && surface === null))
+				(!openHealth && !config.allowAnonymous && !anonymousSteering && surface === null))
 		) {
 			if (req.method === "POST" && url.pathname === "/events") eventRefusal = "auth";
 			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`];
@@ -955,6 +996,10 @@ export function createHttpServer(
 		// CF-IDENTITY-01: who this call was, from authentication alone. `/mcp` records each tool call in `handleMcp`.
 		if (identity !== null && klass !== null && fabricOperation !== undefined && !fabricOperation.startsWith("rest:")) {
 			void IDENTITY.attributions.record(identity, { requestId: randomUUID(), tool: fabricOperation, surface, ...(caller.fabric === undefined ? {} : { fabric: caller.fabric }) });
+		}
+		// A collector's or capture hook's own post, and a replay of one, is reporting rather than a tool call.
+		if (substrate.serverReceipts && surface !== null && !isGuestSurface(surface) && req.headers[REPORT_HEADER] === undefined && req.headers["x-substrate-replay"] === undefined) {
+			restReceipts.set(res, substrate.serverReceipts);
 		}
 		try {
 			if (req.method === "GET" && url.pathname === "/healthz") {
@@ -1536,7 +1581,7 @@ export function createHttpServer(
 						idleMs: options.streamIdleMs ?? STREAM_IDLE_MS,
 						batch: STREAM_BATCH,
 						maxBacklogBytes: options.streamMaxBacklogBytes ?? STREAM_MAX_BACKLOG_BYTES,
-					}, substrate.eventBus);
+					}, substrate.eventBus, streamShutdown.signal);
 				} catch (cause) {
 					// Setup failed before the stream opened, so an ordinary error response
 					// is still available — fail-open here means the caller learns the
@@ -1594,6 +1639,42 @@ export function createHttpServer(
 			return;
 		}
 
+		// The work board's door for a client hook with no MCP session; the same service `presence_publish` calls.
+		if (req.method === "POST" && url.pathname === "/presence/publish") {
+			if (surface === null) {
+				sendJson(res, 401, { error: "publishing presence needs an authenticated surface" });
+				return;
+			}
+			const body: unknown = JSON.parse(await readBody(req));
+			if (body === null || typeof body !== "object" || Array.isArray(body)) {
+				sendJson(res, 400, { error: "request body must be a JSON object" });
+				return;
+			}
+			const session = "session_id" in body && typeof body.session_id === "string" ? body.session_id : null;
+			// Files, intent and item text are never audited: the record names the session and repository only.
+			if (!(await auditedRest(res, observability, surface, "presence_publish", { session_id: session, ...("repo" in body && typeof body.repo === "string" ? { repo: body.repo } : {}) }))) return;
+			const reply = await substrate.presencePublish(surface, body as Record<string, unknown>);
+			sendJson(res, reply.status, reply.status === 200 ? { ok: true } : reply.body);
+			return;
+		}
+
+		if (req.method === "POST" && url.pathname === "/nudges") {
+			if (surface === null) {
+				sendJson(res, 401, { error: "nudges need an authenticated surface" });
+				return;
+			}
+			const body: unknown = JSON.parse(await readBody(req));
+			if (body === null || typeof body !== "object" || Array.isArray(body)) {
+				sendJson(res, 400, { error: "request body must be a JSON object" });
+				return;
+			}
+			const session = "session_id" in body && typeof body.session_id === "string" ? body.session_id : null;
+			if (!(await auditedRest(res, observability, surface, "next_action", { session_id: session, ...("repo" in body && typeof body.repo === "string" ? { repo: body.repo } : {}) }))) return;
+			const reply = await substrate.nextAction(surface, body as Record<string, unknown>);
+			sendJson(res, reply.status, reply.body);
+			return;
+		}
+
 		if (req.method === "POST" && url.pathname === "/memory/recall") {
 			const parsed: unknown = JSON.parse(await readBody(req));
 			if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -1605,7 +1686,7 @@ export function createHttpServer(
 				return;
 			}
 			const repo = "repo" in parsed && typeof parsed.repo === "string" ? parsed.repo : undefined;
-			const fields: Record<string, unknown> = { query: parsed.query };
+			const fields: Record<string, unknown> = { query: parsed.query, ...("session_id" in parsed && typeof parsed.session_id === "string" ? { session_id: parsed.session_id } : {}) };
 			if (!(await auditedRest(res, observability, surface, "memory_recall", repo === undefined ? fields : { ...fields, repo }))) return;
 			const memoryScope = await substrate.scopedRepoRefusal("memory_recall", surface, repo ?? null, true);
 			if (memoryScope !== null) {
@@ -2385,73 +2466,73 @@ export function createHttpServer(
 			}
 
 			// ── live steering GA (phase 67): the steering tools as REST routes, running the tools' own functions with the tools' own
-			// audit class, admission class (`ROUTE_CLASSES`) and operator rule. Each needs a bearer that names a surface, and answers
+			// audit class, admission class (`ROUTE_CLASSES`) and operator rule. Each needs a bearer that names a surface, or an admitted anonymous steering caller (ADR 0036), and answers
 			// 404 while SUBSTRATE_PLANNING_STEERING is off, as the tools are not registered then. The author of a directive is the
 			// bearer's surface and only an operator may write: no route takes an author field.
 			if (req.method === "POST" && url.pathname === "/steering/sessions") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const input = LIVE_SESSION_UPDATE_INPUT.omit({ session_binding: true, session_id: true, previous_state: true }).parse(JSON.parse(await readBody(req)));
-				sendJson(res, 200, await substrate.updateLiveSession({ surface, isOperator: caller.isOperator }, input, { transport: "rest" }));
+				sendJson(res, 200, await substrate.updateLiveSession({ surface: steeringSurface, isOperator: caller.isOperator }, input, { transport: "rest" }));
 				return;
 			}
 			if (req.method === "POST" && (url.pathname === "/steering/sessions/heartbeat" || url.pathname === "/steering/sessions/close")) {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const input = LIVE_SESSION_TARGET_INPUT.omit({ session_binding: true }).parse(JSON.parse(await readBody(req)));
 				const options = { sessionBinding: sessionBindingOf(req), transport: "rest" as const };
 				const result = url.pathname === "/steering/sessions/close"
-					? await substrate.closeLiveSession({ surface, isOperator: caller.isOperator }, input, options)
-					: await substrate.heartbeatLiveSession({ surface, isOperator: caller.isOperator }, input, options);
+					? await substrate.closeLiveSession({ surface: steeringSurface, isOperator: caller.isOperator }, input, options)
+					: await substrate.heartbeatLiveSession({ surface: steeringSurface, isOperator: caller.isOperator }, input, options);
 				sendJson(res, 200, result);
 				return;
 			}
 			if (req.method === "GET" && url.pathname === "/steering/sessions") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const query = parseSessionsQuery(url.searchParams);
 				if (!query.ok) {
 					sendJson(res, 400, { error: query.error });
 					return;
 				}
-				sendJson(res, 200, await substrate.listLiveSessions({ surface, isOperator: caller.isOperator }, query.value));
+				sendJson(res, 200, await substrate.listLiveSessions({ surface: steeringSurface, isOperator: caller.isOperator }, query.value));
 				return;
 			}
 
 			if (req.method === "GET" && url.pathname === "/steering/directives") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const query = parseDirectivesQuery(url.searchParams);
 				if (!query.ok) {
 					sendJson(res, 400, { error: query.error });
 					return;
 				}
-				const listed = await substrate.readLiveDirectives({ surface, isOperator: caller.isOperator }, query.value, sessionBindingOf(req));
+				const listed = await substrate.readLiveDirectives({ surface: steeringSurface, isOperator: caller.isOperator }, query.value, sessionBindingOf(req));
 				sendJson(res, 200, listed);
 				return;
 			}
 
 			if (req.method === "POST" && url.pathname === "/steering/queue") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const input = parseQueueBody(JSON.parse(await readBody(req)));
 				if (!input.ok) {
 					sendJson(res, 400, { error: input.error });
 					return;
 				}
-				const queued = await queueSteering(substrate.steering, { surface, isOperator: caller.isOperator }, { ...input.value, session_binding: sessionBindingOf(req) }, undefined, "rest");
+				const queued = await queueSteering(substrate.steering, { surface: steeringSurface, isOperator: caller.isOperator }, { ...input.value, session_binding: sessionBindingOf(req) }, undefined, "rest");
 				sendSteeringResult(res, queued);
 				return;
 			}
 
 			if (req.method === "POST" && url.pathname === "/steering/acknowledge") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const input = parseAcknowledgeBody(JSON.parse(await readBody(req)));
 				if (!input.ok) {
 					sendJson(res, 400, { error: input.error });
 					return;
 				}
-				sendSteeringResult(res, await acknowledgeSteeringWithState(substrate.steering, { surface, isOperator: caller.isOperator }, { ...input.value, session_binding: sessionBindingOf(req) }, substrate.sessionState, undefined, "rest"));
+				sendSteeringResult(res, await acknowledgeSteeringWithState(substrate.steering, { surface: steeringSurface, isOperator: caller.isOperator }, { ...input.value, session_binding: sessionBindingOf(req) }, substrate.sessionState, undefined, "rest"));
 				return;
 			}
 
 			if (req.method === "GET" && url.pathname === "/steering/wait") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const query = parseWaitQuery(url.searchParams, config.steeringWaitMaxMs);
 				if (!query.ok) {
 					sendJson(res, 400, { error: query.error });
@@ -2468,7 +2549,7 @@ export function createHttpServer(
 					const gone = new AbortController();
 					res.on("close", () => gone.abort());
 					const { timeoutMs } = query.value;
-					const waited = await substrate.waitLiveDirectives({ surface, isOperator: caller.isOperator }, query.value, sessionBindingOf(req), gone.signal);
+					const waited = await substrate.waitLiveDirectives({ surface: steeringSurface, isOperator: caller.isOperator }, query.value, sessionBindingOf(req), gone.signal);
 					switch (waited.status) {
 						case "directive":
 							sendJson(res, 200, { directive: restDirective(waited.record, substrate.steering.inbox?.sequenceOf(waited.record.directive.id) ?? null), wait_ms: timeoutMs });
@@ -2603,7 +2684,10 @@ export function createHttpServer(
 			}
 
 			if (url.pathname === "/mcp") {
-				await handleMcp(req, res, substrate, caller, observability, claim, admission);
+				// With the bridge off, an admitted anonymous caller reaches the steering tools and nothing else; with it on, it keeps the
+				// bridge's reach and is `anonymous` only for a request made of steering calls.
+				const mcpCaller: McpCaller = anonymousSteering ? { ...caller, anonymousSteering: config.allowAnonymous ? "steering-calls" : "confined" } : caller;
+				await handleMcp(req, res, substrate, mcpCaller, observability, claim, admission);
 				return;
 			}
 
@@ -2647,13 +2731,25 @@ export function createHttpServer(
 		leaseSweeper?.stop();
 		// A held `GET /steering/wait` would keep `close` waiting for its connection: end every waiter so none outlives the server.
 		substrate.steeringWaiters.closeAll();
+		streamShutdown.abort();
+		// `close` waits for every connection. One still open after the grace is cut, so the caller's callback (the
+		// shutdown drain in `index.ts`) runs inside systemd's stop timeout instead of being SIGKILLed with it.
+		let force: ReturnType<typeof setTimeout> | undefined;
 		// A request still in flight can finish after the timers stop. Flush once more when
 		// the server has actually closed, so its count still reaches stderr.
-		return close((err?: Error) => {
+		const closing = close((err?: Error) => {
+			clearTimeout(force);
 			anonymousLog.flush();
 			refusalLog.flush();
 			callback?.(err);
 		});
+		force = setTimeout(() => {
+			server.closeAllConnections();
+			// Bun 1.4.0: `close` drops the native server handle, so `closeAllConnections` returns without doing
+			// anything. Destroying the sockets is what ends those requests and runs the callback.
+			for (const req of inFlight) req.socket.destroy();
+		}, options.closeGraceMs ?? CLOSE_GRACE_MS);
+		return closing;
 	}) as typeof server.close;
 	return server;
 }

@@ -52,6 +52,23 @@ describe("CF-LEDGER-07", () => {
 		});
 	});
 
+	test("a verdict the next verification clears never diverges the head", async () => {
+		await withAudit(async (path, log) => {
+			await log.append(record);
+			let verdict: string | null = "record 1 was rewritten";
+			const world = new World();
+			const harness = world.start(["CF-LEDGER-07"], { config: { audit: { path } }, ports: { auditDivergences: async (_path, heads) => heads.map(() => verdict) } });
+			const committedHour = world.now - (world.now % HOUR_MS);
+			await harness.sweep();
+			verdict = null;
+			world.now += 24 * HOUR_MS;
+			await harness.sweep();
+			world.anchor(committedHour);
+			await harness.sweep();
+			expect((await harness.features.list("CF-LEDGER-07"))[0]?.state).toBe("anchored");
+		});
+	});
+
 	test("the sweep commits the checkpoint's head without reading the chain's files", async () => {
 		await withAudit(async (path) => {
 			const hash = "a".repeat(64);

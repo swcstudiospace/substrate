@@ -269,7 +269,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-02",
@@ -293,7 +293,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: ["CF-GOVERNANCE-01"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-03",
@@ -317,7 +317,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-04",
@@ -341,7 +341,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: ["CF-GOVERNANCE-03"],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-05",
@@ -365,7 +365,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-06",
@@ -389,7 +389,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-07",
@@ -413,12 +413,13 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-08",
 		surface: "governance",
 		name: "Blackboard Todo Claim and Carry-Over",
+		when: ["claim a todo on the shared task list", "carry unfinished todos over to the next session"],
 		problem: "A board todo has no claimant, so two agents can do the same item, and close-out drops every unfinished todo.",
 		types: ["GovernanceBoardTodo", "GovernanceTodoCarryover"],
 		states: ["open", "claimed", "done", "carried", "dropped"],
@@ -437,12 +438,13 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: ["CF-GOVERNANCE-07"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-09",
 		surface: "governance",
 		name: "Handoff Definition of Done Carry-Through",
+		when: ["did the handed off task meet its definition of done"],
 		problem: "A signed packet states the Definition of Done line by line, but graph completion never reads it, so the receiver can complete the node with every line ignored.",
 		types: ["GovernanceDodObligation", "GovernanceDodLineVerdict"],
 		states: ["pending", "accepted", "evidenced", "breached", "waived"],
@@ -461,7 +463,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-10",
@@ -485,7 +487,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-11",
@@ -510,7 +512,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-12",
@@ -534,7 +536,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-13",
@@ -559,7 +561,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-14",
@@ -583,7 +585,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-15",
@@ -607,7 +609,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-16",
@@ -631,6 +633,6 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<GovernanceTypes>[];

@@ -5,7 +5,11 @@ Every event source v1.3 adds maps onto the existing 12 `EVENT_KINDS` and onto
 `rivet-agentos`), the `duet` agent surface (Claude Duet, see
 [duet-surface.md](duet-surface.md)), the reviewed system surface `corpus`
 for the corpus pipeline (see [corpus-surface.md](corpus-surface.md)) and
-exactly one reviewed system surface, `substrate`, for host jobs — instead
+exactly one reviewed system surface, `substrate`, for host jobs, and the
+reviewed `muse-agent` agent surface for Muse's F2 agent-authored steering
+(see [muse-agent-surface.md](muse-agent-surface.md)) and the reserved
+`anonymous` surface of an untokened live-steering caller
+([ADR 0036](adr/0036-anonymous-live-steering.md)) — instead
 of inventing kinds. This document is the reviewed mapping;
 `packages/mcp-server/src/event-sources.ts` encodes the same mapping as the
 typed `EVENT_SOURCES` table, and `event-sources.test.ts` asserts the two name
@@ -20,7 +24,10 @@ These apply to every source:
   are `zcode` (reviewed agent surface after `rivet-agentos`, v1.10 phase 87),
   `duet` (reviewed agent surface after the swarm block),
   `corpus` (reviewed system surface for the corpus pipeline, owner ruling
-  2026-12-25), `substrate` (host jobs, operator decision 2026-10-08), the guest
+  2026-12-25), `substrate` (host jobs, operator decision 2026-10-08),
+  `muse-agent` (reviewed agent surface for Muse's F2 agent authorship, owner
+  commission 2026-12-29), `anonymous` (an agent with no token, admitted to live
+  steering only; it has no token and is never an operator, ADR 0036), the guest
   seats `guest-01` … `guest-16` after it (see [guest-tenants.md](guest-tenants.md))
   and the 15 reviewed swarm
   surfaces `swarm-a16-cloud` … `swarm-a30-custody` (`REVIEWED_SURFACE_ADDITIONS` in

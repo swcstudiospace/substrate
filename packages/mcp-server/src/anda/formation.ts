@@ -88,6 +88,9 @@ export interface FormationOutbox {
 	size(): number;
 }
 
+/** The idempotency key a memory entry's observation is sent under; a forget addresses the Brain's copy by it. */
+export const formationKey = (id: string): string => `formation:${id}`;
+
 function cloneEntry(entry: FormationEntry): FormationEntry {
 	return { id: entry.id, surface: entry.surface, text: entry.text, attempts: entry.attempts };
 }
@@ -151,7 +154,7 @@ class FormationOutboxImpl implements FormationOutbox {
 					space,
 					text: entry.text,
 					actor: entry.surface,
-					idempotencyKey: `formation:${entry.id}`,
+					idempotencyKey: formationKey(entry.id),
 				});
 				ok = answer !== null && typeof answer === "object" && answer.ok === true;
 			} catch {

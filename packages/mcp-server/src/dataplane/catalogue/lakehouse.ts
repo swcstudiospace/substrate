@@ -122,7 +122,7 @@ export const LAKEHOUSE_FEATURES = [
 		dependsOn: ["CF-SUBSTRATE-01"],
 		phase: 164,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LAKEHOUSE-02",
@@ -146,7 +146,7 @@ export const LAKEHOUSE_FEATURES = [
 		dependsOn: ["CF-LAKEHOUSE-01"],
 		phase: 164,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LAKEHOUSE-03",
@@ -170,7 +170,7 @@ export const LAKEHOUSE_FEATURES = [
 		dependsOn: ["CF-LAKEHOUSE-02"],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LAKEHOUSE-04",
@@ -194,7 +194,7 @@ export const LAKEHOUSE_FEATURES = [
 		dependsOn: ["CF-LAKEHOUSE-02"],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LAKEHOUSE-05",
@@ -218,7 +218,7 @@ export const LAKEHOUSE_FEATURES = [
 		dependsOn: ["CF-LAKEHOUSE-01"],
 		phase: 164,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LAKEHOUSE-06",
@@ -242,7 +242,7 @@ export const LAKEHOUSE_FEATURES = [
 		dependsOn: ["CF-LAKEHOUSE-07"],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LAKEHOUSE-07",
@@ -266,7 +266,7 @@ export const LAKEHOUSE_FEATURES = [
 		dependsOn: ["CF-LAKEHOUSE-01"],
 		phase: 164,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LAKEHOUSE-08",
@@ -290,7 +290,7 @@ export const LAKEHOUSE_FEATURES = [
 		dependsOn: ["CF-LAKEHOUSE-07"],
 		phase: 164,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LAKEHOUSE-09",
@@ -314,7 +314,7 @@ export const LAKEHOUSE_FEATURES = [
 		dependsOn: ["CF-LAKEHOUSE-02"],
 		phase: 164,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LAKEHOUSE-10",
@@ -338,7 +338,7 @@ export const LAKEHOUSE_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LAKEHOUSE-11",
@@ -362,7 +362,7 @@ export const LAKEHOUSE_FEATURES = [
 		dependsOn: ["CF-LAKEHOUSE-01"],
 		phase: 164,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LAKEHOUSE-12",
@@ -386,6 +386,6 @@ export const LAKEHOUSE_FEATURES = [
 		dependsOn: ["CF-LAKEHOUSE-01"],
 		phase: 161,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<LakehouseTypes>[];

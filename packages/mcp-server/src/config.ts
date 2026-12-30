@@ -11,6 +11,8 @@ import { type CognitionSettings, loadCognitionSettings } from "./cognition-setti
 import type { BankTopologyMode } from "./memory-banks.ts";
 import { parseMemoryQuota } from "./memory-quota.ts";
 import { PlaneConfigError } from "./planes/plane-kit.ts";
+import { parseNudgeMode, type NudgeMode } from "./nudges/types.ts";
+import { workDriftFromEnv, type WorkDriftSettings } from "./work-drift.ts";
 import { ConfigError } from "./config-error.ts";
 import { FEATURE_SURFACES, type FeatureSurface } from "./dataplane/catalogue/spec.ts";
 /** `loadConfig` refuses with this; `scripts/deploy-preflight.ts` reads it from the release's `config.ts`. */
@@ -36,7 +38,8 @@ import { loadR2Settings, type R2Settings } from "./r2.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import { readFileSync } from "node:fs";
-import { assertDevnetRpcUrl, assertEvmRpcUrl, CAST_DEFAULT, EVM_NETWORKS, isEvmAddress, isEvmHash, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type EvmNetwork, type SignerSet } from "@substrate/ledger";
+import { homedir } from "node:os";
+import { assertDevnetRpcUrl, assertEvmRpcUrl, CAST_DEFAULT, EVM_NETWORKS, isEvmAddress, isBase58Pubkey, isEvmHash, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type EvmNetwork, type SignerSet } from "@substrate/ledger";
 import type { EvmAnchorConfig } from "./evm-anchor.ts";
 import { loadSloThresholds, type SloThresholds } from "@substrate/corpus";
 import { ADMISSION_CLASSES, loadBreakerSettings, type AdmissionClass, type BreakerSettings } from "@substrate/observability";
@@ -61,19 +64,22 @@ import { DEFAULT_RETRIEVAL_KNOBS, type RetrievalKnobs } from "./planes/docs-wire
 import { DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS, isLightragQueryMode, type LightragQueryMode } from "./planes/lightrag.ts";
 import { railwayFromEnv, type RailwayConfig } from "./railway.ts";
 import { hindsightBanksFromEnv } from "./planes/hindsight.ts";
+import { claudeMemFromEnv, parseClaudeMemMode, type ClaudeMemConfig, type ClaudeMemMode } from "./planes/claude-mem.ts";
+import { CLAUDE_MEM_WITHHELD_IDS_ENV, parseClaudeMemWithheldIds } from "./claude-mem-governance.ts";
 import { loadRecallConfig, parseRecallScope, type RecallConfig, type RecallScope } from "./recall-snapshot.ts";
 import { DEFAULT_TANDEM_OPTIONS, parseTandemOptions, type TandemOptions } from "./tandem-recall.ts";
 import { loadCheckpointDirectory, loadPlanningSettings, planningPassSetting, type CheckpointDirectoryResult, type PlanningCheckout, type PlanningConfigResult } from "./planning/config.ts";
 import { parseSubmitMode, type SubmitMode } from "./anda/ledger-submit.ts";
 import { loadSteeringExpirySettings, loadSteeringSettings, steeringToolsRegistered, type SteeringConfigResult, type SteeringExpiryConfigResult } from "./planning/steering.ts";
 import { steeringAuditTableEnabled } from "./planning/steering-store.ts";
+import { STEERING_ANONYMOUS_ENV, STEERING_ANONYMOUS_MODES, steeringAnonymousMode, type SteeringAnonymousMode } from "./planning/steering-anonymous-mode.ts";
 import { loadBaselineDirectory, type BaselineDirectoryResult } from "./planning/baseline-store.ts";
 import { loadLivenessSettings, type LivenessConfigResult } from "./planning/observer.ts";
 import { DEFAULT_RETAIN_DRAIN_MS, DEFAULT_RETAIN_MAX_ATTEMPTS, DEFAULT_RETAIN_OUTBOX_MAX } from "./retain-outbox.ts";
 import { DEFAULT_DEAD_LETTER_MAX, DEFAULT_EVENT_BUFFER_MAX, DEFAULT_EVENT_BUFFER_MAX_ATTEMPTS } from "./event-buffer.ts";
-import { EVENT_IDEMPOTENCY_MODES, MEMORY_EXPIRY_MODES, SURFACES, SWARM_SURFACES, isGuestSurface, isSwarmSurface, type EventIdempotencyMode, type MemoryExpiryMode, type Surface } from "./types.ts";
+import { ANONYMOUS_SURFACE, EVENT_IDEMPOTENCY_MODES, MEMORY_EXPIRY_MODES, SURFACES, SWARM_SURFACES, isGuestSurface, isSwarmSurface, type EventIdempotencyMode, type MemoryExpiryMode, type Surface } from "./types.ts";
 import { DEFAULT_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_REGISTRY_TTL_S, type WorktreeRegistryMode } from "./worktree-registry.ts";
-import { repoScopeFromEnv, type RepoScope } from "./repo-scope.ts";
+import { repoScopeFromEnv, type ParseOutcome, type RepoScope } from "./repo-scope.ts";
 import { memoryScopeFromEnv, type MemoryScopeConfig } from "./memory-scope.ts";
 // phase-F1:begin
 import { presenceFromEnv, type PresenceSettings } from "./presence.ts";
@@ -276,6 +282,39 @@ export function lightragFromEnv(env: Record<string, string | undefined> = proces
 	};
 }
 
+/** The LightRAG graph side-channel (ADR 0035). Both switches are off unless an `envFlag` on spelling. */
+export interface DocsGraphSettings {
+	/** `SUBSTRATE_DOCS_GRAPH`: `docs_search {graph: true}` and the recall `related` lines read the graph. */
+	read: boolean;
+	/** `SUBSTRATE_DOCS_GRAPH_FEED`: `packages/mcp-server/src/docs-graph-feed-run.ts` sends changed pages to LightRAG. */
+	feed: boolean;
+	/** `SUBSTRATE_DOCS_GRAPH_FEED_MAX_DOCS`: most pages one feed run sends. */
+	feedMaxDocs: number;
+	/** `SUBSTRATE_DOCS_GRAPH_FEED_PATHS`: the path prefixes a fed page must be under. */
+	feedPaths: string[];
+	/** The OpenAI-compatible endpoint probed before a feed run (`LIGHTRAG_EXTRACT_PROBE_URL`, `_MODEL`, `_API_KEY`); null without both URL and model. */
+	probe: { url: string; model: string; apiKey?: string } | null;
+}
+
+export const DEFAULT_DOCS_GRAPH_FEED_PATHS: readonly string[] = [".planning/", "docs/adr/", "docs/"];
+
+export function docsGraphFromEnv(env: Record<string, string | undefined> = process.env): DocsGraphSettings {
+	const paths = (env.SUBSTRATE_DOCS_GRAPH_FEED_PATHS ?? "")
+		.split(",")
+		.map((path) => path.trim())
+		.filter((path) => path !== "");
+	const url = env.LIGHTRAG_EXTRACT_PROBE_URL?.trim();
+	const model = env.LIGHTRAG_EXTRACT_PROBE_MODEL?.trim();
+	const apiKey = env.LIGHTRAG_EXTRACT_PROBE_API_KEY?.trim();
+	return {
+		read: envFlag(env.SUBSTRATE_DOCS_GRAPH),
+		feed: envFlag(env.SUBSTRATE_DOCS_GRAPH_FEED),
+		feedMaxDocs: boundedInt(env.SUBSTRATE_DOCS_GRAPH_FEED_MAX_DOCS, 20, 1, 500),
+		feedPaths: paths.length > 0 ? paths : [...DEFAULT_DOCS_GRAPH_FEED_PATHS],
+		probe: url && model ? { url, model, ...(apiKey ? { apiKey } : {}) } : null,
+	};
+}
+
 /** Default per-request timeout of the TEI client, ms (`SUBSTRATE_TEI_TIMEOUT_MS`). */
 export const DEFAULT_TEI_TIMEOUT_MS = 10_000;
 /** Default most texts per `/embed` request (`SUBSTRATE_TEI_BATCH`); the server's own limit can only lower it. */
@@ -379,7 +418,8 @@ export type AndaMode = "off" | "shadow" | "enforce";
 
 /**
  * The Anda brain reach (the third application on the memory stack; docs/anda-brain.md). `ANDA_NEXUS_URL` names
- * the Nexus and wins; `ANDA_BRAIN_URL` is the fallback name. `ANDA_API_KEY` is sent as a bearer token when set
+ * the Nexus; `ANDA_BRAIN_URL` names the Brain sidecar beside it ({@link AndaBrainConfig}). `ANDA_API_KEY` is sent
+ * to the Nexus as a bearer token when set
  * and is never logged or reported. `mode` is `SUBSTRATE_ANDA` (off | shadow | enforce, case- and
  * space-insensitive): unset or anything else is `off`, like `SUBSTRATE_DOCS_RERANK` — a typo never switches
  * the brain on.
@@ -397,7 +437,26 @@ export interface AndaConfig {
 	ledgerThreshold: number;
 	/** The devnet decision submitter's mode (`SUBSTRATE_ANDA_LEDGER_SUBMIT`, default off), read by the service wiring. */
 	ledgerSubmitMode?: SubmitMode;
+	/** The Brain sidecar beside the Nexus; null unless `ANDA_BRAIN_URL` is set and both modes are on. */
+	brain: AndaBrainConfig | null;
 }
+
+/**
+ * The Brain sidecar's reach. `mode` is `SUBSTRATE_ANDA_BRAIN`: `shadow` mirrors formation and runs maintenance,
+ * `enforce` also serves probe hits in recall. It does not follow `SUBSTRATE_ANDA`, because the Brain spends model
+ * calls; unset or anything else is off, and `SUBSTRATE_ANDA=off` turns it off too.
+ */
+export interface AndaBrainConfig {
+	url: string;
+	mode: "shadow" | "enforce";
+	/** `SUBSTRATE_ANDA_BRAIN_TIMEOUT_MS`. */
+	timeoutMs: number;
+	/** `ANDA_BRAIN_TOKEN`: the CWT a Brain with `ED25519_PUBKEYS` requires. Sent as a bearer, never logged. */
+	token?: string;
+}
+
+/** Default per-request timeout of the Brain client, ms: a maintenance POST settles before it answers. */
+export const DEFAULT_ANDA_BRAIN_TIMEOUT_MS = 10_000;
 
 /**
  * One feature's Anda mode: unset follows the global `mode`; a named mode wins; anything else is `off`,
@@ -415,13 +474,9 @@ function andaLedgerThreshold(raw: string | undefined): number {
 	return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : DEFAULT_ANDA_LEDGER_THRESHOLD;
 }
 
-/** The Anda URL the environment names and the variable that named it, or null when neither is set. Trailing slashes stripped, like TEI. */
-function andaUrlFrom(env: Record<string, string | undefined>): { url: string; variable: "ANDA_NEXUS_URL" | "ANDA_BRAIN_URL" } | null {
-	const nexusUrl = env.ANDA_NEXUS_URL?.trim().replace(/\/+$/, "");
-	if (nexusUrl) return { url: nexusUrl, variable: "ANDA_NEXUS_URL" };
-	const brainUrl = env.ANDA_BRAIN_URL?.trim().replace(/\/+$/, "");
-	if (brainUrl) return { url: brainUrl, variable: "ANDA_BRAIN_URL" };
-	return null;
+/** One Anda URL as the environment spells it, or null when unset. Trailing slashes stripped, like TEI. */
+function andaUrl(raw: string | undefined): string | null {
+	return raw?.trim().replace(/\/+$/, "") || null;
 }
 
 /** The Anda cognition switches (v1.17 phase 114). Each is off unless an `envFlag` on spelling, so a typo never switches a feature on. */
@@ -445,15 +500,26 @@ export function andaCognitionFromEnv(env: Record<string, string | undefined> = p
 	};
 }
 
-/** The substrate's Anda reach, or null when neither `ANDA_NEXUS_URL` nor `ANDA_BRAIN_URL` is set. A bad number falls back to its default, never a crash. */
+/** The substrate's Anda reach, or null when `ANDA_NEXUS_URL` is unset. A bad number falls back to its default, never a crash. */
 export function andaFromEnv(env: Record<string, string | undefined> = process.env): AndaConfig | null {
-	const chosen = andaUrlFrom(env);
-	if (!chosen) return null;
-	const apiKey = env.ANDA_API_KEY?.trim();
+	const url = andaUrl(env.ANDA_NEXUS_URL);
 	const modeRaw = env.SUBSTRATE_ANDA?.trim().toLowerCase() ?? "";
 	const mode: AndaMode = modeRaw === "shadow" || modeRaw === "enforce" ? modeRaw : "off";
+	const brainUrl = andaUrl(env.ANDA_BRAIN_URL);
+	if (url === null) {
+		// ANDA_BRAIN_URL used to stand in for the Nexus: a host that still relies on that must hear it.
+		if (mode !== "off" && brainUrl !== null) process.stderr.write("[substrate] warning: the Anda Nexus is off: ANDA_NEXUS_URL is unset, and ANDA_BRAIN_URL no longer stands in for it\n");
+		return null;
+	}
+	const apiKey = env.ANDA_API_KEY?.trim();
+	const brainMode = env.SUBSTRATE_ANDA_BRAIN?.trim().toLowerCase() ?? "";
+	const brainToken = env.ANDA_BRAIN_TOKEN?.trim();
 	return {
-		url: chosen.url,
+		url,
+		brain:
+			brainUrl !== null && mode !== "off" && (brainMode === "shadow" || brainMode === "enforce")
+				? { url: brainUrl, mode: brainMode, timeoutMs: boundedInt(env.SUBSTRATE_ANDA_BRAIN_TIMEOUT_MS, DEFAULT_ANDA_BRAIN_TIMEOUT_MS, 100, 120_000), ...(brainToken ? { token: brainToken } : {}) }
+				: null,
 		...(apiKey ? { apiKey } : {}),
 		timeoutMs: boundedInt(env.SUBSTRATE_ANDA_TIMEOUT_MS, DEFAULT_ANDA_TIMEOUT_MS, 100, 120_000),
 		mode,
@@ -661,6 +727,8 @@ export interface SubstrateConfig {
 	 * the boot warning names the key only.
 	 */
 	lightragQueryModeRejected: boolean;
+	/** The LightRAG graph side-channel (ADR 0035): `SUBSTRATE_DOCS_GRAPH*` and the extraction probe. */
+	docsGraph: DocsGraphSettings;
 	/** The TEI reach, or null when `TEI_URL` is unset (`teiFromEnv`). Null makes every embed answer `not-configured`. */
 	tei: TeiConfig | null;
 	/** The Databend warehouse reach, or null when `DATABEND_URL` is unset (`databendFromEnv`). Null makes every warehouse call answer `not-configured` and sends nothing. */
@@ -671,7 +739,7 @@ export interface SubstrateConfig {
 	warehouseBrief: WarehouseFeatureMode;
 	/** Warehouse memory merge (F3, `SUBSTRATE_WAREHOUSE_MEMORY_MERGE`): `off` (the default) leaves `memory_search` unchanged; `shadow` runs the warehouse search and counts would-add hits only; `enforce` merges up to 5 deduped warehouse hits, fail-open. */
 	warehouseMemoryMerge: WarehouseFeatureMode;
-	/** The Anda brain reach, or null when neither Anda URL is set (`andaFromEnv`). Null, or a mode of off, means the brain is never called. */
+	/** The Anda brain reach, or null when `ANDA_NEXUS_URL` is unset (`andaFromEnv`). Null, or a mode of off, means the brain is never called. */
 	anda: AndaConfig | null;
 	/** `SUBSTRATE_EMBED_CACHE` and its TTL: the Dragonfly cache of embeddings, off by default. */
 	embedCache: EmbedCacheSettings;
@@ -951,6 +1019,10 @@ export interface SubstrateConfig {
 	};
 	/** Chain B of the two-chain anchor (`SUBSTRATE_EVM_ANCHOR`); null when it is off (or `auto` at quorum 1 with no genesis pinned yet), and then this process does no EVM I/O. */
 	evmAnchor: EvmAnchorConfig | null;
+	/** The zk proof of each anchored hour (`SUBSTRATE_ZK_PROOF`); null when it is off. */
+	zkProof: ZkProofConfig | null;
+	/** The operator-run SOON witness (`SUBSTRATE_SOON_ANCHOR`); null when it is off. */
+	soonAnchor: SoonAnchorConfig | null;
 	/**
 	 * Whole-verify devnet budget in milliseconds (D28-18).
 	 *
@@ -1268,11 +1340,17 @@ subgraphLibrary: boolean;
 	docsPruneSuperseded: boolean;
 	/** The corpus atlas bulk ingest (v1.7 phase 63): closed unless `SUBSTRATE_CORPUS=on`, with the batching knobs it runs under. */
 	corpus: CorpusSettings;
+	/** `SUBSTRATE_CORPUS_MIRROR_DIR`: the corpus watcher's bare mirrors, a text source for documents the docs plane does not hand back. */
+	corpusMirrorDir: string;
 	/** The fabric dataplane switches (v1.17 phase 112): NATS mode, the outbox relay and the ledger archive gate. */
 	fabricDataplane: FabricDataplaneSettings;
 	// phase-F1:begin
 	/** F1 (SPE-51522): presence & attention. Off by default (`SUBSTRATE_PRESENCE`). */
 	presence: PresenceSettings;
+	/** AW-168-03: when an unchanged in_progress work item counts as drifting (`SUBSTRATE_WORK_STALL_MINUTES`). */
+	workDrift: WorkDriftSettings;
+	/** NG-169: tool nudges (`SUBSTRATE_NUDGES`). Off by default. */
+	nudges: NudgeMode;
 	// phase-F1:end
 	// phase-F13:begin
 	/** F13 (SPE-51525): live session shadowing. Off by default (`SUBSTRATE_SESSION_SHADOW`). */
@@ -1283,6 +1361,8 @@ subgraphLibrary: boolean;
 	// phase-F11:begin
 	/** F11 (SPE-51524): agent-to-agent messaging with receipts. Off by default (`SUBSTRATE_STEERING_MESSAGING`). */
 	steeringMessaging: SteeringMessagingSettings;
+	/** ADR 0036: whether an agent with no token may take part in live steering, and from where (`SUBSTRATE_STEERING_ANONYMOUS`). */
+	steeringAnonymous: SteeringAnonymousMode;
 	// phase-F11:end
 	// phase-F24:begin
 	/** F24 (SPE-51542): phase-addressed steering directives held until the target's own seam. Off by default (`SUBSTRATE_STEERING_PHASES`). */
@@ -1530,6 +1610,8 @@ subgraphLibrary: boolean;
 	/** `SUBSTRATE_LESSONS` (off | shadow | enforce, default off): distilled session-outcome lessons written through the governed gate (MF30). */
 	lessons: LessonsMode;
 	// phase-117c:end
+	/** The claude-mem hosted plane (`SUBSTRATE_CLAUDE_MEM`, off | shadow | enforce, default off): the lifecycle mode plus the resolved connection, null (NOT_CONFIGURED) when the mode is off or no credential is present. Resolved by `claudeMemSettingsFromEnv` below over `planes/claude-mem.ts`. */
+	claudeMem: ClaudeMemSettings;
 	// phase-117a:begin (v117 phase 117A, memory health scorecard and canary golden set; both off by default)
 	/** `SUBSTRATE_MEMORY_HEALTH=on` (default off): the per-bank memory health scorecard (MF27). Off reads nothing. */
 	memoryHealth: boolean;
@@ -1538,6 +1620,24 @@ subgraphLibrary: boolean;
 	/** `SUBSTRATE_CANARY_GOLDEN_FILE`: the operator's golden set the canary reads (MF28). Unset or blank is no run; an unusable file is a skipped run. */
 	canaryGoldenFile: string | null;
 	// phase-117a:end
+}
+
+/** The claude-mem plane's config section: the parsed lifecycle mode, and the connection when one is configured. */
+export interface ClaudeMemSettings {
+	mode: ClaudeMemMode;
+	/** Null is NOT_CONFIGURED: the mode is off, or an engaged mode has no credential present. */
+	config: ClaudeMemConfig | null;
+	/**
+	 * W4.4: the withholding mapping (`CLAUDE_MEM_WITHHELD_IDS`) parse outcome.
+	 * A failed parse is carried, not dropped: the recall leg reads it as
+	 * fail-closed (nothing served) rather than serving unwithheld.
+	 */
+	withheld: ParseOutcome<ReadonlySet<string>>;
+}
+
+/** Resolve the claude-mem section from env alone: the mode via `parseClaudeMemMode`, the connection via `claudeMemFromEnv` (which itself refuses an off mode or a missing credential, fail-closed). */
+export function claudeMemSettingsFromEnv(env: Record<string, string | undefined>): ClaudeMemSettings {
+	return { mode: parseClaudeMemMode(env.SUBSTRATE_CLAUDE_MEM), config: claudeMemFromEnv(env), withheld: parseClaudeMemWithheldIds(env[CLAUDE_MEM_WITHHELD_IDS_ENV]) };
 }
 
 /** The knobs behind `SUBSTRATE_SLO_NOTIFY*` and `SUBSTRATE_SLO_WEBHOOK_URL` (uplift-3 N2). */
@@ -1686,6 +1786,52 @@ function readEvmGenesisPin(path: string, chainId: number): string | null {
 function bootEvmAnchor(env: Record<string, string | undefined>): EvmAnchorConfig | null {
 	const evm = readEvmAnchor(env);
 	return evm?.auto !== undefined && evm.genesisHash === null && evm.problem === null && evm.quorum === 1 ? null : evm;
+}
+
+export interface ZkProofConfig {
+	/** The verifier program on devnet; null while unset or refused. */
+	programId: string | null;
+	/** Absolute path of the `ledger-root-zk` binary; only the proof job needs it. */
+	prover: string | null;
+	problem: string | null;
+}
+
+/** Never throws: a refused value sets `problem` (variable names and rules, never values). */
+export function readZkProof(env: Record<string, string | undefined>): ZkProofConfig | null {
+	if (!envFlag(env.SUBSTRATE_ZK_PROOF)) return null;
+	const programId = env.SUBSTRATE_ZK_PROGRAM_ID?.trim() || "";
+	const valid = isBase58Pubkey(programId);
+	return {
+		programId: valid ? programId : null,
+		prover: env.SUBSTRATE_ZK_PROVER?.trim() || null,
+		problem: valid ? null : "SUBSTRATE_ZK_PROGRAM_ID must be the base58 id of the verifier program",
+	};
+}
+
+export interface SoonAnchorConfig {
+	rpcUrl: string;
+	/** The cluster pin: nothing is sent to, or believed from, another genesis. */
+	genesis: string;
+	problem: string | null;
+}
+
+export const DEFAULT_SOON_RPC_URL = "http://127.0.0.1:8899";
+
+/** Never throws: a refused value sets `problem` (variable names and rules, never values). */
+export function readSoonAnchor(env: Record<string, string | undefined>): SoonAnchorConfig | null {
+	if (!envFlag(env.SUBSTRATE_SOON_ANCHOR)) return null;
+	const rpcUrl = env.SUBSTRATE_SOON_RPC_URL?.trim() || DEFAULT_SOON_RPC_URL;
+	const genesis = env.SUBSTRATE_SOON_GENESIS?.trim() || "";
+	const problems: string[] = [];
+	try {
+		assertDevnetRpcUrl(rpcUrl);
+		// The witness chain is this host's own; signed memos go nowhere else.
+		if (!isLoopbackHost(new URL(rpcUrl).hostname)) problems.push("SUBSTRATE_SOON_RPC_URL refused: it must be a loopback address");
+	} catch (cause) {
+		problems.push(`SUBSTRATE_SOON_RPC_URL refused: ${cause instanceof Error ? cause.message : String(cause)}`);
+	}
+	if (!isBase58Pubkey(genesis)) problems.push("SUBSTRATE_SOON_GENESIS must be the base58 genesis hash of the SOON chain");
+	return { rpcUrl, genesis, problem: problems.length === 0 ? null : problems.join("; ") };
 }
 
 /**
@@ -1893,6 +2039,13 @@ export interface DataplaneSettings {
 	readonly pinnedHindsightVersion?: string | null;
 }
 
+/** `SUBSTRATE_STEERING_ANONYMOUS`: unset is `off`; anything that is not a mode refuses boot rather than widening or silently closing the door. */
+function steeringAnonymousOrRefuse(env: Record<string, string | undefined>): SteeringAnonymousMode {
+	const mode = steeringAnonymousMode(env[STEERING_ANONYMOUS_ENV]);
+	if (mode === null) throw new ConfigError(`${STEERING_ANONYMOUS_ENV} must be one of ${STEERING_ANONYMOUS_MODES.join(" | ")}; fix it or unset it (unset is off)`);
+	return mode;
+}
+
 /** `SUBSTRATE_DATAPLANE_SURFACES`: comma separated catalogue surfaces. Unset or blank is all; an unknown name refuses boot. */
 function dataplaneSurfacesOrRefuse(raw: string | undefined): ReadonlySet<FeatureSurface> | null {
 	const names = (raw ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name !== "");
@@ -1906,7 +2059,7 @@ function dataplaneSurfacesOrRefuse(raw: string | undefined): ReadonlySet<Feature
 /** `SUBSTRATE_DATAPLANE_RUNNERS`: comma separated surfaces. An unknown, guest or `substrate` name refuses boot. */
 function dataplaneRunnersOrRefuse(raw: string | undefined): ReadonlySet<Surface> {
 	const names = (raw ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name !== "");
-	const runners = SURFACES.filter((surface) => surface !== "substrate" && !isGuestSurface(surface) && names.includes(surface));
+	const runners = SURFACES.filter((surface) => surface !== "substrate" && surface !== ANONYMOUS_SURFACE && !isGuestSurface(surface) && names.includes(surface));
 	if (runners.length !== new Set(names).size) throw new ConfigError("SUBSTRATE_DATAPLANE_RUNNERS names a surface that cannot be a runner; use surface names other than substrate and guests, or unset it");
 	return new Set(runners);
 }
@@ -1949,6 +2102,9 @@ export function tokenConfig(env: Record<string, string | undefined>): Map<string
 				`${key} names no known surface; remove it or rename it to the SUBSTRATE_TOKEN_<SURFACE> ` +
 					`of the surface its value authenticates as`,
 			);
+		}
+		if (surface === ANONYMOUS_SURFACE && value) {
+			throw new ConfigError(`${key} is not allowed: ${ANONYMOUS_SURFACE} is the surface of a caller with no token; remove it`);
 		}
 		if (!value) continue;
 		for (const entry of new Set(
@@ -2146,6 +2302,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		docsBackendDefaulted: !env.SUBSTRATE_DOCS_BACKEND?.trim() || docsBackendPick.rejected !== null,
 		lightragQueryModeRejected: resolveLightragQueryMode(env).rejected,
 		tei: teiFromEnv(env),
+		docsGraph: docsGraphFromEnv(env),
 		databend: databendFromEnv(env),
 		databendFreshnessS: boundedInt(env.SUBSTRATE_DATABEND_FRESHNESS_S, DEFAULT_DATABEND_FRESHNESS_S, 60, 2_592_000),
 		warehouseBrief: warehouseBriefFromEnv(env),
@@ -2183,6 +2340,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		desktopDirRejected: desktopDirRaw !== "" && !desktopDirRaw.startsWith("/") ? desktopDirRaw : null,
 		solana: readSolana(env),
 		evmAnchor: bootEvmAnchor(env),
+		zkProof: readZkProof(env),
+		soonAnchor: readSoonAnchor(env),
 		verifyTimeoutMs: Number.isFinite(Number(env.SUBSTRATE_VERIFY_TIMEOUT_MS)) && Number(env.SUBSTRATE_VERIFY_TIMEOUT_MS) > 0
 			? Number(env.SUBSTRATE_VERIFY_TIMEOUT_MS)
 			: 30_000,
@@ -2397,6 +2556,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// Exact, not envFlag: this switch enables deletion.
 		docsPruneSuperseded: (env.SUBSTRATE_DOCS_PRUNE_SUPERSEDED?.trim() ?? "") === "1",
 		corpus: loadCorpusSettings(env),
+		corpusMirrorDir: corpusMirrorDirOf(env),
 		fabricDataplane: loadFabricDataplaneSettings(env),
 		extraPlanes: loadExtraPlaneSettingsForBoot(env),
 		superset: loadSupersetSettingsForBoot(env),
@@ -2439,6 +2599,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-117c:begin
 		lessons: parseLessonsMode(env.SUBSTRATE_LESSONS),
 		// phase-117c:end
+		claudeMem: claudeMemSettingsFromEnv(env),
 		// phase-117a:begin (v117 phase 117A; off by default)
 		memoryHealth: envFlag(env.SUBSTRATE_MEMORY_HEALTH),
 		canaryGolden: envFlag(env.SUBSTRATE_CANARY_GOLDEN),
@@ -2452,6 +2613,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		memoryScope: memoryScopeOrRefuse(env),
 		// phase-F1:begin
 		presence: presenceFromEnv(env),
+		workDrift: workDriftFromEnv(env),
+		nudges: nudgeModeOrRefuse(env),
 		// phase-F1:end
 		// phase-F13:begin
 		sessionShadow: sessionShadowOrRefuse(env),
@@ -2460,6 +2623,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F11:begin
 		steeringMessaging: steeringMessagingFromEnv(env),
 		// phase-F11:end
+		steeringAnonymous: steeringAnonymousOrRefuse(env),
 		// phase-F24:begin
 		steeringPhases: steeringPhasesFromEnv(env),
 		// phase-F24:end
@@ -2833,12 +2997,12 @@ export interface FabricDataplaneSettings {
 	consumerLagCooldownMs: number;
 }
 
-const NATS_LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
+const LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
 
-/** A loopback NATS host, by the same rule `db-endpoints.ts` classifies: `localhost`, `[::1]` or a `127.x.x.x` address. */
-function isNatsLoopbackHost(hostname: string): boolean {
+/** A loopback host, by the same rule `db-endpoints.ts` classifies: `localhost`, `[::1]` or a `127.x.x.x` address. */
+function isLoopbackHost(hostname: string): boolean {
 	const host = hostname.toLowerCase();
-	return host === "localhost" || host === "[::1]" || host === "::1" || NATS_LOOPBACK_IPV4.test(host);
+	return host === "localhost" || host === "[::1]" || host === "::1" || LOOPBACK_IPV4.test(host);
 }
 
 /**
@@ -2851,7 +3015,7 @@ function natsUrlFrom(raw: string | undefined): string | null {
 	try {
 		const url = new URL(trimmed);
 		if (url.hostname === "" || (url.protocol !== "nats:" && url.protocol !== "tls:")) return null;
-		if (url.protocol === "nats:" && !isNatsLoopbackHost(url.hostname)) return null;
+		if (url.protocol === "nats:" && !isLoopbackHost(url.hostname)) return null;
 		return trimmed;
 	} catch {
 		return null;
@@ -2862,6 +3026,16 @@ function natsUrlFrom(raw: string | undefined): string | null {
 function loadWriteGuardForBoot(env: Record<string, string | undefined>): WriteGuardMode {
 	try {
 		return parseWriteGuardMode(env.SUBSTRATE_WRITE_GUARD);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
+	}
+}
+
+/** `SUBSTRATE_NUDGES`; an unknown value refuses boot, naming the variable only. */
+function nudgeModeOrRefuse(env: Record<string, string | undefined>): NudgeMode {
+	try {
+		return parseNudgeMode(env.SUBSTRATE_NUDGES);
 	} catch (cause) {
 		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
 		throw cause;
@@ -2990,6 +3164,15 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 export async function bootFabricDataplane(settings: FabricDataplaneSettings, start: (servers: string | null) => Promise<void>): Promise<void> {
 	if (settings.nats === "off") return;
 	await start(settings.natsUrl);
+}
+
+/** The same directory the corpus watcher (`cli/corpus/watch-settings.ts`) writes by default; a relative `XDG_STATE_HOME` is ignored. */
+function corpusMirrorDirOf(env: Record<string, string | undefined>): string {
+	const set = env.SUBSTRATE_CORPUS_MIRROR_DIR?.trim();
+	if (set) return set;
+	const xdg = env.XDG_STATE_HOME?.trim();
+	const state = xdg?.startsWith("/") ? xdg : join(env.HOME?.trim() || homedir(), ".local", "state");
+	return join(state, "substrate", "corpus-mirrors");
 }
 
 export function loadCorpusSettings(env: Record<string, string | undefined>): CorpusSettings {
@@ -3318,6 +3501,8 @@ export function loadAdmissionSettings(env: Record<string, string | undefined>): 
 	) as Record<AdmissionClass, BucketLimit>;
 	const overrides: AdmissionSettings["overrides"] = {};
 	for (const surface of SURFACES) {
+		// Anonymous callers draw on the one `anonymous` bucket below; a per-class override for them would never be read.
+		if (surface === ANONYMOUS_SURFACE) continue;
 		// `grok-bot` → `GROK_BOT`, the spelling `SUBSTRATE_TOKEN_*` already uses.
 		const spelled = surface.toUpperCase().replace(/-/g, "_");
 		for (const klass of ADMISSION_CLASSES) {
@@ -3384,7 +3569,7 @@ export interface DbEndpointSettings {
 	tei?: EndpointClass;
 	/** The class of `DATABEND_URL` (ADR 0016), present only when it is set. Held apart: the warehouse is not a database plane. */
 	databend?: EndpointClass;
-	/** The class of the chosen Anda URL (`ANDA_NEXUS_URL`, else `ANDA_BRAIN_URL`), present only when one is set. Held apart: Anda is not a database plane. */
+	/** The class of `ANDA_NEXUS_URL`, present only when it is set. Held apart: Anda is not a database plane. */
 	anda?: EndpointClass;
 	/** The class of `HINDSIGHT_URL`, present only when it is set. Report-only: never refuses boot. */
 	hindsight?: EndpointClass;
@@ -3498,14 +3683,19 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 			);
 		}
 	}
-	const chosenAndaUrl = andaUrlFrom(env);
-	if (chosenAndaUrl) {
-		refuseCloudUrl(chosenAndaUrl.variable, chosenAndaUrl.url, cloudSuffixes, false);
-		const andaClass = classifyEndpoint("anda", chosenAndaUrl.url, allow, cloudSuffixes);
-		result.anda = andaClass;
+	// Both Anda endpoints carry memory text, so both pass the same checks; the reported class is the Nexus's.
+	for (const [variable, raw] of [
+		["ANDA_NEXUS_URL", env.ANDA_NEXUS_URL],
+		["ANDA_BRAIN_URL", env.ANDA_BRAIN_URL],
+	] as const) {
+		const url = andaUrl(raw);
+		if (url === null) continue;
+		refuseCloudUrl(variable, url, cloudSuffixes, false);
+		const andaClass = classifyEndpoint("anda", url, allow, cloudSuffixes);
+		if (variable === "ANDA_NEXUS_URL") result.anda = andaClass;
 		if (policy === "enforce" && andaClass === "direct") {
 			throw new ConfigError(
-				`${chosenAndaUrl.variable} is a direct endpoint, which SUBSTRATE_DB_ENDPOINT_POLICY=enforce refuses; ` +
+				`${variable} is a direct endpoint, which SUBSTRATE_DB_ENDPOINT_POLICY=enforce refuses; ` +
 					"point it at a loopback forwarder, or list its host:port in SUBSTRATE_DB_PROXY_ALLOW",
 			);
 		}
@@ -3796,6 +3986,12 @@ export function configWarnings(config: SubstrateConfig): string[] {
 	}
 	if (config.evmAnchor !== null && config.evmAnchor.problem !== null) {
 		warnings.push(`chain B anchoring is not used until its configuration is fixed: ${config.evmAnchor.problem}`);
+	}
+	if (config.zkProof !== null && config.zkProof.problem !== null) {
+		warnings.push(`zk proofs are not used until their configuration is fixed: ${config.zkProof.problem}`);
+	}
+	if (config.soonAnchor !== null && config.soonAnchor.problem !== null) {
+		warnings.push(`the SOON witness is not used until its configuration is fixed: ${config.soonAnchor.problem}`);
 	}
 	// Named by variable, rule and field path only: the value never reaches the log.
 	if (config.solana.signerSetProblem !== null) {

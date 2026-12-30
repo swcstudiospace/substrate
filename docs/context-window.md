@@ -13,6 +13,16 @@ model within a token budget. It is derived, expiring data; nothing authoritative
 Install the extension with
 `ln -s "$PWD/packages/projector/omp/substrate-context.ts" ~/.omp/agent/extensions/substrate-context.ts`.
 
+## What the server adds itself
+
+With the window on, the server appends to the caller's own window, redacted and in the background:
+
+- `output`: one line per captured tool call that carries a summary. `SUBSTRATE_TOOL_RECEIPTS` is not needed.
+- `recall`: hits of `memory_recall` / `POST /memory/recall` when the call names `session_id`, the memories of a
+  `docs_search` `context` block, and the recall section of a brief.
+- `steering`: queued directives handed to the session that owns them (`steering_list`, the REST list and wait, and
+  the `steering` notice on `docs_search` and the brief).
+
 ## Tools
 
 - `context_append(session_id, text, kind?, id?)`: `kind` is `output` (default), `pinned`, `steering` or `recall`.

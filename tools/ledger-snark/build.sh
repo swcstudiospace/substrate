@@ -2,7 +2,7 @@
 # Builds one circuit version's proving artefacts into $SUBSTRATE_SNARK_DIR/<version>.
 #   usage: build.sh <circuit-version> <powers-of-tau.ptau>
 # Needs: circom (CIRCOM), snarkjs (SUBSTRATE_SNARK_SNARKJS), a circomlib checkout (CIRCOMLIB) and a
-# phase-1 powers-of-tau file of at least 2^20 constraints.
+# powers-of-tau file prepared for phase 2, of at least 2^19 constraints (the circuit has 505,640 with --O2).
 set -euo pipefail
 
 version=${1:?circuit version}
@@ -21,7 +21,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
 
-"$circom" "$here/circuit/period_root.circom" --r1cs --wasm -l "$circomlib/circuits" -o "$work"
+"$circom" "$here/circuit/period_root.circom" --r1cs --wasm --O2 -l "$circomlib/circuits" -o "$work"
 cp "$work/period_root_js/period_root.wasm" "$out/period_root.wasm"
 "$snarkjs" groth16 setup "$work/period_root.r1cs" "$ptau" "$work/initial.zkey"
 "$snarkjs" zkey contribute "$work/initial.zkey" "$out/final.zkey" --name=operator -e="$(head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n')"

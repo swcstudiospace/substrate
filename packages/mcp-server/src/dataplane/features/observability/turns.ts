@@ -1,5 +1,5 @@
 /** CF-OBSERVABILITY-07: one turn's generations, receipts and recalls exported to Langfuse under one session trace. */
-import { SPAN_KIND, SPAN_STATUS, type ExportResult, type SpanRecord } from "@substrate/observability";
+import { extractUsage, SPAN_KIND, SPAN_STATUS, type ExportResult, type SpanRecord } from "@substrate/observability";
 import { z } from "zod";
 import { createTraceExporter } from "../../../observe.ts";
 import { redact } from "../../../redact.ts";
@@ -51,6 +51,18 @@ const isGeneration = (event: SubstrateEvent): boolean => event.payload["usage"] 
 /** Only redacted text leaves the authoritative store. */
 const clean = (value: string): string => redact(value).slice(0, ATTRIBUTE_MAX);
 
+/** What makes Langfuse show a span as a generation. Unreported values are absent, never zero. */
+function generationAttributes(payload: Record<string, unknown>): SpanRecord["attributes"] {
+	const usage = extractUsage(payload);
+	const model = usage?.model ?? text(payload, "model");
+	return {
+		"langfuse.observation.type": "generation",
+		...(model === undefined ? {} : { "gen_ai.request.model": clean(model) }),
+		...(usage !== null && usage.inputTokens + usage.outputTokens > 0 ? { "gen_ai.usage.input_tokens": usage.inputTokens, "gen_ai.usage.output_tokens": usage.outputTokens } : {}),
+		...(usage !== null && usage.costUsd > 0 ? { "gen_ai.usage.cost": usage.costUsd } : {}),
+	};
+}
+
 export function turnSpans(data: TurnData, events: readonly SubstrateEvent[]): SpanRecord[] {
 	const rootId = sha(`${data.sessionId}:${data.turn}`).slice(0, 16);
 	const span = (event: SubstrateEvent, name: string, spanId: string, parentSpanId: string | null): SpanRecord => {
@@ -70,6 +82,7 @@ export function turnSpans(data: TurnData, events: readonly SubstrateEvent[]): Sp
 				"substrate.summary": clean(capture?.summary ?? event.summary),
 				...(output === undefined ? {} : { "substrate.output": clean(output) }),
 				...(capture === null ? {} : { "substrate.tool": capture.tool }),
+				...(name === "generation" ? generationAttributes(event.payload) : {}),
 			},
 			status: { code: capture?.outcome === "error" ? SPAN_STATUS.error : SPAN_STATUS.ok },
 		};

@@ -39,6 +39,8 @@ export class World {
 	readonly asked: string[] = [];
 	ledgerDown = false;
 	chainDown = false;
+	/** How far the clock moves while one hour's members are read. */
+	leafReadMs = 0;
 	private next = 0;
 	harness: TestHarness | null = null;
 
@@ -94,6 +96,7 @@ export class World {
 			},
 			hourLeaves: async (ms: number) => {
 				up();
+				this.now += this.leafReadMs;
 				return [...(this.hours.get(ms) ?? [])].sort((a, b) => a.ingested_at - b.ingested_at);
 			},
 			anchorsBetween: async (from: number, to: number) => {

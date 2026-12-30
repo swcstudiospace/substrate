@@ -36,6 +36,19 @@ describe("turn traces", () => {
 		expect(spans.every((span) => span.attributes["langfuse.session.id"] === "s1")).toBe(true);
 	});
 
+	test("generation spans carry the model, usage and generation type that were reported", async () => {
+		const spans = await exported([
+			event("prompt", { kind: "prompt" }),
+			event("full", { ts: at(1), payload: { usage: { input_tokens: 10, output_tokens: 5, cost_usd: 0.5, model: "m1" } } }),
+			event("model-only", { ts: at(2), payload: { model: "m2" } }),
+			event("end", { kind: "session.end", ts: at(3) }),
+		]);
+		const [full, modelOnly] = spans.filter((span) => span.name === "generation").map((span) => span.attributes);
+		expect(full).toMatchObject({ "langfuse.observation.type": "generation", "gen_ai.request.model": "m1", "gen_ai.usage.input_tokens": 10, "gen_ai.usage.output_tokens": 5, "gen_ai.usage.cost": 0.5 });
+		expect(modelOnly).toMatchObject({ "langfuse.observation.type": "generation", "gen_ai.request.model": "m2" });
+		expect(Object.keys(modelOnly ?? {}).filter((key) => key.startsWith("gen_ai.usage."))).toEqual([]);
+	});
+
 	test("Given a secret in tool output, when exported, then it is redacted.", async () => {
 		const secret = `ghp_${"a1B2".repeat(9)}`;
 		const spans = await exported([event("prompt", { kind: "prompt" }), receipt("a", { offset: 1, output: `token ${secret}` }), event("end", { kind: "session.end", ts: at(2) })]);

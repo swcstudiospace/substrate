@@ -57,6 +57,8 @@ export interface FeatureSpec<Types> {
 	readonly name: string;
 	/** One sentence: what fails or is impossible today. */
 	readonly problem: string;
+	/** What an agent about to use it would say it wants to do, in plain words; `dataplane_describe` search weighs them. Only for features agents drive. */
+	readonly when?: readonly string[];
 	/** Exported types of this surface module that define the feature's data. */
 	readonly types: readonly [keyof Types & string, ...(keyof Types & string)[]];
 	/** Lifecycle states, at least three. */
@@ -79,5 +81,6 @@ export interface FeatureSpec<Types> {
 	readonly dependsOn: readonly string[];
 	readonly phase: FeaturePhase;
 	readonly priority: "P0" | "P1" | "P2";
+	/** `built` needs code, `verified` needs a test or live proof too (`audit.ts`). */
 	readonly status: "catalogued" | "specified" | "built" | "verified";
 }

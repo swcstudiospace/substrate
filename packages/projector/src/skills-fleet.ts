@@ -83,10 +83,26 @@ function libraryHead(libraryDir: string): string | null {
 	}
 }
 
-/** Reports receipts for open orders and what every linking root holds now. `after` are the inventories once applied. */
-export async function reportFleet(fleet: FleetOptions, after: readonly Inventory[], names: readonly string[], orders: readonly Order[], libraryDir: string, head: string | null = libraryHead(libraryDir)): Promise<void> {
+/** What the server already took, order key to what each root did; unreadable means send again. */
+function sentReceipts(file: string): Record<string, unknown> {
+	try {
+		const sent: unknown = JSON.parse(readFileSync(file, "utf8"));
+		return typeof sent === "object" && sent !== null && !Array.isArray(sent) ? (sent as Record<string, unknown>) : {};
+	} catch {
+		return {};
+	}
+}
+
+/**
+ * Reports receipts for open orders and what every linking root holds now. `after` are the inventories once applied.
+ * A receipt is sent once per order until what a root did changes; `sentFile` remembers across ticks.
+ */
+export async function reportFleet(fleet: FleetOptions, after: readonly Inventory[], names: readonly string[], orders: readonly Order[], libraryDir: string, sentFile: string, head: string | null = libraryHead(libraryDir)): Promise<void> {
 	const roots = after.filter((inventory) => inventory.root.mode === "link" && (inventory.exists || inventory.root.create === true));
 	const at = new Date().toISOString();
+	const sent = orders.length === 0 ? {} : sentReceipts(sentFile);
+	const next: Record<string, unknown> = {};
+	let changed = false;
 	for (const order of orders) {
 		if (order.state === "complete") continue;
 		const receipts = roots.map((inventory) => ({
@@ -94,7 +110,21 @@ export async function reportFleet(fleet: FleetOptions, after: readonly Inventory
 			action: !inventory.entries.has(order.name) ? "unlinked" : "kept_foreign",
 			at,
 		}));
-		await postEvent(fleet.link, { kind: "note", summary: `skills withdrawal receipts: ${order.name}`, payload: { action: "skills.root.receipt", key: order.key, host: fleet.host, receipts } });
+		const says = JSON.stringify(receipts.map((receipt) => [receipt.root, receipt.action]));
+		if (sent[order.key] !== says) {
+			const posted = await postEvent(fleet.link, { kind: "note", summary: `skills withdrawal receipts: ${order.name}`, payload: { action: "skills.root.receipt", key: order.key, host: fleet.host, receipts } });
+			if (!posted.ok) continue;
+			changed = true;
+		}
+		next[order.key] = says;
+	}
+	if (changed) {
+		try {
+			mkdirSync(dirname(sentFile), { recursive: true, mode: 0o700 });
+			writeFileSync(sentFile, JSON.stringify(next), { mode: 0o600 });
+		} catch {
+			// A memory that cannot be written only means the next tick sends the receipts again.
+		}
 	}
 	if (head === null) return;
 	const report = roots.map((inventory) => {

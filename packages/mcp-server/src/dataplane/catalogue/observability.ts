@@ -206,7 +206,7 @@ export const OBSERVABILITY_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OBSERVABILITY-02",
@@ -229,7 +229,7 @@ export const OBSERVABILITY_FEATURES = [
 		dependsOn: ["CF-OBSERVABILITY-01"],
 		phase: 161,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OBSERVABILITY-03",
@@ -252,7 +252,7 @@ export const OBSERVABILITY_FEATURES = [
 		dependsOn: ["CF-OBSERVABILITY-01"],
 		phase: 161,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OBSERVABILITY-04",
@@ -275,7 +275,7 @@ export const OBSERVABILITY_FEATURES = [
 		dependsOn: [],
 		phase: 164,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OBSERVABILITY-05",
@@ -298,7 +298,7 @@ export const OBSERVABILITY_FEATURES = [
 		dependsOn: [],
 		phase: 158,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OBSERVABILITY-06",
@@ -321,7 +321,7 @@ export const OBSERVABILITY_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OBSERVABILITY-07",
@@ -344,7 +344,7 @@ export const OBSERVABILITY_FEATURES = [
 		dependsOn: ["CF-OBSERVABILITY-01"],
 		phase: 164,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OBSERVABILITY-08",
@@ -367,12 +367,13 @@ export const OBSERVABILITY_FEATURES = [
 		dependsOn: [],
 		phase: 164,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OBSERVABILITY-09",
 		surface: "observability",
 		name: "Stuck actor detector",
+		when: ["an agent is stuck in a loop", "a worker stopped making progress", "watch for a stalled agent"],
 		problem: "A task or phase can sit in a non-final state for days because nothing measures dwell time against what is normal.",
 		types: ["ObsDwellBaseline", "ObsStuckActor"],
 		states: ["watching", "suspected", "confirmed", "cleared"],
@@ -390,7 +391,7 @@ export const OBSERVABILITY_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OBSERVABILITY-10",
@@ -413,7 +414,7 @@ export const OBSERVABILITY_FEATURES = [
 		dependsOn: [],
 		phase: 164,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OBSERVABILITY-11",
@@ -436,7 +437,7 @@ export const OBSERVABILITY_FEATURES = [
 		dependsOn: ["CF-OBSERVABILITY-01"],
 		phase: 164,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OBSERVABILITY-12",
@@ -459,6 +460,6 @@ export const OBSERVABILITY_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<ObservabilityTypes>[];

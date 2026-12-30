@@ -1,6 +1,6 @@
 /**
  * Realm features of the data plane catalogue: control and review lifecycles around the sandbox.
- * Specifications only; nothing here is implemented.
+ * A catalogue entry is a specification, not an implementation; each entry's `status` says how far it got (ADR 0033).
  */
 import type { FeatureSpec } from "./spec.ts";
 
@@ -300,7 +300,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-02",
@@ -333,7 +333,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-03",
@@ -362,12 +362,13 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-04",
 		surface: "realm",
 		name: "Egress Access Request Tickets",
+		when: ["network access is blocked, request access to a host"],
 		problem: "A blocked network destination fails inside the sandbox with no way to request, time-box and revoke access.",
 		types: ["EgressTicket", "EgressTicketState"],
 		states: ["requested", "granted", "denied", "revoked", "expired"],
@@ -391,12 +392,13 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-05",
 		surface: "realm",
 		name: "Scoped Secret Leases",
+		when: ["I need a secret or credential for a command"],
 		problem: "Credential brokering covers git only; other tools need long-lived secrets placed in the workspace or environment.",
 		types: ["SecretLease", "SecretLeaseState"],
 		states: ["requested", "issued", "exhausted", "revoked", "expired"],
@@ -420,7 +422,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-06",
@@ -451,12 +453,13 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-07",
 		surface: "realm",
 		name: "Crew Path Intent Claims",
+		when: ["claim a path for my crew", "stop crew members editing the same directory"],
 		problem: "Crew members sharing a repository coordinate admission but not paths, so two members can edit one file and clobber each other.",
 		types: ["PathIntent", "PathIntentState"],
 		states: ["claimed", "waiting", "released", "revoked", "expired"],
@@ -480,7 +483,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-08",
@@ -508,7 +511,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 159,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-09",
@@ -540,7 +543,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-10",
@@ -569,7 +572,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-11",
@@ -598,7 +601,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-12",
@@ -628,6 +631,6 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<RealmTypes>[];

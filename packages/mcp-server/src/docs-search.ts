@@ -49,6 +49,7 @@ import type { DatasetListOutcome, DocsChunk, FetchLike, RetrievalKnobs } from ".
  * unchanged.
  */
 import { retrieveForSearch as retrieveForSearchLightrag, type LightragGraphDetail, type LightragQueryOutcome } from "./planes/lightrag.ts";
+import type { GraphContext } from "./planes/lightrag-graph.ts";
 export { retrieveForSearchLightrag };
 import type { SteeringNotice } from "./planning/steering-delivery.ts";
 import { redact, redactValue } from "./redact.ts";
@@ -169,6 +170,12 @@ export interface SearchReply {
 	 * on pure lightrag replies, so existing readers are unaffected.
 	 */
 	graph?: SearchGraphStats;
+	/**
+	 * Present only while `SUBSTRATE_DOCS_GRAPH=on` and the caller passed `graph: true` (ADR 0035): the LightRAG entities and
+	 * relations for the question, read beside the docs backend. Its own `degraded` never degrades the answer. Per call, so
+	 * the answer cache never holds it.
+	 */
+	graph_context?: GraphContext;
 	/**
 	 * Present only when the caller asked for context (`context: true`): the
 	 * question's recalled memories and the session's recent ledger events.

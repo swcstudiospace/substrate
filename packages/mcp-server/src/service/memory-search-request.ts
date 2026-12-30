@@ -122,6 +122,8 @@ export type LinkedMemoryEntry = MemoryEntry & { causal_chain?: ReducedEvent[] };
 export interface LedgerLinkFields {
 	/** MF10: the verified `because:` lines of the entries that name a source event, within the byte budget. */
 	because?: string[];
+	/** ADR 0035: knowledge-graph relation lines for a relational or causal query, under `SUBSTRATE_DOCS_GRAPH=on`. */
+	related?: string[];
 	/** MF6: the id a verdict on this memory search's answer is given with; present while SUBSTRATE_RECALL_FEEDBACK is on. */
 	recall_id?: string;
 	graph_links?: Array<{ graph_id: string; events: ReducedEvent[] }>;

@@ -4,7 +4,8 @@
  * Installed as a symlink: ~/.omp/agent/extensions/substrate-capture.ts → this file, like
  * substrate-status.ts. Registers nothing unless `SUBSTRATE_CAPTURE_TOOLS` is on. No tool handler
  * waits on the network: at most MAX_IN_FLIGHT reports run at once and further ones are dropped and
- * counted. The report is a plain HTTP request, not a tool call, so it is never captured itself.
+ * counted. The report is a plain HTTP request, not a tool call, so it is never captured itself. A
+ * report the server does not take is spooled on disk and sent after a later one, or at the session's end.
  *
  * With `SUBSTRATE_DATAPLANE` on it also runs the data plane's client hooks: before each tool call the
  * pause gate, steering checkpoint and recalled warning (the one handler that waits, under a deadline);
@@ -16,6 +17,7 @@ import { dataplaneEnabled, type Env, type FetchLike, type Link } from "../src/da
 import { beforeTool, type Verdict } from "../src/dataplane/pretool.ts";
 import { closeSession, ensureTrace, issueCall, rotateSession } from "../src/dataplane/session.ts";
 import { captureEnabled, repoOf, reportToolCall } from "../src/tool-capture.ts";
+import { drainReceipts, recordDrop } from "../src/tool-spool.ts";
 
 const MAX_IN_FLIGHT = 32;
 /** Calls that started and have no result yet; blocked calls never get one. */
@@ -164,6 +166,7 @@ export function register(pi: OmpPi, deps: CaptureDeps = {}): void {
 			const stamp = dataplane ? issueCall(env, "omp", sessionId, { callId: event.toolCallId, tool: normalizeToolName(event.toolName, event.input), args: event.input }) : undefined;
 			if (inFlight.size >= MAX_IN_FLIGHT) {
 				dropped++;
+				recordDrop(env, "omp", "queue");
 				if (dropped === 1 || dropped % 100 === 0) console.warn(`[substrate-capture] dropped ${dropped} tool receipts: queue full`);
 				return;
 			}
@@ -197,6 +200,8 @@ export function register(pi: OmpPi, deps: CaptureDeps = {}): void {
 	// Reports are time-bounded, so waiting for them cannot hang the exit.
 	pi.on("session_shutdown", async () => {
 		await Promise.allSettled(inFlight);
+		// Before the manifest, so what is delivered now counts as acknowledged.
+		if (capture) await drainReceipts(env, link.fetchImpl);
 		if (dataplane && current !== null) {
 			try {
 				await closeSession(link, current.id, { ended: true, repo: await repoCached(current.cwd) });

@@ -7,7 +7,7 @@
  * string sent is redacted again here, the last step before it leaves the host, and capped to what the module stores.
  */
 import { redact } from "../redact.ts";
-import { bounded, PlaneConfigError, PlaneCore, type PlaneCallObserver, type PlaneCallAuditor } from "./plane-kit.ts";
+import { bounded, PlaneConfigError, PlaneCore, type PlaneCallObserver, type PlaneCallAuditor, type PlaneSnapshot } from "./plane-kit.ts";
 
 export const SPACETIME_MODES = ["off", "shadow", "on"] as const;
 export type SpacetimeMode = (typeof SPACETIME_MODES)[number];
@@ -84,6 +84,8 @@ export class SpacetimeWriter extends PlaneCore {
 	private pending = 0;
 	/** Writes discarded because too many were already waiting. */
 	dropped = 0;
+	/** When a write was first lost since one last landed; null while the mirror is not behind. */
+	private missedAt: number | null = null;
 	private closed = false;
 	/** The one shutdown, so a second close() waits for the first instead of starting another. */
 	private closing: Promise<void> | null = null;
@@ -112,6 +114,11 @@ export class SpacetimeWriter extends PlaneCore {
 		this.report = options.observe ?? null;
 	}
 
+	/** The plane's counts, with `staleSince` while the mirror is behind: a write failed or was dropped and none has landed since. */
+	override snapshot(): PlaneSnapshot & { staleSince?: string } {
+		return { ...super.snapshot(), ...(this.missedAt === null ? {} : { staleSince: new Date(this.missedAt).toISOString() }) };
+	}
+
 	/** Settles once every write accepted so far has finished. */
 	async drain(): Promise<void> {
 		await this.tail;
@@ -136,6 +143,7 @@ export class SpacetimeWriter extends PlaneCore {
 		if (target === null || this.closed) return;
 		if (this.pending >= this.maxPending) {
 			this.dropped += 1;
+			this.missedAt ??= Date.now();
 			try {
 				this.report?.({ plane: this.name, op: reducer, outcome: "open", durationMs: 0 });
 			} catch {
@@ -146,9 +154,12 @@ export class SpacetimeWriter extends PlaneCore {
 		this.pending += 1;
 		const body = JSON.stringify(args, scrub);
 		this.tail = this.tail
-			.then(() =>
-				this.abandoned ? undefined : this.run(async () => discard(await spacetimeRequest(target, this.send, `/call/${reducer}`, body, this.deadlineMs)), this.deadlineMs, reducer),
-			)
+			.then(async () => {
+				if (this.abandoned) return;
+				const result = await this.run(async () => discard(await spacetimeRequest(target, this.send, `/call/${reducer}`, body, this.deadlineMs)), this.deadlineMs, reducer);
+				if (result.ok) this.missedAt = null;
+				else this.missedAt ??= Date.now();
+			})
 			// `run` settles every transport fault; only a throwing observer could reject, and it must not stop the writes behind it.
 			.catch(() => {})
 			.finally(() => {
@@ -190,6 +201,11 @@ export class SpacetimePlane extends SpacetimeWriter {
 	/** One message: a huddle turn, or with an empty `huddleId` a room post. */
 	post(message: { graphId: string; huddleId: string; sender: string; recipient: string; body: string }): void {
 		this.write("huddle_post", [message.graphId, message.huddleId, message.sender, message.recipient, message.body]);
+	}
+
+	/** A huddle that reached its deadline or turn limit. */
+	holdHuddle(huddle: { graphId: string; huddleId: string }): void {
+		this.write("huddle_hold", [huddle.graphId, huddle.huddleId]);
 	}
 
 	closeHuddle(huddle: { graphId: string; huddleId: string; closedBy: string; summary: string }): void {

@@ -1,5 +1,6 @@
 /**
- * The CF-STEERING-05 exporter: moves the control plane's `steering.export` seam rows into the durable stores. Each row is
+ * The CF-STEERING-05 exporter: moves the control plane's `steering.export` seam rows (steering changes and finished
+ * dispatches) into the durable stores. Each row is
  * claimed in the module, written through the feature (create, claim, commit) and only then completed in the module, so a
  * crash at any point replays into the same record.
  */
@@ -48,11 +49,18 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 function exportInput(row: SeamExport): { input: Record<string, unknown>; hash: string } {
 	const payload: unknown = JSON.parse(row.payload);
 	if (!isObject(payload)) throw new Error("the export payload is not an object");
+	const hash = createHash("sha256").update(row.payload).digest("hex");
+	if (payload["export"] === "dispatch") {
+		const { dispatch_id, session_id, surface, state, outcome_ref, outcome_hash } = payload;
+		if (typeof dispatch_id !== "string" || typeof session_id !== "string" || typeof surface !== "string" || typeof state !== "string" || typeof outcome_ref !== "string" || typeof outcome_hash !== "string") {
+			throw new Error("the export payload is missing a field");
+		}
+		return { hash, input: { request_id: row.requestId, payload_hash: hash, kind: "dispatch", dispatch: { dispatchId: dispatch_id, sessionId: session_id, surface, state, outcomeRef: outcome_ref, outcomeHash: outcome_hash } } };
+	}
 	const { export: kind, command_id, target_session_id, command_kind, state } = payload;
 	if ((kind !== "directive" && kind !== "ack") || typeof command_id !== "string" || typeof target_session_id !== "string" || typeof command_kind !== "string" || typeof state !== "string") {
 		throw new Error("the export payload is missing a field");
 	}
-	const hash = createHash("sha256").update(row.payload).digest("hex");
 	return { hash, input: { request_id: row.requestId, payload_hash: hash, kind, command: { commandId: command_id, targetSessionId: target_session_id, commandKind: command_kind, state } } };
 }
 

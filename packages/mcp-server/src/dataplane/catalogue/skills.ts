@@ -263,7 +263,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-02",
@@ -283,7 +283,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-03",
@@ -303,7 +303,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-04",
@@ -323,7 +323,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-05",
@@ -343,7 +343,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-06",
@@ -363,7 +363,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-07",
@@ -383,7 +383,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-08",
@@ -403,7 +403,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-09",
@@ -423,7 +423,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-10",
@@ -443,7 +443,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-11",
@@ -463,7 +463,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-12",
@@ -483,7 +483,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-13",
@@ -503,7 +503,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-14",
@@ -523,7 +523,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: ["CF-SKILLS-13"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-15",
@@ -543,7 +543,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-16",
@@ -563,7 +563,7 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SKILLS-17",
@@ -583,6 +583,6 @@ export const SKILLS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<SkillsTypes>[];

@@ -10,15 +10,17 @@ import { type Admission, admitBatch, budgetRefusal } from "./admission.ts";
 import { type LiveCallFailure, LiveSessionBoundaryError, type PreparedLiveDispatch } from "./planning/steering-tools.ts";
 import { ZodError } from "zod";
 import { type McpCaller, createMcpServer } from "./mcp.ts";
-import { type McpToolCall, type Observability, auditRefusal, auditToolCalls, measureToolDispatch, toolCallsIn } from "./observe.ts";
+import { type McpToolCall, type Observability, auditRefusal, auditToolCalls, measureToolDispatch, reportDeniedToolCalls, toolCallsIn } from "./observe.ts";
 import { toolDeclaration } from "./route-policy.ts";
 import { refusalDigest } from "./repo-scope.ts";
 import type { Substrate } from "./service.ts";
-import { isGuestSurface } from "./types.ts";
+import { ANONYMOUS_SURFACE, isGuestSurface } from "./types.ts";
 import { guestMcpRefusal } from "./guest-tenants.ts";
+import { ANONYMOUS_STEERING_TOOLS } from "./planning/steering-anonymous.ts";
 import { clientAddress, elevated, guestMeterRefusal, identityContext, throttledRefusal } from "./dataplane/hooks/identity.ts";
 import { IDENTITY } from "./dataplane/features/identity/index.ts";
 import { DOCS_MAX_BODY_BYTES, auditRest, readBody, rememberClaim, send, sendBudgetRefusal, sendJson, stderrCause } from "./http-io.ts";
+import type { ServerReceipts } from "./dataplane/server-receipts.ts";
 
 /**
  * What an elevation has to name for one call. The data plane's generic tools reach every feature, so naming the tool would
@@ -98,6 +100,8 @@ class StatelessHttpTransport implements Transport {
 	onerror?: (error: Error) => void;
 	onmessage?: <T extends JSONRPCMessage>(message: T, extra?: MessageExtraInfo) => void;
 	readonly inner = new StreamableHTTPServerTransport({});
+	/** Told of each reply as it is sent: the request id, and whether the call failed. */
+	onreply?: (id: unknown, failed: boolean) => void;
 
 	constructor() {
 		this.inner.onclose = () => this.onclose?.();
@@ -110,12 +114,22 @@ class StatelessHttpTransport implements Transport {
 	}
 
 	send(message: JSONRPCMessage, options?: TransportSendOptions): Promise<void> {
+		if (this.onreply !== undefined) {
+			if ("error" in message) this.onreply(message.id, true);
+			else if ("result" in message) this.onreply(message.id, message.result["isError"] === true);
+		}
 		return this.inner.send(message, options);
 	}
 
 	close(): Promise<void> {
 		return this.inner.close();
 	}
+}
+
+/** CDP-158-04: a refused batch ran nothing, and each of its calls is received as denied. */
+function offerDenied(receipts: ServerReceipts | null, caller: McpCaller, calls: McpToolCall[]): void {
+	if (receipts === null || caller.surface === null || isGuestSurface(caller.surface)) return;
+	for (const call of calls) receipts.offer({ surface: caller.surface, call, outcome: "denied", startedAt: Date.now(), durationMs: 0 });
 }
 
 /**
@@ -129,11 +143,22 @@ class StatelessHttpTransport implements Transport {
  * future tool has to remember — the same reasoning as `assertAppendOnly` living in
  * the ledger client rather than at each call site.
  */
+/**
+ * ADR 0036: the caller a batch runs as. An admitted anonymous caller that is confined is always `anonymous`; one that also has the
+ * bridge's reach is `anonymous` only when every call is a steering tool, so no other call of its changes. It is never an operator.
+ */
+function anonymousSteeringCaller(caller: McpCaller, calls: McpToolCall[]): McpCaller {
+	const mode = caller.anonymousSteering;
+	if (mode === undefined || caller.surface !== null) return caller;
+	if (mode === "steering-calls" && !(calls.length > 0 && calls.every((call) => ANONYMOUS_STEERING_TOOLS.has(call.tool)))) return caller;
+	return { ...caller, surface: ANONYMOUS_SURFACE, isOperator: false };
+}
+
 export async function handleMcp(
 	req: IncomingMessage,
 	res: ServerResponse,
 	substrate: Substrate,
-	caller: McpCaller,
+	transportCaller: McpCaller,
 	observability: Observability,
 	claim: { surface: string },
 	admission: Admission,
@@ -159,12 +184,16 @@ export async function handleMcp(
 	// any member runs and before the audit, which records actions, not refusals.
 	// One request token alone would let a batch of fifty calls cost one.
 	const calls = toolCallsIn(body);
+	// ADR 0036: decided once, here, where the batch is known. Everything below (admission, the live-session boundary, the audit and
+	// the registry) sees one surface.
+	const caller = anonymousSteeringCaller(transportCaller, calls);
 	// Refused before admission and the audit, and with a reply that says why: the registry alone would answer "not found".
 	if (isGuestSurface(caller.surface)) {
 		const answer = guestMcpRefusal(body);
 		if (answer !== undefined) {
 			const tool = calls.find((call) => guestMcpRefusal({ jsonrpc: "2.0", id: 0, method: "tools/call", params: { name: call.tool } }) !== undefined)?.tool;
 			if (await throttledRefusal(substrate.dataplane, res, { address: clientAddress(req), reason: "guest-refused", surface: caller.surface, tool })) return;
+			reportDeniedToolCalls(observability, caller.surface, calls);
 			sendLiveRefusal(res, answer);
 			return;
 		}
@@ -175,6 +204,7 @@ export async function handleMcp(
 			if (toolDeclaration(call.tool) === undefined) {
 				if (caller.surface === null) await auditRest(observability, null, "not-declared-for-scope", { tool_sha256: refusalDigest(call.tool) });
 				const refusal = await substrate.refuseUndeclared(call.tool, caller.surface);
+				reportDeniedToolCalls(observability, caller.surface, calls);
 				sendJson(res, refusal.status, refusal.body);
 				return;
 			}
@@ -182,12 +212,14 @@ export async function handleMcp(
 	}
 	const refused = await admitBatch(admission, caller.surface, calls);
 	if (refused !== null) {
+		reportDeniedToolCalls(observability, caller.surface, calls);
 		sendBudgetRefusal(res, refused, budgetRefusal(body, refused));
 		return;
 	}
 	// CF-IDENTITY-12: a guest tenant's daily allowance, whatever the admission mode.
 	const unmetered = await guestMeterRefusal(substrate.dataplane, caller.surface, calls.map((call) => call.tool));
 	if (unmetered !== null) {
+		reportDeniedToolCalls(observability, caller.surface, calls);
 		const data = { error: "tenant-allowance", reason: unmetered.reason, reset_at: unmetered.resetAt };
 		const elements: unknown[] = Array.isArray(body) ? body : [body];
 		const replies = elements.map((element) => ({
@@ -203,6 +235,7 @@ export async function handleMcp(
 	if (prepared === undefined) return;
 	if (!prepared.ok) {
 		const retry: Record<string, string> = prepared.refusal.status === "refused" && prepared.refusal.error.code === "principal-rate-limited" ? { "retry-after": String(prepared.refusal.error.retry_after_s) } : {};
+		reportDeniedToolCalls(observability, caller.surface, calls);
 		sendLiveRefusal(res, liveBatchRefusal(body, prepared.refusal), retry);
 		return;
 	}
@@ -211,14 +244,14 @@ export async function handleMcp(
 		const batch = prepared.batch;
 		const audited = await settleLiveStep(res, body, () => substrate.auditPreparedBatch(batch, calls, "mcp"));
 		if (audited === undefined) return;
-		if (!audited.ok) { sendJson(res, 200, auditRefusal(body, audited.denials)); return; }
+		if (!audited.ok) { offerDenied(substrate.serverReceipts, caller, calls); sendJson(res, 200, auditRefusal(body, audited.denials)); return; }
 		preparedLiveDispatch = audited.dispatch;
 	} else {
 		const { denials } = await auditToolCalls(observability, caller.surface, calls);
-		if (denials.size > 0) { sendJson(res, 200, auditRefusal(body, denials)); return; }
+		if (denials.size > 0) { offerDenied(substrate.serverReceipts, caller, calls); sendJson(res, 200, auditRefusal(body, denials)); return; }
 	}
 	// CF-IDENTITY-07: operator for this request only when every call in it is elevated; a mixed batch is not split.
-	const dispatched = !caller.isOperator && (await elevated(substrate.dataplane, caller.surface, calls.map(elevationOperation))) ? { ...caller, isOperator: true } : caller;
+	const dispatched = !caller.isOperator && caller.surface !== ANONYMOUS_SURFACE && (await elevated(substrate.dataplane, caller.surface, calls.map(elevationOperation))) ? { ...caller, isOperator: true } : caller;
 	const identity = identityContext(substrate.dataplane);
 	if (identity !== null) {
 		for (const call of calls) void IDENTITY.attributions.record(identity, { requestId: randomUUID(), tool: call.tool, surface: caller.surface, ...(caller.fabric === undefined ? {} : { fabric: caller.fabric }) });
@@ -230,5 +263,16 @@ export async function handleMcp(
 		void server.close();
 	});
 	await server.connect(transport);
-	await measureToolDispatch(observability, caller.surface, calls, () => transport.inner.handleRequest(req, res, body));
+	const failedIds = new Set<unknown>();
+	const receipts = substrate.serverReceipts;
+	const surface = caller.surface;
+	const startedAt = Date.now();
+	const started = performance.now();
+	transport.onreply = (id, failed) => {
+		if (failed) failedIds.add(id);
+		if (receipts === null || surface === null || isGuestSurface(surface)) return;
+		const call = calls.find((candidate) => candidate.id === id);
+		if (call !== undefined) receipts.offer({ surface, call, outcome: failed ? "error" : "ok", startedAt, durationMs: performance.now() - started });
+	};
+	await measureToolDispatch(observability, caller.surface, calls, () => transport.inner.handleRequest(req, res, body), (id) => failedIds.has(id));
 }

@@ -376,10 +376,10 @@ export function planeDuties(): PlaneDuties | null {
 }
 
 /** One pass under the source lease; null when another instance holds the source. */
-export async function guardedPass(offsets: Offsets, backfill: boolean, duties: PlaneDuties | null): Promise<{ read: number; emitted: number } | null> {
+export async function guardedPass(offsets: Offsets, backfill: boolean, duties: PlaneDuties | null, now: number = Date.now()): Promise<{ read: number; emitted: number } | null> {
 	if (duties === null) return pass(offsets, backfill);
 	const { plane, lease, drift } = duties;
-	const state = await lease.tick();
+	const state = await lease.tick(now);
 	if (state === "refused") return null;
 	if (state === "unleased") {
 		process.stderr.write("[grok-collector] no data plane answer; this pass runs unleased\n");
@@ -387,14 +387,14 @@ export async function guardedPass(offsets: Offsets, backfill: boolean, duties: P
 	}
 	// No file position known means the state file is gone or new: resume from the mirror rather than the end.
 	if (Object.keys(offsets).every((key) => key === COUNTERS_KEY)) {
-		const mirrored = await restoreCheckpoint(plane, lease);
+		const mirrored = await restoreCheckpoint(plane, lease, now);
 		for (const [path, position] of Object.entries(mirrored ?? {})) offsets[path] = Number(position);
 	}
-	await drift.flush(plane);
+	await drift.flush(plane, now);
 	const round = await pass(offsets, backfill, drift);
-	await mirrorCheckpoint(plane, lease, Object.fromEntries(Object.entries(offsets).flatMap(([path, at]) => (typeof at === "number" ? [[path, String(at)]] : []))));
-	await serveRescans(plane, lease, resendRange);
-	await drift.flush(plane);
+	await mirrorCheckpoint(plane, lease, Object.fromEntries(Object.entries(offsets).flatMap(([path, at]) => (typeof at === "number" ? [[path, String(at)]] : []))), now);
+	await serveRescans(plane, lease, resendRange, now);
+	await drift.flush(plane, now);
 	return round;
 }
 

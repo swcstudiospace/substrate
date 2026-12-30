@@ -10,7 +10,7 @@ you never write it directly.
 |---------|---------|
 | `SUBSTRATE_GPC=shadow` | Records each edge in Databend and on JetStream; refuses nothing |
 | `SUBSTRATE_GPC=enforce` | Also refuses illegal transitions; needs `GREPTIME_URL` and `DATABEND_URL` |
-| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Sends one span per attempt to Langfuse (`https`, or `http` on loopback) |
+| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Sends one span per attempt to Langfuse (`https`, or `http` on loopback). A refused export is counted (`export_failed`) and sent again on the graph's next sync |
 
 The JetStream record needs `SUBSTRATE_NATS` set to `shadow` or `enforce`; without it the flow reads `unavailable`.
 
@@ -53,3 +53,5 @@ transition writes nothing.
   the pruner leaves it alone.
 - `diverged` means the Databend row or the JetStream head contradicts the event history. A warning event
   (`continuum.diverged`) is written to the graph; nothing is overwritten.
+- A failed record is retried on a timer. After a restart, every graph with a `loop.transition` in the last 7 days is
+  synced again, so a `lagging` node is repaired without a new transition; `graph_continuum` itself never repairs.

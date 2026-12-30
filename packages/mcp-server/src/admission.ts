@@ -32,7 +32,7 @@
 import { ADMISSION_CLASSES, type AdmissionClass, type AdmissionDecision } from "@substrate/observability";
 import { CACHE_PREFIX, type ScriptOutcome } from "./cache.ts";
 import { INSIGHT_ROUTE, routeKey } from "./insights/route.ts";
-import type { Surface } from "./types.ts";
+import { ANONYMOUS_SURFACE, type Surface } from "./types.ts";
 
 export type AdmissionMode = "off" | "shadow" | "enforce";
 export const ADMISSION_MODES: readonly AdmissionMode[] = ["off", "shadow", "enforce"];
@@ -180,6 +180,8 @@ export const ROUTE_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	"/events/stream": "read",
 	"/memory/recall": "read",
 	"/context/append": "write",
+	"/presence/publish": "write",
+	"/nudges": "read",
 	"/verify": "read",
 	"/drift": "read",
 	"/docs/search": "read",
@@ -291,6 +293,7 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	memory_brief: "read",
 	memory_search: "read",
 	memory_recall: "read",
+	recall_phase_scoped: "read",
 	memory_pending: "read",
 	memory_verify: "read",
 	memory_receipt_verify: "read",
@@ -502,6 +505,7 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	graph_resume: "read",
 	// phase-F21:end
 	graph_continuum: "read",
+	graph_continuum_report: "read",
 	// phase-F22:begin
 	fsm_contract_publish: "write",
 	fsm_contract_status: "read",
@@ -564,6 +568,11 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	session_context: "read",
 	context_append: "write",
 	context_window: "read",
+	context_peek: "read",
+	next_action: "read",
+	mesh_describe: "read",
+	memory_space_describe: "read",
+	registered_clients_describe: "read",
 	dataplane_describe: "read",
 	dataplane_get: "read",
 	dataplane_query: "write",
@@ -643,7 +652,7 @@ export interface AdmissionOptions {
 
 /** The limit one identity has for one class: the surface override, else the class default; `anonymous` has its own. */
 export function limitFor(settings: AdmissionSettings, surface: Surface | null, klass: AdmissionClass): BucketLimit {
-	if (surface === null) return settings.anonymous;
+	if (surface === null || surface === ANONYMOUS_SURFACE) return settings.anonymous;
 	return settings.overrides[surface]?.[klass] ?? settings.classes[klass];
 }
 

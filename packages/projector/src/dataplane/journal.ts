@@ -27,7 +27,7 @@ export interface JournalState {
 const MAX_CACHED = 64;
 const cache = new Map<string, { state: JournalState; offset: number }>();
 
-function stateDir(env: Env): string {
+export function stateDir(env: Env): string {
 	const base = env.XDG_STATE_HOME?.trim() || join(env.HOME?.trim() || homedir(), ".local", "state");
 	return join(base, "substrate", "dataplane");
 }

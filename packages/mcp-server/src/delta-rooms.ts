@@ -314,7 +314,7 @@ function isRecord(value: unknown): value is Json {
 }
 
 /** The JSON objects a command printed, one per line or one for the whole output; other lines are progress text. */
-function jsonObjects(output: string): Json[] {
+export function jsonObjects(output: string): Json[] {
 	const parse = (text: string): Json | null => {
 		try {
 			const value: unknown = JSON.parse(text);
@@ -335,6 +335,19 @@ function jsonObjects(output: string): Json[] {
 function failureLine(stderr: string): string {
 	const lines = stderr.trim().split("\n");
 	return lines.find((line) => line.startsWith("error:")) ?? lines.at(-1) ?? "";
+}
+
+/** Runs one CLI command and answers the JSON lines it printed; a refusal or a failed exit throws {@link DeltaError}. */
+export async function deltaCommand(run: DeltaRunner, args: readonly string[], options: DeltaRunOptions): Promise<Json[]> {
+	const result = await run(args, options);
+	const lines = jsonObjects(result.stdout);
+	const failure = lines.find((line) => isRecord(line.error));
+	if (failure !== undefined && isRecord(failure.error)) {
+		const { code, message } = failure.error;
+		throw new DeltaError(typeof code === "string" ? code : "delta-error", typeof message === "string" ? message : "Delta refused the command");
+	}
+	if (result.code !== 0) throw new DeltaError("delta-unavailable", failureLine(result.stderr) || `the Delta CLI exited ${result.code}`);
+	return lines;
 }
 
 /**
@@ -635,16 +648,8 @@ export class DeltaRooms {
 		}
 	}
 
-	private async command(args: readonly string[], options: DeltaRunOptions): Promise<Json[]> {
-		const result = await this.run(args, options);
-		const lines = jsonObjects(result.stdout);
-		const failure = lines.find((line) => isRecord(line.error));
-		if (failure !== undefined && isRecord(failure.error)) {
-			const { code, message } = failure.error;
-			throw new DeltaError(typeof code === "string" ? code : "delta-error", typeof message === "string" ? message : "Delta refused the command");
-		}
-		if (result.code !== 0) throw new DeltaError("delta-unavailable", failureLine(result.stderr) || `the Delta CLI exited ${result.code}`);
-		return lines;
+	private command(args: readonly string[], options: DeltaRunOptions): Promise<Json[]> {
+		return deltaCommand(this.run, args, options);
 	}
 
 	private thread(graphId: string, external: string, create: readonly string[]): Promise<string> {

@@ -1,5 +1,6 @@
 import { DATAPLANE_TABLES_DOWN_SQL, DATAPLANE_TABLES_SQL } from "./dataplane/engine/migration.ts";
 import { TOOL_RECEIPTS_TABLE_SQL } from "./dataplane/receipts-migration.ts";
+import { LIVE_FACTS_TABLE_SQL } from "./dataplane/live-facts-migration.ts";
 import { SWARM_TRANSITIONS_TABLE_DOWN_SQL, SWARM_TRANSITIONS_TABLE_SQL } from "./dataplane/features/swarm/migration.ts";
 
 /**
@@ -1464,6 +1465,8 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 	{ version: 80, name: "recall_probe_sentinels", optIn: "dataplane", phase: "expand", down: `drop table if exists recall_probe_sentinels`, sql: `create table if not exists recall_probe_sentinels (sentinel_id text primary key)` },
 	// ADR 0033 CF-SESSIONS-05: one row per session in a checkout, so two sessions sharing one are both seen. The worktrees row keeps the newest report only.
 	{ version: 81, name: "worktree_sessions", optIn: "dataplane", phase: "expand", down: `drop table if exists worktree_sessions`, sql: `create table if not exists worktree_sessions (host text not null, path text not null, session_id text not null, graph_id text, changed_files jsonb, files_truncated boolean not null default false, last_seen_at timestamptz not null, primary key (host, path, session_id))` },
+	// CDP-163-03: the durable copy of live-state facts the CF-STEERING-05 outbox writes. One new table, opt-in (`dataplane`).
+	{ version: 82, name: "live_facts", optIn: "dataplane", phase: "expand", down: `drop table if exists live_facts`, sql: LIVE_FACTS_TABLE_SQL },
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */

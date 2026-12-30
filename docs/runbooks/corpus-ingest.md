@@ -19,7 +19,7 @@ The same server doors are the MCP tools `corpus_status` (read, fail-open audit) 
 | Variable | Read by | Default | Meaning |
 | --- | --- | --- | --- |
 | `SUBSTRATE_CORPUS` | server | `off` | `on` opens the four routes and the two tools. Anything else keeps them closed. |
-| `SUBSTRATE_CORPUS_ROOTS` | CLI | `/root/src/repos` | Colon separated directories `substrate corpus scan` reads when no `--root` is given. |
+| `SUBSTRATE_CORPUS_ROOTS` | CLI | `~/src/repos` | Colon separated directories `substrate corpus scan` reads when no `--root` is given. |
 | `SUBSTRATE_CORPUS_CONCURRENCY` | server and CLI | `4` | Batches in flight at once, 1 to 16. |
 | `SUBSTRATE_CORPUS_BATCH_DOCS` | server and CLI | `20` | Documents per batch, 1 to 200. |
 | `SUBSTRATE_CORPUS_BATCH_BYTES` | server and CLI | `1000000` | Bytes per batch, 10000 to 5000000. A document larger than this goes alone. |

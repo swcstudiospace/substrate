@@ -1,0 +1,12 @@
+database_name: substrate_clickhouse
+sqlalchemy_uri: "clickhousedb://superset_reader@clickhouse:8123/default"
+expose_in_sqllab: false
+allow_run_async: false
+allow_ctas: false
+allow_cvas: false
+allow_dml: false
+allow_csv_upload: false
+extra:
+  allows_virtual_table_explore: false
+uuid: a188c589-c8c1-4d91-ba7c-2ab4466aa6d0
+version: "1.0.0"

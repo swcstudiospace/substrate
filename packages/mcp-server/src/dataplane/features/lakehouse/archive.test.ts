@@ -146,4 +146,11 @@ describe("CF-LAKEHOUSE-03 proof-gated expiry", () => {
 		const drill = await w.harness.query(OPERATOR, F.expiry, "drill", { planDigest: plan });
 		expect(drill.ok && (drill.result as { verified: boolean }).verified).toBe(true);
 	});
+
+	test("Given a plan that has not expired, when drilled, then the query is refused, not unavailable", async () => {
+		const w = seeded();
+		await archived(w);
+		const plan = await approved(w);
+		expect(await w.harness.query(OPERATOR, F.expiry, "drill", { planDigest: plan })).toMatchObject({ ok: false, code: "dataplane.refused" });
+	});
 });

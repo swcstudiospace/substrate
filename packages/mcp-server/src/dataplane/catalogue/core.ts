@@ -1,6 +1,6 @@
 /**
  * Core (gsd-pstack) features of the data plane catalogue: run, phase and record lifecycles.
- * Specifications only; nothing here is implemented.
+ * A catalogue entry is a specification, not an implementation; each entry's `status` says how far it got (ADR 0033).
  */
 import type { FeatureSpec } from "./spec.ts";
 
@@ -376,7 +376,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-02",
@@ -406,12 +406,13 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-03",
 		surface: "core",
 		name: "Cross-Host HITL Question Routing",
+		when: ["ask a human a question and wait for the answer"],
 		problem: "The blocking-question queue is a local locked file, so a question raised on one host cannot be answered from another surface.",
 		types: ["RemoteQuestion", "RemoteQuestionState"],
 		states: ["asked", "routed", "answered", "delivered", "withdrawn"],
@@ -435,7 +436,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 163,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-04",
@@ -465,7 +466,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-05",
@@ -494,12 +495,13 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 159,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-06",
 		surface: "core",
 		name: "Roadmap Number Reservation",
+		when: ["reserve the next phase or ADR number so two branches do not collide"],
 		problem: "Concurrent milestones allocate the same phase number, leaving two unrelated phases under one identity.",
 		types: ["RoadmapReservation", "RoadmapReservationState"],
 		states: ["reserved", "committed", "released", "conflicted"],
@@ -522,12 +524,13 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-07",
 		surface: "core",
 		name: "Verification Record Freshness Reconciliation",
+		when: ["is the last verification still valid after new commits"],
 		problem: "Roadmap rows, state notes and verification files contradict one another and stale statuses drive the next step.",
 		types: ["RecordDrift", "StatusClaim", "RecordDriftState"],
 		states: ["consistent", "divergent", "proposed", "resolved", "waived"],
@@ -551,7 +554,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-08",
@@ -580,12 +583,13 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 158,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-09",
 		surface: "core",
 		name: "Fanout Circuit Breaker with Half-Open Probe",
+		when: ["workers keep failing the same way, stop spawning more", "stop retrying something that keeps failing"],
 		problem: "A fanout keeps dispatching units after several fail for the same cause, and nothing records when it is safe to resume.",
 		types: ["FanoutBreaker", "FanoutBreakerState"],
 		states: ["closed", "open", "half_open", "forced_open"],
@@ -610,7 +614,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-10",
@@ -640,12 +644,13 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 156,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-11",
 		surface: "core",
 		name: "Submodule Pin Bump Train",
+		when: ["bump a git submodule pin"],
 		problem: "Superproject submodule pins drift from their upstreams and a bump can combine revisions that were never tested together.",
 		types: ["PinBump", "PinBumpState"],
 		states: ["proposed", "testing", "green", "red", "merged", "superseded"],
@@ -670,12 +675,13 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-12",
 		surface: "core",
 		name: "Speculative Merge Train",
+		when: ["merge several pull requests in order without breaking main", "queue my PR to merge"],
 		problem: "Parallel unit branches are scanned for conflicts one at a time and merged by hand, so a green branch can break the trunk after another lands.",
 		types: ["MergeTrain", "MergeTrainState"],
 		states: ["queued", "speculating", "passed", "ejected", "landed"],
@@ -700,7 +706,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-13",
@@ -730,12 +736,13 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-14",
 		surface: "core",
 		name: "Cross-Run Budget Reservation",
+		when: ["reserve a token budget for my run", "do not exceed the shared token budget", "record the tokens I used"],
 		problem: "Each run schedules against its own budget, so concurrent runs can jointly exceed the shared daily allowance.",
 		types: ["BudgetReservation", "BudgetReservationState"],
 		states: ["requested", "reserved", "settled", "denied", "released"],
@@ -758,7 +765,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-15",
@@ -788,12 +795,13 @@ export const CORE_FEATURES = [
 		dependsOn: ["CF-CORE-01"],
 		phase: 162,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-16",
 		surface: "core",
 		name: "Acknowledged Phase Handoff",
+		when: ["hand off work to another agent", "handoff a task so the next agent acknowledges it", "take over work handed to me"],
 		problem: "A handoff packet is assembled read-only and nobody confirms receiving it, so work can be dropped or picked up twice.",
 		types: ["Handoff", "HandoffState"],
 		states: ["offered", "claimed", "questioned", "accepted", "bounced"],
@@ -818,6 +826,6 @@ export const CORE_FEATURES = [
 		dependsOn: ["CF-CORE-02"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<CoreTypes>[];

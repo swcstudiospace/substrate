@@ -84,6 +84,8 @@ describe("corpus host delete and resend", () => {
 			const host = createCorpusHost({
 				indexBackend: false,
 				checkouts: () => [directory],
+				planningRoots: [],
+				mirrorDir: join(directory, "mirrors"),
 				plane: {
 					lookupDocument: async () => "present",
 					deleteDocuments: async () => {
@@ -101,6 +103,41 @@ describe("corpus host delete and resend", () => {
 			expect(calls).toEqual([]);
 			expect(await host.resend(row)).toBe("sent");
 			expect(calls).toEqual(["delete", "insert indexed text"]);
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
+	});
+
+	test("with no registry, text comes from a planning root or a mirror of the row's repository, and only as indexed", async () => {
+		const directory = await mkdtemp(join(tmpdir(), "corpus-host-"));
+		try {
+			const root = join(directory, "checkout");
+			const mirrorDir = join(directory, "mirrors");
+			await Bun.write(join(root, "a.md"), "indexed text");
+			const git = (cwd: string, ...args: string[]) => {
+				const run = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd });
+				if (run.exitCode !== 0) throw new Error(run.stderr.toString());
+				return run.stdout.toString().trim();
+			};
+			git(root, "init", "-q");
+			git(root, "remote", "add", "origin", "git@github.com:Acme/Docs.git");
+			const row = { repo: "acme/docs", path: "a.md", bytes: 12, sha256: createHash("sha256").update("indexed text").digest("hex"), commit: null } as unknown as ManifestRow;
+			const host = (planningRoots: string[]) => createCorpusHost({ indexBackend: false, checkouts: () => [], planningRoots, mirrorDir } as unknown as CorpusHostDeps);
+
+			expect(await host([root]).storedText(row)).toBe("indexed text");
+			expect(await host([root]).storedText({ ...row, repo: "acme/other" })).toBeNull();
+			git(root, "add", "a.md");
+			git(root, "commit", "-qm", "one");
+			const commit = git(root, "rev-parse", "HEAD");
+			await Bun.write(join(root, "a.md"), "changed text");
+			expect(await host([root]).storedText({ ...row, commit: null, sha256: "0".repeat(64) })).toBeNull();
+			// The checkout moved on: the indexed bytes are still the object at the row's commit, here and in a bare mirror.
+			git(root, "commit", "-qam", "two");
+			expect(await host([root]).storedText({ ...row, commit })).toBe("indexed text");
+			git(directory, "clone", "-q", "--mirror", root, join(mirrorDir, "acme-docs"));
+			git(join(mirrorDir, "acme-docs"), "remote", "set-url", "origin", "https://github.com/acme/docs.git");
+			expect(await host([]).storedText({ ...row, commit })).toBe("indexed text");
+			expect(await host([]).storedText(row)).toBeNull();
 		} finally {
 			await rm(directory, { recursive: true, force: true });
 		}
@@ -136,7 +173,6 @@ describe("recall ports", () => {
 	const nexus = {
 		configured: true,
 		executeKip: async () => ({ ok: true, value: JSON.stringify({ spaces: ["sub-shared", { id: "sub-omp" }] }) }),
-		maintain: async () => ({ ok: false, reason: "bad-response" }),
 	};
 	const build = (over: Partial<Record<keyof RecallPortsDeps, unknown>>) => createRecallPorts({ sql: null, ledger: null, nexus, parityChecked: false, ...over } as unknown as RecallPortsDeps);
 
@@ -146,10 +182,9 @@ describe("recall ports", () => {
 		expect(barred).toEqual([["tailnet", false]]);
 	});
 
-	test("the Nexus lists its own spaces and answers the maintenance dry run", async () => {
+	test("the Nexus lists its own spaces", async () => {
 		const ports = build({});
 		expect(await ports.nexusSpaces?.()).toEqual(["sub-shared", "sub-omp"]);
-		expect(await ports.nexusMaintenanceProbe?.("sub-shared")).toEqual({ ok: false, reason: "bad-response" });
 	});
 
 	test("every stored verdict is read, page after page, and the high water is the newest", async () => {

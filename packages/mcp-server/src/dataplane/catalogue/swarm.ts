@@ -364,7 +364,7 @@ export const SWARM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-02",
@@ -387,7 +387,7 @@ export const SWARM_FEATURES = [
 		dependsOn: ["CF-SWARM-01"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-03",
@@ -410,7 +410,7 @@ export const SWARM_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-04",
@@ -434,7 +434,7 @@ export const SWARM_FEATURES = [
 		dependsOn: ["CF-SWARM-01"],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-05",
@@ -443,7 +443,7 @@ export const SWARM_FEATURES = [
 		problem: "The overdue watchdog is in process memory, so when a parent session ends its running subagents are neither cancelled nor owned by anyone.",
 		types: ["SwarmHeartbeat", "SwarmAdoption"],
 		states: ["owned", "suspect", "orphaned", "adopted", "cancelled"],
-		transitions: ["owned->suspect when a heartbeat is one interval late", "suspect->owned when a heartbeat with the current epoch arrives", "suspect->orphaned when the grace period lapses", "orphaned->adopted when a successor session claims it by compare-and-swap", "orphaned->cancelled when no successor claims before the deadline"],
+		transitions: ["owned->suspect when a heartbeat is one interval late", "suspect->owned when a heartbeat with the current epoch arrives", "suspect->orphaned when the grace period lapses", "adopted->suspect when the successor misses a heartbeat", "orphaned->adopted when a successor session claims it by compare-and-swap", "orphaned->cancelled when no successor claims before the deadline"],
 		store: "sqlite:swarm.subagents",
 		derived: ["dragonfly:swarm:hb:{subagentId}", "timescale:actor_transitions"],
 		idempotencyKey: "subagentId + epoch",
@@ -458,7 +458,7 @@ export const SWARM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-06",
@@ -482,7 +482,7 @@ export const SWARM_FEATURES = [
 		dependsOn: ["CF-SWARM-01", "CF-SWARM-04"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-07",
@@ -505,7 +505,7 @@ export const SWARM_FEATURES = [
 		dependsOn: ["CF-SWARM-05"],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-08",
@@ -529,7 +529,7 @@ export const SWARM_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-09",
@@ -538,7 +538,7 @@ export const SWARM_FEATURES = [
 		problem: "The Realm side of foreign dispatch is deferred, so a task cannot actually be handed to a sandboxed worker and returned.",
 		types: ["SwarmRealmOffer", "SwarmRealmReturn"],
 		states: ["offered", "accepted", "running", "returned", "expired"],
-		transitions: ["offered->accepted when the receiver acknowledges within the window", "accepted->running when the sandbox is bound", "running->returned when evidence is delivered with the current epoch", "offered->expired when no acknowledgement arrives", "running->expired when the deadline passes"],
+		transitions: ["offered->accepted when the receiver acknowledges within the window", "accepted->running when the sandbox is bound", "accepted->expired when the deadline passes before the sandbox is bound", "running->returned when evidence is delivered with the current epoch", "offered->expired when no acknowledgement arrives", "running->expired when the deadline passes"],
 		store: "sqlite:swarm.foreign_dispatch",
 		derived: ["timescale:actor_transitions", "greptime:agent_events"],
 		idempotencyKey: "dispatchId",
@@ -553,7 +553,7 @@ export const SWARM_FEATURES = [
 		dependsOn: ["CF-SWARM-05"],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-10",
@@ -576,7 +576,7 @@ export const SWARM_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-11",
@@ -599,7 +599,7 @@ export const SWARM_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-12",
@@ -622,7 +622,7 @@ export const SWARM_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-13",
@@ -645,7 +645,7 @@ export const SWARM_FEATURES = [
 		dependsOn: ["CF-SWARM-03"],
 		phase: 159,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-14",
@@ -668,7 +668,7 @@ export const SWARM_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-15",
@@ -691,7 +691,7 @@ export const SWARM_FEATURES = [
 		dependsOn: ["CF-SWARM-01"],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-16",
@@ -700,7 +700,7 @@ export const SWARM_FEATURES = [
 		problem: "A stalled critical-path task blocks the wave because no second attempt can race it safely.",
 		types: ["SwarmHedge", "SwarmHedgeCancel"],
 		states: ["single", "racing", "settled", "cancelled"],
-		transitions: ["single->racing when a critical task exceeds its expected duration and budget allows", "racing->settled when the first attempt passes its gate", "settled->cancelled when the losing attempt acknowledges cancellation", "racing->single when one attempt fails"],
+		transitions: ["single->racing when a critical task exceeds its expected duration and budget allows", "cancelled->single when the losing attempt is gone and the task may be hedged again", "racing->settled when the first attempt passes its gate", "settled->cancelled when the losing attempt acknowledges cancellation", "racing->single when one attempt fails"],
 		store: "sqlite:swarm.hedges",
 		derived: ["timescale:actor_transitions"],
 		idempotencyKey: "taskId + hedge ordinal",
@@ -714,7 +714,7 @@ export const SWARM_FEATURES = [
 		dependsOn: ["CF-SWARM-14"],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-17",
@@ -737,12 +737,13 @@ export const SWARM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-18",
 		surface: "swarm",
 		name: "Context window handover between workers",
+		when: ["my context window is filling up, pass the task to a fresh worker"],
 		problem: "A handover carries a written note but not the bounded context the previous worker was using, so the successor re-reads everything.",
 		types: ["SwarmWindowRef", "SwarmHandoverPackage"],
 		states: ["packaging", "offered", "accepted", "stale"],
@@ -760,7 +761,7 @@ export const SWARM_FEATURES = [
 		dependsOn: [],
 		phase: 160,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-19",
@@ -784,12 +785,13 @@ export const SWARM_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-20",
 		surface: "swarm",
 		name: "Cross-host file region leases",
+		when: ["claim files before editing shared code", "avoid a file conflict with another agent", "two agents editing the same files", "lock a directory while I work on it", "another agent on another machine is editing the same file", "lease a region of a file before editing it"],
 		problem: "Blast radius is checked per host, so workers on different hosts can edit overlapping files and collide at merge.",
 		types: ["SwarmRegion", "SwarmRegionLease"],
 		states: ["requested", "held", "contended", "released", "expired"],
@@ -807,7 +809,7 @@ export const SWARM_FEATURES = [
 		dependsOn: ["CF-SWARM-05"],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-21",
@@ -830,7 +832,7 @@ export const SWARM_FEATURES = [
 		dependsOn: ["CF-SWARM-03"],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SWARM-22",
@@ -853,6 +855,6 @@ export const SWARM_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<SwarmTypes>[];

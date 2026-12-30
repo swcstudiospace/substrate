@@ -259,7 +259,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: [],
 		phase: 157,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-02",
@@ -282,8 +282,8 @@ export const MEMORY_FEATURES = [
 		],
 		dependsOn: ["CF-MEMORY-01", "CF-MEMORY-16"],
 		phase: 165,
-		priority: "P1",
-		status: "catalogued",
+		priority: "P0",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-03",
@@ -307,7 +307,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-02"],
 		phase: 165,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-04",
@@ -331,7 +331,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-01"],
 		phase: 157,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-05",
@@ -355,7 +355,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-04"],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-06",
@@ -379,7 +379,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-04"],
 		phase: 160,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-07",
@@ -403,7 +403,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-08"],
 		phase: 157,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-08",
@@ -427,7 +427,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: [],
 		phase: 157,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-09",
@@ -451,7 +451,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-08"],
 		phase: 157,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-10",
@@ -475,7 +475,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-09"],
 		phase: 165,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-11",
@@ -499,7 +499,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-10"],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-12",
@@ -523,7 +523,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-09"],
 		phase: 165,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-13",
@@ -546,8 +546,8 @@ export const MEMORY_FEATURES = [
 		],
 		dependsOn: ["CF-MEMORY-01"],
 		phase: 165,
-		priority: "P2",
-		status: "catalogued",
+		priority: "P1",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-14",
@@ -571,7 +571,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-13"],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-15",
@@ -595,7 +595,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-16",
@@ -618,8 +618,8 @@ export const MEMORY_FEATURES = [
 		],
 		dependsOn: ["CF-MEMORY-08"],
 		phase: 165,
-		priority: "P1",
-		status: "catalogued",
+		priority: "P0",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-17",
@@ -643,7 +643,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-19"],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-18",
@@ -667,7 +667,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-17"],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-19",
@@ -690,8 +690,8 @@ export const MEMORY_FEATURES = [
 		],
 		dependsOn: ["CF-MEMORY-08"],
 		phase: 158,
-		priority: "P2",
-		status: "catalogued",
+		priority: "P1",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-20",
@@ -715,7 +715,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-09"],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-21",
@@ -739,7 +739,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-13"],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-22",
@@ -763,7 +763,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-01"],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-23",
@@ -787,7 +787,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-05"],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-24",
@@ -811,7 +811,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-08"],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-25",
@@ -835,7 +835,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-09"],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-26",
@@ -859,7 +859,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-09"],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-27",
@@ -883,7 +883,7 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-04"],
 		phase: 157,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-MEMORY-28",
@@ -907,6 +907,6 @@ export const MEMORY_FEATURES = [
 		dependsOn: ["CF-MEMORY-04"],
 		phase: 158,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<MemoryTypes>[];

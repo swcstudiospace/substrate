@@ -2,13 +2,99 @@
 
 Shipped changes, newest first. Each entry names the switch or command an operator uses. Commit hashes give the detail.
 
+## 2026-12-30
+
+### Warehouse charts keep their access across syncs
+
+- `databend-sync.ts` no longer recreates the warehouse views on each run, which removed `superset_reader`'s `SELECT` and failed the Databend charts. It creates a missing view and applies definition changes with `ALTER VIEW`.
+- After deploying, run `infra/superset/reader-grants.sql` once as the warehouse admin to restore the lost grants.
+
+### Agents are told about the data plane, and search says what they may call
+
+- With `SUBSTRATE_DATAPLANE` on, the MCP server sends `instructions` to every non-guest surface: what the data plane is for, and the calls for claiming files (CF-SWARM-20), handing off work, checking a deploy, filing test evidence and review findings.
+- Each `dataplane_describe` search match carries `you_can` (create, actions, queries for the caller's role); features the caller can neither drive nor read rank lower, and features agents drive are found by what you would say you want to do.
+- With `SUBSTRATE_NUDGES=on`, peers on your files are answered with a CF-SWARM-20 claim nudge. The presence nudges no longer suggest a `presence_publish` call that would erase your board.
+
+### Data plane fixes
+
+- Ledger, plane, corpus and substrate sweeps handle a bounded batch per run and continue where they stopped, so one large backlog no longer holds a sweep slot past 60 s.
+- CF-MEMORY-05 no longer loops forever on a recall path with a cycle. A query refused on business grounds answers `dataplane.refused` or `dataplane.forbidden`, not `dataplane.unavailable`.
+- CF-CORPUS-02 and CF-CORPUS-10 read document text from the planning roots and corpus mirrors when no repository registry is set. Set `SUBSTRATE_CORPUS_MIRROR_DIR` on the server if the watcher's mirrors are elsewhere.
+- Collector and skills-sync reports are sent when something changed, or as a heartbeat, instead of on every pass.
+- `bun packages/mcp-server/src/dataplane/callability-run.ts` calls every feature on scratch databases and fails on any internal error.
+
+### The Delta runner resident starts turns that Delta accepts
+
+- `delta thread create --start` refuses a thread the resident records, so no turn could start. A turn is now a subthread of a per-turn parent, started by a message from it. Probe a host with `delta-resident-run.ts --probe <owner>/<name>` (`docs/delta-rooms.md`).
+- `SUBSTRATE_DELTA_RUNNER_MODEL` is ignored: a turn runs on the Delta account's default agent and model.
+
+### Agents can search the data plane instead of listing it
+
+- `dataplane_describe` takes `search` (and `limit`): a few plain words answer the best matching features with their actions and queries, where listing all of them costs tens of thousands of characters. With `SUBSTRATE_DATAPLANE` on, the brief of every non-guest surface names the search in one `data-plane:` line.
+
+### The Delta runner resident no longer names an organization on its `--start` create
+
+- The closing sequence proved against the real Delta 0.33.0 CLI that `thread create --start` refuses `--organization` at parse level ("'--start' cannot be used with '--organization'"), while the plain anchor create requires it. The resident's start create no longer passes it — the started thread inherits the anchor's organization. The test fake now models both parse-level refusals, so both create shapes are guarded by tests.
+
 ## 2026-12-29
+
+### The Delta runner resident starts its turns in the same organization
+
+- The resident's `thread create --start` passes `--organization` too, resolved exactly as the anchor's is: `SUBSTRATE_DELTA_ORG` when set, else the runner account's current organization. The anchor fix below covered only the first of the resident's two creates.
+
+### The Delta runner resident creates its anchor thread in an organization
+
+- Delta refuses `thread create --visibility` without `--organization`, so every resident turn would have failed. It now passes `SUBSTRATE_DELTA_ORG` when `delta-runner.env` sets it, and the runner account's current organization otherwise.
+
+### The Anda Brain can require a token, and the SOON witness takes memos
+
+- `ANDA_BRAIN_TOKEN`: a Brain with `ED25519_PUBKEYS` refused every call, and `/healthz` still showed it ready. The client now sends the token and shows the Brain unreachable when it is refused.
+- The SOON testnet genesis also loads `Memo4`, which the v4 Solana CLI sends memos to. Regenerate an existing genesis (`infra/soon-testnet/README.md`).
+
+### v1.23 verification gaps closed
+
+- Claude Code, Codex, Cursor, Muse and Grok Build hosts can report tool receipts; each host is installed by its owner. A report that gets no answer, a 5xx or a 429 parks the redacted receipt and replays it after the next accepted one. `packages/projector/src/tool-capture-hook.ts --print-config <surface>` prints a host's hook config; `bun scripts/tool-capture-report.ts` lists captured, dropped, spooled and uncovered surfaces.
+- With `SUBSTRATE_TOOL_RECEIPTS=on`, MCP-over-HTTP replies and audited REST calls also get a server receipt, dropped when the harness reports the same call. A receipt is stored once, under the writer token's surface, and counted in `substrate.receipts.{captured,duplicate,refused,dropped}`.
+- With `SUBSTRATE_CONTEXT_WINDOW=on`, receipts and recall feed the agent context window.
+- Data plane on: migration 82 keeps the live-state facts (`infra/vps/substrate-steering-exporter.service`), a failed SpacetimeDB mirror write shows as stale in `/healthz`, and `scripts/databend-sync.ts` also syncs receipts.
+- `scripts/catalogue-waves.ts` writes the Plane payloads for the delivery waves; sending them needs owner approval.
+- The unused loop clock and `SUBSTRATE_LOOP_CLOCK` are removed.
+
+### Zero-knowledge proofs of hourly ledger roots on Solana devnet
+
+- `SUBSTRATE_ZK_PROOF=on` (default off), with `SUBSTRATE_ZK_PROGRAM_ID` and `SUBSTRATE_ZK_PROVER`: `substrate-zk.timer` proves each anchored hour's root with SP1 and verifies it on devnet; `checkpoint_verify` reports `zk`. Setup: `docs/dataplane/ledger-proofs.md` (ADR 0034).
+- This replaces the EXPchain leg: set `SUBSTRATE_EVM_ANCHOR=off`. `tools/expander-ledger-proof` is removed.
+
+### SOON testnet as an operator-run witness
+
+- `SUBSTRATE_SOON_ANCHOR=on` (default off) with `SUBSTRATE_SOON_GENESIS`: the anchor job mirrors each devnet memo to the private SOON testnet and `checkpoint_verify` reports `soon`. It never changes `status`.
+- An existing SOON chain needs one genesis regeneration to load the Memo program (`infra/soon-testnet/README.md`).
+
+### Anda Brain is wired beside the Nexus
+
+- `SUBSTRATE_ANDA_BRAIN=shadow|enforce` with `ANDA_BRAIN_URL` mirrors Nexus observations into the Brain; `enforce` also serves its probe hits in recall. Off by default. `/healthz` shows `anda.brain`.
+- `SUBSTRATE_ANDA_SLEEP=on` now runs Brain maintenance and records real settlement counts; without a Brain it registers no job, instead of recording a refusal every time.
+- `ANDA_BRAIN_URL` no longer stands in for `ANDA_NEXUS_URL`: a host that set only `ANDA_BRAIN_URL` for the Nexus must rename it.
+- Formation is no longer withheld because the Nexus has no settlement. See `docs/anda-brain.md` §3.6.
+- The `memory forget` job now erases each entry's copy in the Brain (receipt layer `anda-brain`); it stays incomplete when the Brain is still forming or cannot verify that what it formed is gone.
+
+### The Delta runner is a room and huddle resident
+
+- New surface `delta` and a resident service (`substrate-delta-waker.service`): a room or huddle notice from a surface in `SUBSTRATE_DELTA_RUNNER_WAKE_FROM` starts one Delta agent turn on a sandboxed, unprivileged runner, and the answer is posted back. Off until `SUBSTRATE_DELTA_RUNNER=on`; set up with `infra/vps/enable-delta-runner.sh` (`docs/delta-rooms.md`).
+- `substrate-delta-app.service` keeps root's Delta app online for rooms and huddles and replaces the root runner `delta-runner-substrate.service`.
+
+### LightRAG returns as a knowledge graph beside the docs index (ADR 0035)
+
+- `SUBSTRATE_DOCS_GRAPH=on` (default off): `docs_search` with `graph: true` returns `graph_context` (entities and relations), and a relational or causal `memory_search` carries `related` lines. No language model is called to read.
+- `SUBSTRATE_DOCS_GRAPH_FEED=on` (default off): `packages/mcp-server/src/docs-graph-feed-run.ts` (`substrate-doc-graph-feed.timer`) sends changed pages to LightRAG. Run it once with `--seed` first; set `LIGHTRAG_EXTRACT_PROBE_URL` and `_MODEL`.
+- `infra/vps/substrate-prod-lightrag.service` is shipped again and reads `/etc/substrate/lightrag.env`. `infra/vps/remove-lightrag.sh` is deleted.
 
 ### Data plane sweeps no longer stall the server
 
 - Sweeps are spread over their period and at most three run at once. Before, about 300 started together every ten minutes and the server stopped answering for about 30 seconds. A sweep that hangs frees its slot after 60 seconds.
 - Fixed the corpus yield-audit query, and the receipt archive sweep no longer reads `tool_call_receipts` while `SUBSTRATE_TOOL_RECEIPTS` is off.
 - The audit-head sweep (CF-LEDGER-07) no longer walks the whole audit chain on the server's event loop: it commits the head from the writer's checkpoint and verifies the chain at most once a day on a worker thread, excusing the reviewed known breaks. Before, `/livez` could take 20 seconds.
+- The dashboard drift sweep (CF-LAKEHOUSE-11) no longer fails when the `superset_reader` role cannot be read: dashboard drift is still recorded and the role is listed as unreadable.
 
 ## 2026-12-28
 
@@ -73,6 +159,8 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 - Collector fixes: a `sensitive` observation type written with look-alike or invisible characters is now withheld; the instruction check also runs on a folded form of the text; summaries are withheld by the table they came from; the same repository spelled two ways in the project map is refused; database errors are redacted.
 
 ### Docs replies always carry `degraded` (Phase 145, breaking for typed consumers; NOT DELIVERED pending live proof, F-140)
+
+> Status (feature-trace GAP-D02, 2026-12-30): the change described below is in this repository's code, but it is **not delivered** to production — delivery waits on the live proof (F-140). The present tense below describes the code, not a shipped release.
 
 - `SearchReply.degraded` (`docs_search`) and `RagLightragResult.degraded` (`docs_lightrag_query`, MCP and REST) are now a required `boolean` — `false` on a healthy answer that previously omitted the field — instead of the old `degraded?: true`. External TypeScript consumers typed against `degraded?: true` who tested `degraded === undefined` for health must migrate to `degraded === false`. `/healthz.docs.degraded` is present in every state: while `unknown` (no search has run yet) or `off` with no search yet it is `false` (not-yet-known/off is not known-degraded; `state` distinguishes it), `true` only when the last search was not served whole, and while `off` it still carries the last search's `served_by`/`reason`/`at` when one ran. The internal `ScoredReply.degraded` in `scripts/docs-golden.ts` follows the same required-boolean shape; in-repo consumers already tested `degraded === true`, which is unchanged in meaning.
 

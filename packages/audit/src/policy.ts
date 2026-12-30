@@ -173,6 +173,7 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"events_verify",
 	"graph_get",
 	"graph_continuum",
+	"graph_continuum_report", // GAP-T04: a read of the continuum refusal and agreement aggregates, like graph_continuum.
 	"coord_handoff_verify",
 	"coord_handoff_list",
 	"coord_drift_scan",
@@ -207,6 +208,12 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// The context window is derived and expiring, and both calls sit inside a turn: an unwritable audit file must not fail it.
 	"context_append",
 	"context_window",
+	// Advisory reads that also sit inside a turn: a peek (its observation is noted on the target's own chain), a nudge and the mesh description.
+	"context_peek",
+	"next_action",
+	"mesh_describe",
+	"memory_space_describe", // feature-trace GAP-T01: the memory-space registry read is configuration metadata, inspection only, like mesh_describe.
+	"registered_clients_describe", // GAP-T06: the client registry read is configuration metadata, inspection only, like memory_space_describe.
 	// ADR 0033: the data plane reads move nothing.
 	"dataplane_describe",
 	"dataplane_get",
@@ -323,6 +330,7 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"issue_get", // Phase 23: a read of untrusted tracker text.
 	"graph_find", // Phase 23: a read of the index.
 	"memory_recall", // Phase 26: a read like `memory_search`.
+	"recall_phase_scoped", // GAP-T05: a read like memory_recall, with continuum attribution.
 	"memory_bank_list", // Lists banks and edges; a read like `memory_recall`.
 	"agent_card", // Phase 29: the Agent Card REST route is a read.
 	// SPE-19388: RAG plane reads, served as an MCP tool and a REST route under one name.

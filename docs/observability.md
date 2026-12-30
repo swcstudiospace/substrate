@@ -222,9 +222,9 @@ set up), `unknown` (no search since boot), `ok` or `degraded`. `served_by` is
 unauthenticated (the full reason is in the search reply). Answers read from the cache do not change it, and it never changes
 the status code.
 
-`planeRoster` lists all 13 data planes, always in this order: `greptime`, `index`,
+`planeRoster` lists all 14 data planes, always in this order: `greptime`, `index`,
 `cache`, `hindsight`, `lightrag`, `tei`, `anda`, `databend`, `nats`, `redpanda`,
-`clickhouse`, `superset`, `iceberg` (`qdrant` is retired and has no row;
+`clickhouse`, `superset`, `iceberg`, `spacetime` (`qdrant` is retired and has no row;
 `redpanda` was deployed again on 2026-12-28 and holds only derived analytics
 copies, recall telemetry on its way to ClickHouse `substrate_recall_events`, never
 the queue (NATS) or the ledger). A row is `{ "name", "state" }`
@@ -254,6 +254,9 @@ off reads `off`; with only a recall or ledger mode on it is not probed and reads
 `down`. `clickhouse`, `superset` and `iceberg` are probed when `/healthz` is read,
 only when configured, and read `up` or `down` from that probe. `nats` reports what
 earlier traffic left behind, so it reads `unknown` until something has called it.
+`spacetime` is the live board mirror (`SUBSTRATE_SPACETIME`): like `nats` it is not probed and reports what its last
+write left behind. While a write has failed or been dropped and none has landed since, the row also carries
+`staleSince` (ISO time of the first such loss): the board is behind the ledger.
 A row carries no URL, host or error text.
 
 ## Brief headers and the memoised `/healthz` (uplift-2 R1)

@@ -50,6 +50,8 @@ import {
 	type SyncState,
 	toIsoTimestamp,
 	worstRecallAtK,
+	syncToolReceipts,
+	type ToolReceiptsSource,
 } from "./databend-sync.ts";
 import { WAREHOUSE_TABLES, WAREHOUSE_VIEWS } from "../packages/cli/src/warehouse.ts";
 import { WH_TABLES, WH_VIEWS as PLANE_WH_VIEWS } from "../packages/mcp-server/src/planes/databend.ts";
@@ -142,16 +144,17 @@ describe("buildInsertSql / buildInsertSqlBatches", () => {
 });
 
 describe("buildSchemaSql", () => {
-	test("creates the database, all twenty-three warehouse tables, the column ALTERs and thirty-two views idempotently", () => {
+	test("creates the database, all twenty-four warehouse tables, the column ALTERs and thirty-three views idempotently", () => {
 		const statements = buildSchemaSql("substrate_warehouse");
 		expect(statements[0]).toBe("CREATE DATABASE IF NOT EXISTS substrate_warehouse");
-		expect(statements.length).toBe(61);
-		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead", "wh_sync_dlq", "wh_anda_salience", "wh_anda_formation_queue", "wh_anda_fsm_transitions", "wh_anda_fsm_snapshots"]) {
+		expect(statements.length).toBe(96);
+		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead", "wh_sync_dlq", "wh_anda_salience", "wh_anda_formation_queue", "wh_anda_fsm_transitions", "wh_anda_fsm_snapshots", "wh_tool_call_receipts"]) {
 			expect(statements.some((sql) => sql.startsWith(`CREATE TABLE IF NOT EXISTS substrate_warehouse.${table} (`))).toBe(true);
 		}
-		expect(WH_VIEWS).toHaveLength(32);
+		expect(WH_VIEWS).toHaveLength(33);
 		for (const view of WH_VIEWS) {
-			expect(statements.some((sql) => sql.startsWith(`CREATE OR REPLACE VIEW substrate_warehouse.${view} AS `))).toBe(true);
+			expect(statements.some((sql) => sql.startsWith(`CREATE VIEW IF NOT EXISTS substrate_warehouse.${view} AS `))).toBe(true);
+			expect(statements.some((sql) => sql.startsWith(`ALTER VIEW substrate_warehouse.${view} AS `))).toBe(true);
 		}
 		const joined = statements.join("\n");
 		expect(joined).toContain("content_hash STRING");
@@ -223,7 +226,7 @@ describe("buildSchemaSql", () => {
 		const sourcesAlterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS sources_used STRING"));
 		const latencyAlterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS latency_ms BIGINT"));
 		const hitAlterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS hit_count BIGINT"));
-		const firstViewAt = statements.findIndex((sql) => sql.startsWith("CREATE OR REPLACE VIEW"));
+		const firstViewAt = statements.findIndex((sql) => sql.startsWith("CREATE VIEW"));
 		expect(alterAt).toBeGreaterThan(0);
 		expect(prevAlterAt).toBe(alterAt + 1);
 		expect(sourcesAlterAt).toBe(prevAlterAt + 1);
@@ -739,9 +742,9 @@ describe("Phase 1 warehouse contract — D1 coverage drift, D2 pagination, D5 fo
 			return names;
 		};
 		const tables = namesOf(/CREATE TABLE IF NOT EXISTS \w+\.(\w+)/g);
-		const views = namesOf(/CREATE OR REPLACE VIEW \w+\.(\w+)/g);
-		expect(tables.size).toBe(23);
-		expect(views.size).toBe(32);
+		const views = namesOf(/CREATE VIEW IF NOT EXISTS \w+\.(\w+)/g);
+		expect(tables.size).toBe(24);
+		expect(views.size).toBe(33);
 		expect([...WH_TABLES].sort() as string[]).toEqual([...tables].sort());
 		expect([...WAREHOUSE_TABLES].sort() as string[]).toEqual([...tables].sort());
 		expect([...PLANE_WH_VIEWS].sort() as string[]).toEqual([...views].sort());
@@ -911,6 +914,43 @@ describe("--target cloud (XFD-25)", () => {
 		expect(bodies.cloud.filter((body) => body.includes("CREATE ")).length).toBeGreaterThan(50);
 	}, 30_000);
 
+	test("a later run applies changed view definitions and leaves the reader's SELECT in place", async () => {
+		// Databend's semantics: a grant binds to the view object. CREATE OR REPLACE makes a new one; ALTER VIEW keeps it.
+		const views = new Map<string, { definition: string; readerMaySelect: boolean }>();
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: async (request) => {
+				const { sql } = (await request.json()) as { sql: string };
+				const [, verb, name = "", definition = ""] = /^(CREATE OR REPLACE|CREATE|ALTER) VIEW (?:IF NOT EXISTS )?\w+\.(\w+) AS (.+)$/s.exec(sql) ?? [];
+				const view = views.get(name);
+				if (verb === "CREATE OR REPLACE" || (verb === "CREATE" && view === undefined)) views.set(name, { definition, readerMaySelect: false });
+				else if (verb === "ALTER" && view !== undefined) view.definition = definition;
+				const error = verb === "ALTER" && view === undefined ? { message: `Unknown view ${name}` } : null;
+				return Response.json({ state: error === null ? "Succeeded" : "Failed", schema: [], data: [], error });
+			},
+		});
+		const dir = mkdtempSync(join(tmpdir(), "wh-grants-"));
+		const sync = async () => {
+			const child = Bun.spawn([process.execPath, "--no-env-file", SCRIPT, "--source=dlq"], {
+				env: { PATH: process.env.PATH ?? "", HOME: dir, SUBSTRATE_DATABEND_DLQ_PATH: join(dir, "dlq.jsonl"), DATABEND_URL: `http://127.0.0.1:${server.port}` },
+				stdout: "ignore",
+				stderr: "ignore",
+			});
+			expect(await child.exited).toBe(0);
+		};
+		try {
+			await sync();
+			const current = views.get("wh_v_sync_lag")?.definition ?? "";
+			views.set("wh_v_sync_lag", { definition: "SELECT 1 AS stale", readerMaySelect: true });
+			await sync();
+			expect(views.get("wh_v_sync_lag")).toEqual({ definition: current, readerMaySelect: true });
+		} finally {
+			server.stop(true);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 30_000);
+
 	test("the default target is untouched: no target key and no plan in the summary", async () => {
 		const { stdout, bodies } = await run(["--dry-run", "--source=dlq"], () => ({}));
 		expect(Object.keys(JSON.parse(stdout))).toEqual(["source", "seen", "written", "skipped", "failed", "dryRun", "details"]);
@@ -923,6 +963,80 @@ describe("--target cloud (XFD-25)", () => {
 		const env = { SUBSTRATE_DATABEND: "shadow", DATABEND_CLOUD_USER: "sync", SUBSTRATE_DB_CLOUD_SUFFIXES: "cloud.invalid" };
 		expect(databendCloudConfigFromEnv({ ...env, DATABEND_CLOUD_URL: "https://t.cloud.invalid/" })).toMatchObject({ url: "https://t.cloud.invalid", user: "sync", database: "substrate_warehouse" });
 		expect(() => databendCloudConfigFromEnv({ ...env, DATABEND_CLOUD_URL: "http://t.cloud.invalid" })).toThrow("DATABEND_CLOUD_URL");
+	});
+});
+
+describe("tool receipts sync (CDP-164-01)", () => {
+	/** A warehouse that keeps the receipt rows inserted into it and answers the watermark and held-hash reads from them. */
+	async function sync(runs: number, source: ToolReceiptsSource) {
+		const held: { hash: string }[] = [];
+		const statements: string[] = [];
+		const original = globalThis.fetch;
+		const dir = mkdtempSync(join(tmpdir(), "databend-receipts-"));
+		globalThis.fetch = (async (_url: string, init: RequestInit) => {
+			const body: unknown = JSON.parse(String(init.body));
+			const sql = typeof body === "object" && body !== null && "sql" in body ? String(body.sql) : "";
+			statements.push(sql);
+			let column = "newest";
+			let data: unknown[][] = [];
+			if (sql.startsWith("INSERT ")) for (const hash of sql.match(/\b[0-9a-f]{64}\b(?=', '2026-12-27)/g) ?? []) held.push({ hash });
+			else if (sql.startsWith("SELECT to_unix_timestamp")) data = [[held.length === 0 ? null : "1798452000"]];
+			else {
+				column = "content_hash";
+				data = held.map((row) => [row.hash]);
+			}
+			return Response.json({ state: "Succeeded", schema: [{ name: column }], data, error: null });
+		}) as unknown as typeof fetch;
+		const totals: SyncState["totals"][] = [];
+		try {
+			for (let run = 0; run < runs; run += 1) {
+				const state: SyncState = {
+					config: { url: "http://databend.invalid", user: "sync", password: "unused", database: "wh", timeoutMs: 5_000 },
+					dryRun: false,
+					ingestedAt: "2026-12-27T00:00:00.000Z",
+					dlqPath: join(dir, "dlq.jsonl"),
+					totals: { seen: 0, written: 0, skipped: 0, failed: 0 },
+					details: {},
+					existingByTable: new Map(),
+				};
+				await syncToolReceipts(state, 500, source);
+				totals.push(state.totals);
+			}
+			return { held, statements, totals };
+		} finally {
+			globalThis.fetch = original;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
+	const rows = ["tcr_a", "tcr_b"].map((receipt_id) => ({ receipt_id, tool: "bash", outcome: "ok", started_at: "2026-12-28T10:00:00.000Z", recorded_at: "2026-12-28T10:00:00.000Z" }));
+
+	test("a re-run adds no duplicate and reads only from the watermark less the overlap", async () => {
+		const since: (string | null)[] = [];
+		const { held, totals } = await sync(2, {
+			present: async () => true,
+			read: async (from, limit, offset) => {
+				since.push(from);
+				return rows.slice(offset, offset + limit);
+			},
+		});
+		expect(held.length).toBe(2);
+		expect(totals.map((t) => [t.written, t.skipped, t.failed])).toEqual([
+			[2, 0, 0],
+			[0, 2, 0],
+		]);
+		expect(since).toEqual([null, new Date(1798452000_000 - 300_000).toISOString()]);
+	});
+
+	test("a missing source table is skipped without touching the warehouse", async () => {
+		const { statements, totals } = await sync(1, {
+			present: async () => false,
+			read: async () => {
+				throw new Error("relation does not exist");
+			},
+		});
+		expect(statements).toEqual([]);
+		expect(totals[0]).toEqual({ seen: 0, written: 0, skipped: 0, failed: 0 });
 	});
 });
 

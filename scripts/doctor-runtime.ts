@@ -125,6 +125,8 @@ export interface ExpectedTimer {
 export const EXPECTED_TIMERS: readonly ExpectedTimer[] = [
 	{ name: "substrate-anchor.timer", periodSeconds: 3600, required: true, why: "BP-7 hourly ledger root" },
 	{ name: "substrate-index-sweep.timer", periodSeconds: 86_400, required: false, why: "opt-in daily retention report" },
+	// Fires 10 min after the last run ended and a proof runs for hours: the period is the unit's 6 h start timeout.
+	{ name: "substrate-zk.timer", periodSeconds: 6 * 3600, required: false, why: "opt-in zk proof of anchored hours" },
 	{ name: "substrate-doctor.timer", periodSeconds: 6 * 3600, required: false, why: "opt-in runtime doctor" },
 	{ name: "substrate-cross-layer-reconcile.timer", periodSeconds: 86_400, required: false, why: "opt-in daily cross-layer reconcile" },
 ];

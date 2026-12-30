@@ -1,6 +1,6 @@
 /**
  * Ultrathink features of the data plane catalogue: planning lifecycles that outlive one prompt.
- * Specifications only; nothing here is implemented.
+ * A catalogue entry is a specification, not an implementation; each entry's `status` says how far it got (ADR 0033).
  */
 import type { FeatureSpec } from "./spec.ts";
 
@@ -403,6 +403,7 @@ export const ULTRATHINK_FEATURES = [
 		id: "CF-ULTRATHINK-01",
 		surface: "ultrathink",
 		name: "Live Plan Amendment",
+		when: ["change the plan while it is running", "requirements changed, amend the plan"],
 		problem: "A planned graph is fixed once the agent starts, so a changed requirement means replanning from scratch or silently diverging from the plan.",
 		types: ["PlanAmendment", "PlanAmendmentCommand", "PlanAmendmentState"],
 		states: ["proposed", "awaiting_ack", "applied", "rejected", "superseded"],
@@ -427,7 +428,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-02",
@@ -457,12 +458,13 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-03",
 		surface: "ultrathink",
 		name: "Assumption Ledger with Late-Answer Reversal",
+		when: ["record an assumption and keep working", "no answer to my question yet, go on with a default"],
 		problem: "Unanswered clarifying questions fall back to stated defaults that are not tracked against work, so a later owner answer cannot find what was built on the wrong assumption.",
 		types: ["Assumption", "AssumptionState"],
 		states: ["assumed", "confirmed", "contradicted", "rework_scheduled", "closed"],
@@ -487,7 +489,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: ["CF-ULTRATHINK-01"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-04",
@@ -517,12 +519,13 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-05",
 		surface: "ultrathink",
 		name: "Token Ceiling Extension Approval",
+		when: ["ran out of token budget", "ask for more tokens", "token ceiling reached, request an extension"],
 		problem: "Hitting a planning token ceiling ends the stage; there is no way to pause, ask for more budget and continue from the same point.",
 		types: ["CeilingRequest", "CeilingRequestState"],
 		states: ["requested", "granted", "denied", "expired", "consumed"],
@@ -545,12 +548,13 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-06",
 		surface: "ultrathink",
 		name: "Cross-Session Plan Overlap Arbitration",
+		when: ["another session plans the same work", "two plans overlap"],
 		problem: "Two sessions can plan edits to the same files and neither learns of it until merge time.",
 		types: ["PlanOverlap", "PlanOverlapState"],
 		states: ["detected", "notified", "sequenced", "split", "dismissed"],
@@ -574,7 +578,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-07",
@@ -603,7 +607,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-08",
@@ -632,7 +636,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-09",
@@ -661,7 +665,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-10",
@@ -690,7 +694,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: ["CF-ULTRATHINK-01"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-11",
@@ -718,12 +722,13 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 164,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-12",
 		surface: "ultrathink",
 		name: "Fenced Cross-Host Plan Pickup",
+		when: ["pick up a plan started on another machine", "take over another agent's plan"],
 		problem: "A plan lives with the host that made it; another host cannot take it over without risking both executing the same nodes.",
 		types: ["PlanHandoff", "PlanHandoffState"],
 		states: ["offered", "accepted", "transferred", "declined", "expired"],
@@ -747,12 +752,13 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-13",
 		surface: "ultrathink",
 		name: "Review Finding Dispute Loop",
+		when: ["my PR review failed", "a code review found a problem to fix", "dispute a review finding", "answer a reviewer's comment on my pull request"],
 		problem: "A review finding the author believes is wrong can only be ignored or fixed; there is no tracked rebuttal, re-judgement or waiver.",
 		types: ["FindingDispute", "FindingDisputeState"],
 		states: ["open", "fixed", "disputed", "upheld", "withdrawn", "waived"],
@@ -777,12 +783,13 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-14",
 		surface: "ultrathink",
 		name: "Recalled Constraint Override Trail",
+		when: ["a remembered rule blocks what I need to do", "ask to override a constraint"],
 		problem: "Recalled warnings and lessons enter a plan as prose, so an agent can ignore a binding one and leave no record of why.",
 		types: ["PlanConstraint", "PlanConstraintState"],
 		states: ["attached", "honoured", "override_requested", "overridden", "violated"],
@@ -806,12 +813,13 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 157,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-15",
 		surface: "ultrathink",
 		name: "Acceptance Criterion Evidence Binding",
+		when: ["verify a test run", "prove the tests passed", "bind test evidence to an acceptance criterion", "check a claim that work is done"],
 		problem: "Completion reports claim acceptance criteria are met without binding each to tool receipts that an independent verifier can check.",
 		types: ["CriterionEvidence", "CriterionEvidenceState"],
 		states: ["unclaimed", "claimed", "proven", "refuted", "voided"],
@@ -835,7 +843,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: ["CF-ULTRATHINK-01"],
 		phase: 159,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-16",
@@ -864,12 +872,13 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-17",
 		surface: "ultrathink",
 		name: "Failed Wave Compensation",
+		when: ["a step of the plan failed, undo the partial changes"],
 		problem: "When a wave fails partway, sibling nodes keep their side effects and the next wave cannot tell what to undo.",
 		types: ["WaveCompensation", "WaveCompensationState"],
 		states: ["detected", "planning", "awaiting_approval", "compensating", "restored", "kept"],
@@ -893,7 +902,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: ["CF-ULTRATHINK-02"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-18",
@@ -921,6 +930,6 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<UltrathinkTypes>[];

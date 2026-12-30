@@ -16,8 +16,8 @@ const PROXY_URL = process.env.SUBSTRATE_TEST_REDPANDA_PROXY_URL?.trim();
 if (!LIVE_URL) console.log("skip: SUBSTRATE_TEST_CLICKHOUSE_URL is unset; the live ClickHouse twin tests are not run");
 
 /** An expand and its later contract, as a release would ship them; not in the applied list. */
-const EXPAND: ClickHouseMigration = { id: "0002-recall-intent", phase: "expand", up: [`ALTER TABLE ${RECALL_EVENTS_TABLE} ADD COLUMN intent LowCardinality(String) DEFAULT ''`], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN intent`] };
-const CONTRACT: ClickHouseMigration = { id: "0003-drop-hybrid", phase: "contract", up: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN hybrid`], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} ADD COLUMN hybrid LowCardinality(String) AFTER latency_ms`] };
+const EXPAND: ClickHouseMigration = { id: "0003-recall-intent", phase: "expand", up: [`ALTER TABLE ${RECALL_EVENTS_TABLE} ADD COLUMN intent LowCardinality(String) DEFAULT ''`], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN intent`] };
+const CONTRACT: ClickHouseMigration = { id: "0004-drop-hybrid", phase: "contract", up: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN hybrid`], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} ADD COLUMN hybrid LowCardinality(String) AFTER latency_ms`] };
 
 describe("ClickHouse migrations (XFD-64)", () => {
 	test("the shipped list and the sample pairs keep the rules", () => {

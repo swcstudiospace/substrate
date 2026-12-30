@@ -214,7 +214,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-02",
@@ -237,7 +237,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: ["CF-SESSIONS-01"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-03",
@@ -261,7 +261,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-04",
@@ -284,12 +284,13 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-05",
 		surface: "sessions",
 		name: "Live file contention episodes",
+		when: ["someone else is touching the file I am editing", "resolve a file conflict with another session"],
 		problem: "The session registry computes which live sessions touch the same file only inside a read, so no one is told when a contention starts and nothing records who yielded.",
 		types: ["SessionContention"],
 		states: ["open", "acknowledged", "yielded", "cleared"],
@@ -307,7 +308,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-06",
@@ -331,12 +332,13 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-07",
 		surface: "sessions",
 		name: "Pinned context ledger",
+		when: ["pin something so it survives compaction"],
 		problem: "Pinned context can only be appended, the store has no delete, the 33rd pin silently trims the oldest and a corrected instruction sits beside the wrong one until the window expires.",
 		types: ["SessionPinnedItem"],
 		states: ["active", "superseded", "unpinned"],
@@ -355,12 +357,13 @@ export const SESSIONS_FEATURES = [
 		dependsOn: ["CF-SESSIONS-06"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-08",
 		surface: "sessions",
 		name: "Context rehydration after compaction or resume",
+		when: ["restore my context after compaction or resume"],
 		problem: "The Omp extension only appends finished messages and never reads the window back, and the window disappears 24 hours after the last append, so compaction or a later resume loses the working context.",
 		types: ["SessionWindowSnapshot", "SessionRehydration"],
 		states: ["captured", "restored", "discarded"],
@@ -379,7 +382,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: ["CF-SESSIONS-06", "CF-SESSIONS-07"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-09",
@@ -402,7 +405,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-10",
@@ -425,7 +428,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: ["CF-SESSIONS-09"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-11",
@@ -448,7 +451,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-12",
@@ -471,7 +474,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-13",
@@ -495,7 +498,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-14",
@@ -518,7 +521,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-15",
@@ -541,7 +544,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-16",
@@ -565,7 +568,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-17",
@@ -589,6 +592,6 @@ export const SESSIONS_FEATURES = [
 		dependsOn: ["CF-SESSIONS-16"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<SessionsTypes>[];

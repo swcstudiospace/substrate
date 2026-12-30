@@ -43,7 +43,8 @@ export function defaultPorts(): LedgerPorts {
 			return artefacts.enabled && artefacts.dir !== null ? new LocalBlobStore(join(artefacts.dir, "ledger-archive")) : null;
 		},
 		auditDivergences: divergencesOffThread,
-		snark: externalSnark({ runner: execFileRunner, env: process.env, fetch }),
+		// Proving a period root takes minutes: 124 to 221 s on 8 cores of a loaded host (docs/dataplane/ledger-proofs.md).
+		snark: externalSnark({ runner: (argv) => execFileRunner(argv, 600_000), env: process.env, fetch }),
 	};
 }
 
@@ -86,6 +87,32 @@ export async function anchoredHour(deps: FeatureDeps, periodMs: number): Promise
 	const memo = parseMemo(row.memo);
 	if (memo === null) throw new Error(`the anchor row for ${hourIso(periodMs)} holds no anchor memo`);
 	return { row, memo };
+}
+
+/**
+ * Whether any hour a record could be located in from `hints` has an anchor. One anchor-row read per hour, so a sweep
+ * does not read an hour's members for a record that cannot anchor yet. A read that fails is a no.
+ */
+export function anchorGate(deps: FeatureDeps): (hints: readonly string[]) => Promise<boolean> {
+	const hours = new Map<number, Promise<boolean>>();
+	const anchored = (periodMs: number): Promise<boolean> => {
+		let answer = hours.get(periodMs);
+		if (answer === undefined) {
+			answer = anchoredHour(deps, periodMs).then(
+				(found) => found !== null,
+				() => false,
+			);
+			hours.set(periodMs, answer);
+		}
+		return answer;
+	};
+	return async (hints) => {
+		for (const hint of hints) {
+			const hour = hourStart(Date.parse(hint));
+			if ((await anchored(hour)) || (await anchored(hourEnd(hour)))) return true;
+		}
+		return false;
+	};
 }
 
 export const leafRoot = (leaves: readonly HourLeaf[]): string => merkleRootHex(leaves.map((leaf) => leaf.hash));

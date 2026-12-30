@@ -1,15 +1,21 @@
 /** CF-PLANES-07: every graph's hash chain and anchors, verified in rotation by the service's own verifier. */
 import { z } from "zod";
 import type { VerifyVerdict } from "../../../service.ts";
-import { action, creation, feature, type FeatureModule, type FeatureRecord, type ServerContext, walkRecords } from "../../engine/types.ts";
+import { action, creation, feature, type FeatureDeps, type FeatureModule, type FeatureRecord, type ServerContext, walkRecords } from "../../engine/types.ts";
 import type { ChainVerification, ChainVerificationRound } from "../../catalogue/planes.ts";
+import { budgetedRotation, deadline } from "../rotation.ts";
 import { appendServer, eachIsolated, sha, stored } from "./shared.ts";
 
 export const CHAIN = "CF-PLANES-07";
 export const CHAINS_PER_RUN = 20;
+/** Past this a run starts no further verification, so it ends within the engine's sweep slot. */
+export const VERIFY_BUDGET_MS = 30_000;
+/** Settled records asked per run whether they came due, and how long that may take: each may read the ledger. */
+const DUE_CHECKS_PER_RUN = 100;
+const DUE_BUDGET_MS = 10_000;
 const RECHECK_MS = 24 * 3_600_000;
 const RETRY_MS = 15 * 60_000;
-const GRAPH_PAGE = 500;
+export const GRAPHS_PER_RUN = 500;
 /** The longest graph id a record key holds. */
 const MAX_GRAPH_ID = 256;
 const none = z.object({});
@@ -51,21 +57,21 @@ async function verify(context: ServerContext, key: string, graphId: string): Pro
 	stored(await context.features.act(CHAIN, key, verdict.name, verdict.input));
 }
 
-async function* graphsOf(sql: NonNullable<ServerContext["deps"]["sql"]>): AsyncGenerator<{ graph_id: string; repo: string | null }> {
-	let after = "";
-	for (;;) {
-		const rows = (await sql`select graph_id, repo from graph_index where graph_id > ${after} order by graph_id limit ${GRAPH_PAGE}`) as { graph_id: string; repo: string | null }[];
-		yield* rows;
-		if (rows.length < GRAPH_PAGE) return;
-		after = rows.at(-1)?.graph_id ?? after;
-	}
-}
+const settled = budgetedRotation<ChainData>(CHAIN, { state: ["verified", "unprovable"] }, DUE_CHECKS_PER_RUN);
+/** The last graph id discovery read, per engine; a restart reads from the start. */
+const discoveredThrough = new WeakMap<FeatureDeps, string>();
 
+/** Records the graphs of one page of the index; the next run reads the page after it. */
 async function discover(context: ServerContext): Promise<void> {
-	const sql = context.deps.sql;
-	if (sql === null) return;
+	const { deps } = context;
+	if (deps.sql === null) return;
+	const after = discoveredThrough.get(deps) ?? "";
+	const rows = (await deps.sql`select graph_id, repo from graph_index where graph_id > ${after} order by graph_id limit ${GRAPHS_PER_RUN}`) as { graph_id: string; repo: string | null }[];
+	const last = rows.at(-1);
+	if (rows.length < GRAPHS_PER_RUN || last === undefined) discoveredThrough.delete(deps);
+	else discoveredThrough.set(deps, last.graph_id);
 	let oversized = 0;
-	await eachIsolated(graphsOf(sql), async (row) => {
+	await eachIsolated(rows, async (row) => {
 		if (row.graph_id.length > MAX_GRAPH_ID) oversized += 1;
 		else if ((await context.features.get(CHAIN, row.graph_id)) === null) stored(await context.features.create(CHAIN, { graphId: row.graph_id, repo: row.repo }));
 	});
@@ -169,11 +175,12 @@ export const chainModule: FeatureModule = feature<ChainData>({
 	sweep: {
 		everySeconds: 300,
 		run: async (context) => {
+			const started = context.deps.now().getTime();
 			// Neither discovery nor one record may stop the others from being verified.
 			const failures: unknown[] = [];
 			const isolated = (step: Promise<void>): Promise<void> => step.catch((cause: unknown) => void failures.push(cause));
 			await isolated(discover(context));
-			await isolated(eachIsolated(walkRecords<ChainData>(context, CHAIN, { state: ["verified", "unprovable"] }), async (record) => {
+			await isolated(settled(context, deadline(context.deps, DUE_BUDGET_MS), async (record) => {
 				const name = record.state === "verified" ? "due" : "retry";
 				// A refusal only means it is not due yet.
 				const outcome = await context.features.act(CHAIN, record.key, name);
@@ -182,7 +189,11 @@ export const chainModule: FeatureModule = feature<ChainData>({
 			// Longest-unchanged first: a graph never checked is picked before one that came due again.
 			const interrupted: FeatureRecord<ChainData>[] = await context.features.list<ChainData>(CHAIN, { state: "verifying", order: "oldest", limit: CHAINS_PER_RUN });
 			const due = await context.features.list<ChainData>(CHAIN, { state: "due", order: "oldest", limit: Math.max(1, CHAINS_PER_RUN - interrupted.length) });
+			let verified = 0;
 			await eachIsolated([...interrupted, ...due], async (record) => {
+				// The first is always verified, so a slow run still makes progress.
+				if (verified > 0 && context.deps.now().getTime() - started >= VERIFY_BUDGET_MS) return;
+				verified += 1;
 				if (record.state === "due") stored(await context.features.act(CHAIN, record.key, "pick"));
 				await verify(context, record.key, record.data.graphId);
 			});

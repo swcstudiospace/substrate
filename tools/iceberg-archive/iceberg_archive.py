@@ -89,7 +89,7 @@ DEFAULTS = {
     "S3_REGION": "us-east-1",
     "DATABEND_URL": "http://127.0.0.1:18000",
     "DATABEND_SOURCE": "kanbanos_bridge.continuum_receipts",
-    "DATABEND_CATALOG_TABLE": "spike_cat.archive.ledger_receipts",
+    "DATABEND_CATALOG_TABLE": "polaris.archive.ledger_receipts",
     # FR-08: OAuth2 client credential ("<client-id>:<client-secret>") for an
     # authenticated REST catalog (Apache Polaris). Empty keeps the legacy
     # unauthenticated fixture behaviour. When set, ICEBERG_REST_URI must be
@@ -616,7 +616,7 @@ def verify(settings: dict) -> dict:
         "table": settings["ICEBERG_TABLE"],
         "current_snapshot_id": snapshot.snapshot_id if snapshot else None,
         "source_count_now": source_count,
-        "databend_spike_cat_count": databend_readback,
+        "databend_polaris_count": databend_readback,
         "pyiceberg_scan_count": catalog_count,
         "catalog_consistent": databend_readback == catalog_count,
         "source_ahead_by": source_count - catalog_count,

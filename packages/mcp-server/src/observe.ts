@@ -89,6 +89,8 @@ import { redact } from "./redact.ts";
 import { INSIGHT_ROUTE, routeKey } from "./insights/route.ts";
 import type { GraphTeachable, HourReport, Substrate, SubstrateObserver, VerifyOptions, VerifyVerdict } from "./service.ts";
 import { isGuestSurface, type Surface } from "./types.ts";
+import { SERVED_TOOL_NAMES } from "./tool-names.ts";
+import type { ToolCallReport, ToolTelemetryEvent } from "./tool-telemetry.ts";
 
 /** Kept in step with `packages/mcp-server/package.json`. Reported as `service.version`. */
 export const SUBSTRATE_VERSION = "0.1.0";
@@ -241,6 +243,11 @@ export interface Observability {
 	 */
 	/** `args` are the unrecorded call's, for CF-IDENTITY-16's digest; the alarm never carries them. */
 	onAuditUnwritten?: ((info: AuditUnwrittenInfo, args?: unknown) => void) | undefined;
+	/**
+	 * DM-167-02: told of each MCP tool call's surface, bounded tool label, outcome and latency, never its arguments. Set through
+	 * `observer.toolEvents` when tool telemetry is on; unset, nothing is reported. A wiring seam, like `onAuditUnwritten`.
+	 */
+	onToolCall?: ((report: ToolCallReport) => void) | undefined;
 	readonly resource: { name: string; version: string; instance: string };
 	readonly exporter: PeriodicExporter | null;
 	/** The observer handed to `Substrate`, so brief/emit/claim are measured. */
@@ -485,6 +492,12 @@ export function createObservability(
 		cached(sample) {
 			instruments.recordCache(sample);
 		},
+		toolEvents(record) {
+			api.onToolCall = record;
+		},
+		nudge(sample) {
+			instruments.recordNudge(sample);
+		},
 		plane(sample) {
 			instruments.recordPlane(sample);
 			if (tracesPlanes) recordPlaneSpan(tracer, sample);
@@ -512,6 +525,9 @@ export function createObservability(
 		},
 		memoryExpired(sample) {
 			instruments.recordMemoryExpired(sample);
+		},
+		toolReceipt(sample) {
+			instruments.recordReceipt(sample);
 		},
 		claimed(sample) {
 			instruments.recordClaim({
@@ -731,6 +747,20 @@ export interface McpToolCall {
 	id: unknown;
 	tool: string;
 	args: unknown;
+	/** The harness's own id for this call, when its `_meta` names one. */
+	callId?: string;
+}
+
+/** The `_meta` keys a harness names its own tool call id under. */
+const CALL_ID_META = ["claudecode/toolUseId", "toolUseId", "tool_use_id", "call_id"] as const;
+
+function harnessCallId(meta: unknown): string | undefined {
+	if (meta === null || typeof meta !== "object") return undefined;
+	for (const key of CALL_ID_META) {
+		const value = (meta as Record<string, unknown>)[key];
+		if (typeof value === "string" && value.length > 0) return value;
+	}
+	return undefined;
 }
 
 /**
@@ -747,9 +777,10 @@ export function toolCallsIn(body: unknown): McpToolCall[] {
 		if (!element || typeof element !== "object") continue;
 		const message = element as { method?: unknown; id?: unknown; params?: unknown };
 		if (message.method !== "tools/call") continue;
-		const params = (message.params ?? {}) as { name?: unknown; arguments?: unknown };
+		const params = (message.params ?? {}) as { name?: unknown; arguments?: unknown; _meta?: unknown };
 		if (typeof params.name !== "string") continue;
-		calls.push({ id: message.id ?? null, tool: params.name, args: params.arguments });
+		const callId = harnessCallId(params._meta);
+		calls.push({ id: message.id ?? null, tool: params.name, args: params.arguments, ...(callId === undefined ? {} : { callId }) });
 	}
 	return calls;
 }
@@ -775,199 +806,7 @@ export interface AuditOutcome {
  * records the name exactly as sent: that is a log, where the real value is the point,
  * and it is bounded by the file rather than by a process's live series map.
  */
-const KNOWN_TOOLS: ReadonlySet<string> = new Set([
-	// MCP tools, as `mcp.ts` registers them.
-	"memory_brief",
-	"memory_write",
-	"memory_search",
-	"memory_recall",
-	"memory_bank_link",
-	"memory_bank_list",
-	"memory_pending",
-	"memory_verify",
-	"memory_provenance",
-	"checkpoint_verify",
-	"session_checkpoint",
-	"session_rollback_plan",
-	"session_rollback_commit",
-	"events_emit",
-	"events_emit_batch",
-	"events_attest",
-	"events_schemas",
-	"retention_plan",
-	"events_stream_read",
-	"events_outbox_status",
-	"events_outbox_reconcile",
-	"events_ack",
-	"events_acks",
-	"verdict_record",
-	"verdict_trace",
-	"gate_precedent",
-	"gate_precedent_record",
-	// insights:begin
-	"insight_list",
-	"insight_run",
-	// insights:end
-	"diff_risk_record",
-	"diff_risk",
-	"failure_record",
-	"failure_preflight",
-	"failure_library",
-	"phase_entry",
-	"programme_member",
-	"programme_frontier",
-	"loop_dependency_declare",
-	"loop_dependencies",
-	"subgraph_publish",
-	"subgraph_list",
-	"subgraph_get",
-	"subgraph_instantiate",
-	"loop_budget_set",
-	"loop_budget",
-	"loop_replay",
-	"loop_health",
-	"loop_observatory",
-	"aggregate_lease",
-	"consumer_register",
-	"consumer_retire",
-	"consumer_list",
-	"consumer_lag",
-	"drill_status",
-	"drill_run",
-	"consumer_checkpoint",
-	"consumer_resume",
-	"consumer_reset",
-	"consumer_onboard",
-	"events_query",
-	"events_verify",
-	"events_dead_letter_list",
-	"events_dead_letter_replay",
-	"graph_get",
-	"graph_continuum",
-	"graph_register",
-	"graph_bind",
-	"graph_claim",
-	"graph_heartbeat",
-	"graph_release",
-	"graph_complete",
-	"graph_find",
-	"issue_get",
-	"coord_handoff",
-	"coord_handoff_verify",
-	"coord_handoff_list",
-	"coord_drift_scan",
-	"coord_reap_leases",
-	"skills_propose",
-	"skills_approve",
-	"skills_list",
-	"docs_search",
-	"docs_ingest",
-	"docs_steering_session",
-	"steering_session_heartbeat",
-	"steering_session_close",
-	"docs_feedback",
-	"desktop_run",
-	"railway_list",
-	"railway_monitor",
-	"railway_scale_suggest",
-	"railway_cost",
-	"railway_scale",
-	"railway_deploy",
-	"fabric_status",
-	"fabric_optimize",
-	"fabric_compliance",
-	"warehouse_status",
-	"warehouse_search",
-	"warehouse_coverage",
-	"planning_status",
-	"planning_sessions",
-	"steering_queue",
-	"steering_acknowledge",
-	"steering_list",
-	"steering_wait",
-	"live_session_discovery",
-	"session_context",
-	"context_append",
-	"context_window",
-	"dataplane_describe",
-	"dataplane_get",
-	"dataplane_act",
-	"dataplane_query",
-	"session_snapshot",
-	"worktree_list",
-	// F37 (SPE-51555): semantic phase retrieval.
-	"phase_find",
-	// F5 (SPE-51533): the contradiction court.
-	"court_file",
-	"court_rule",
-	"court_cases",
-	// F2 (SPE-51528): programme blackboards.
-	"blackboard_post",
-	"blackboard_read",
-	"blackboard_close",
-	// F6 (SPE-51534): capability-aware routing.
-	"capability_route",
-	// F18 (SPE-51532): planning-doc co-editing.
-	"planning_section_write",
-	"planning_section_read",
-	// F21 (SPE-51539): phase-state checkpointing.
-	"graph_resume",
-	// F22 (SPE-51540): the FSM contract registry pipeline.
-	"fsm_contract_publish",
-	"fsm_contract_status",
-	// F34 (SPE-51552): multi-agent loop crews.
-	"crew_status",
-	"crew_declare",
-	// F23 (SPE-51541): lease fencing.
-	"graph_fence",
-	// F8 (SPE-51536): governed forgetting.
-	"memory_forget_plan",
-	"memory_forget_commit",
-	// F4 (SPE-51529): handoff acknowledgements.
-	"coord_handoff_ack",
-	// F12 (SPE-51530): binary artefacts.
-	"artefact_put",
-	"artefact_get",
-	"artefact_list",
-	// F16 (SPE-51531): cross-agent skill lending.
-	"skill_lend_grant",
-	"skill_lend_status",
-	"skill_borrow",
-	// F7 (SPE-51535): loop state as of a cut.
-	"graph_state_as_of",
-	// F13 (SPE-51525): session shadowing.
-	"session_shadow_grant",
-	"session_shadow_read",
-	// F11 (SPE-51524): agent messaging.
-	"steering_message",
-	"steering_mark_read",
-	"steering_receipts",
-	"steering_phase_queue",
-	"steering_phase_seam",
-	"steering_phase_list",
-	"steering_phase_cancel",
-	// F19 (SPE-51527): HTIL escalation.
-	"htil_escalate",
-	"htil_sweep",
-	// F15 (SPE-51526): subscription digests.
-	"memory_subscribe",
-	// F1 (SPE-51522): presence & attention.
-	"presence_publish",
-	"presence_who",
-	"worktree_report",
-	"corpus_status",
-	"corpus_ingest",
-	"cross_repo_fanout",
-	"cross_repo_status",
-	"cross_repo_compensate",
-	// REST routes, as `server.ts` audits them. A route audited under a tool's own name
-	// (`/memory` as `memory_write`) is covered by that name above and not repeated.
-	"brief",
-	"events",
-	"verify",
-	"drift",
-	"evidence",
-]);
+const KNOWN_TOOLS: ReadonlySet<string> = new Set(SERVED_TOOL_NAMES);
 
 /** The bounded form of a tool name, for a metric attribute. */
 export function toolLabel(tool: string): string {
@@ -979,7 +818,7 @@ export function toolLabel(tool: string): string {
  * Omit it from plaintext context even on denied batches; args stay canonical
  * and are still digested by the audit chain without storing their values.
  */
-const PRIVATE_LIVE_TARGET_TOOLS: Readonly<Record<string, true>> = {
+export const PRIVATE_LIVE_TARGET_TOOLS: Readonly<Record<string, true>> = {
 	docs_steering_session: true,
 	steering_session_heartbeat: true,
 	steering_session_close: true,
@@ -988,6 +827,15 @@ const PRIVATE_LIVE_TARGET_TOOLS: Readonly<Record<string, true>> = {
 	steering_acknowledge: true,
 	steering_wait: true,
 };
+
+function reportToolCall(observability: Pick<Observability, "onToolCall">, surface: Surface | null, call: McpToolCall, outcome: ToolTelemetryEvent["outcome"], latencyMs: number): void {
+	observability.onToolCall?.({ surface: surface ?? "unknown", tool: toolLabel(call.tool), outcome, latencyMs });
+}
+
+/** Reports calls refused before dispatch: none of them ran, so none has a latency. */
+export function reportDeniedToolCalls(observability: Pick<Observability, "onToolCall">, surface: Surface | null, calls: readonly McpToolCall[]): void {
+	for (const call of calls) reportToolCall(observability, surface, call, "denied", 0);
+}
 
 /**
  * Record each tool call, and report the ones that must not run.
@@ -1009,7 +857,7 @@ const PRIVATE_LIVE_TARGET_TOOLS: Readonly<Record<string, true>> = {
  * because an append-only chain is corrected by appending, never by editing.
  */
 export async function auditToolCalls(
-	observability: Pick<Observability, "audit" | "instruments" | "onAuditUnwritten">,
+	observability: Pick<Observability, "audit" | "instruments" | "onAuditUnwritten" | "onToolCall">,
 	surface: Surface | null,
 	calls: McpToolCall[],
 	transport: AuditTransport = "mcp",
@@ -1064,6 +912,8 @@ export async function auditToolCalls(
 			await batchNotDispatched(observability, transport, recorded);
 		}
 	}
+	// A batch is refused whole, so every call in it is denied, the ones recorded `allowed` too. REST routes are not tool calls.
+	if (denials.size > 0 && transport === "mcp") reportDeniedToolCalls(observability, surface, calls);
 	return { denials };
 }
 
@@ -1095,19 +945,28 @@ export function recordToolDispatch(observability: Pick<Observability, "instrumen
  * wall time rather than a split nobody timed. The sample is recorded whether or
  * not the dispatch threw: a failed tool still cost the caller its wait. The
  * error itself is never swallowed.
+ *
+ * Each call is also reported to `onToolCall`: `error` when the dispatch threw or `failed` says its reply was an error.
  */
 export async function measureToolDispatch<T>(
-	observability: Pick<Observability, "instruments">,
+	observability: Pick<Observability, "instruments" | "onToolCall">,
 	surface: Surface | null,
 	calls: McpToolCall[],
 	dispatch: () => Promise<T>,
+	failed?: (id: unknown) => boolean,
 ): Promise<T> {
 	const started = performance.now();
+	let threw = true;
 	try {
-		return await dispatch();
+		const result = await dispatch();
+		threw = false;
+		return result;
 	} finally {
 		const durationMs = performance.now() - started;
-		for (const call of calls) recordToolDispatch(observability, { surface: surface ?? "unknown", tool: call.tool, durationMs });
+		for (const call of calls) {
+			recordToolDispatch(observability, { surface: surface ?? "unknown", tool: call.tool, durationMs });
+			reportToolCall(observability, surface, call, threw || failed?.(call.id) === true ? "error" : "ok", durationMs);
+		}
 	}
 }
 
@@ -1216,6 +1075,9 @@ export function startRequestSpan(
 	const span = observability.tracer.startSpan(`${req.method ?? "GET"} ${route}`, {
 		kind: SPAN_KIND.server,
 		parent: traceparentOf(req),
+		// Health checks and scrapes were most of the trace store. Their spans, and the plane spans under them,
+		// are not traced; the request metrics still count them.
+		...(route === "/healthz" || route === "/metrics" ? { sampled: false } : {}),
 		attributes: {
 			"http.request.method": req.method ?? "GET",
 			"http.route": route,

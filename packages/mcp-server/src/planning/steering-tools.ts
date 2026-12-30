@@ -45,6 +45,7 @@ export const DOCS_SEARCH_INPUT = z.object({
  question: z.string().max(64000), datasets: z.array(z.string()).max(32).optional(), session_id: z.string().max(128).optional(),
  steering_session_id: z.string().regex(SESSION_ID_RE).optional(), session_binding: SESSION_BINDING_INPUT, repo_id: z.string().max(256).optional(),
  steering: z.string().max(16000).optional(), planning_hash: z.string().max(256).optional(), context: z.boolean().optional(),
+ graph: z.boolean().optional().describe("Also return `graph_context`: knowledge-graph entities and relations for the question (needs SUBSTRATE_DOCS_GRAPH=on)."),
 }).strict();
 export const STEERING_LIST_INPUT = z.object({ session_id: z.string().regex(SESSION_ID_RE), session_binding: SESSION_BINDING_INPUT }).strict();
 export type SteeringQueueInput = z.infer<typeof STEERING_QUEUE_INPUT>;
@@ -202,6 +203,8 @@ export interface SteeringWiring {
   * exactly as it was before the join existed.
   */
  readonly registryBinding?: ((sessionId: string) => Promise<SteeringBinding | null>) | undefined;
+ /** CDP-160-04: queued directives `steering_list` handed to `caller` for the session `owner` holds. */
+ readonly noteDelivered?: (caller: string | null, owner: string, sessionId: string, directives: readonly ListedSteeringDirective[]) => void;
 }
 export type SteeringWriteResult = { status: "queued"; directive_id: string; target_session_id: string; queued_at_ms: number; sequence?: number } | { status: "acknowledged"; directive_id: string; outcome: SteeringOutcome; confirmed: boolean; sequence?: number } | LiveCallFailure | { status: "refused"; error: SteeringError } | { status: "misconfigured"; errors: SteeringConfigError[] } | { status: "not-configured" };
 export interface ListedSteeringDirective { id: string; author_principal_id: string; priority: string; action: string; body: string; plan_ref: { phase: string; plan: string } | null; conflicts_with_active_plan: boolean; created_at_ms: number; state: "queued" | "acknowledged"; outcome: SteeringOutcome | null; confirmed: boolean; queued_at_ms: number; acknowledged_at_ms: number | null; reason: SteeringAckReason | null }
@@ -406,6 +409,7 @@ export async function listSteering(wiring: SteeringWiring, caller: SteeringCalle
    if (binding === null) return { status: "refused", error: { code: "registry-unavailable", attempts: 1, lastErrorCode: "registry-binding-missing" } };
   }
   await wiring.boundary.recheck(prepared);
+  wiring.noteDelivered?.(checked.access.caller.surface, checked.snapshot.ownerSurface, checked.access.sessionId, directives.filter(directive => directive.state === "queued"));
   if (binding === null) return { status: "listed", target_session_id: checked.access.sessionId, directives, session_state: { status: "held", state: checked.snapshot.session.state } };
   // ENH-008: an epoch that moved backwards since this wiring last listed the session is a conflict.
   const epochs = lastLeaseEpochs.get(wiring) ?? new Map<string, number>();

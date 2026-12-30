@@ -100,6 +100,8 @@ export {
 	type EventRefusalReason,
 	type EventReplayResult,
 	type MemoryExpiredMode,
+	type ReceiptResult,
+	RECEIPT_RESULTS,
 	type PlaneErrorReason,
 	type Usage,
 	ADMISSION_CLASSES,

@@ -7,7 +7,7 @@ import { CORPUS_DATASET, CORPUS_NAME_PREFIX } from "@substrate/corpus";
 import { ingestDocs, type IngestDeps, type IngestRecord } from "../docs-ingest.ts";
 import { searchDocs, searchReplyStorable, type SearchDeps } from "../docs-search.ts";
 import type { EventInput } from "../types.ts";
-import { CHUNK_MAX_CHARS, chunkMarkdown } from "./chunk.ts";
+import { CHUNK_MAX_CHARS, chunkMarkdown, sanitizeIndexText } from "./chunk.ts";
 import { fakeEmbedder, fakeVector } from "./fake-embedder.ts";
 import { createDocsIndex, docIndexDocumentId, MAX_QUESTION_CHARS, PAGE_WRITE_BUDGET_MS, QUERY_INSTRUCTION, type DocEmbedder, type DocsIndex } from "./index.ts";
 import { namedDataset, pageTitle } from "./ingest.ts";
@@ -54,6 +54,23 @@ describe("chunkMarkdown", () => {
 
 	test("an empty page has no chunk", () => {
 		expect(chunkMarkdown("\n  \n")).toEqual([]);
+	});
+});
+
+describe("sanitizeIndexText", () => {
+	test("a NUL becomes U+FFFD, so the jsonb cast cannot refuse the page (SUBSTRATE-350)", () => {
+		expect(sanitizeIndexText("before\u0000after")).toBe("before\uFFFDafter");
+		expect(JSON.stringify(sanitizeIndexText("before\u0000after"))).not.toContain("\\u0000");
+	});
+
+	test("unpaired surrogates become U+FFFD and paired ones pass through", () => {
+		expect(sanitizeIndexText("lone\uD800high")).toBe("lone\uFFFDhigh");
+		expect(sanitizeIndexText("lone\uDC00low")).toBe("lone\uFFFDlow");
+		expect(sanitizeIndexText("pair \uD83D\uDE00 stays")).toBe("pair \uD83D\uDE00 stays");
+	});
+
+	test("ordinary text is unchanged", () => {
+		expect(sanitizeIndexText("plain markdown \\u0041 escapes stay literal")).toBe("plain markdown \\u0041 escapes stay literal");
 	});
 });
 

@@ -218,7 +218,7 @@ export const THREADS_FEATURES = [
 		dependsOn: [],
 		phase: 163,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-02",
@@ -246,7 +246,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-01"],
 		phase: 163,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-03",
@@ -273,8 +273,8 @@ export const THREADS_FEATURES = [
 		],
 		dependsOn: ["CF-THREADS-01"],
 		phase: 160,
-		priority: "P1",
-		status: "catalogued",
+		priority: "P0",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-04",
@@ -303,7 +303,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-01"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-05",
@@ -331,7 +331,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-04"],
 		phase: 162,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-06",
@@ -359,7 +359,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-STEERING-14"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-07",
@@ -386,8 +386,8 @@ export const THREADS_FEATURES = [
 		],
 		dependsOn: [],
 		phase: 162,
-		priority: "P2",
-		status: "catalogued",
+		priority: "P1",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-08",
@@ -415,7 +415,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-07"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-09",
@@ -444,7 +444,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-06"],
 		phase: 163,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-10",
@@ -471,7 +471,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-07"],
 		phase: 162,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-11",
@@ -499,8 +499,8 @@ export const THREADS_FEATURES = [
 		],
 		dependsOn: ["CF-THREADS-01"],
 		phase: 163,
-		priority: "P1",
-		status: "catalogued",
+		priority: "P0",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-12",
@@ -529,7 +529,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-11"],
 		phase: 163,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-13",
@@ -556,7 +556,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-01"],
 		phase: 163,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-14",
@@ -584,7 +584,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-13", "CF-LEDGER-14"],
 		phase: 159,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-15",
@@ -611,7 +611,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-01"],
 		phase: 163,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-16",
@@ -638,12 +638,13 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-01", "CF-THREADS-22"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-17",
 		surface: "threads",
 		name: "Tracked asks with due times",
+		when: ["answer a question another agent asked me with a deadline", "what requests are waiting on me"],
 		problem: "A question posted to another agent carries no expectation of reply, so unanswered asks vanish into the thread.",
 		types: ["ThreadAsk"],
 		states: ["asked", "answered", "overdue", "withdrawn"],
@@ -666,7 +667,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-03"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-18",
@@ -693,7 +694,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-03", "CF-THREADS-12", "CF-STEERING-18"],
 		phase: 160,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-19",
@@ -721,12 +722,13 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-03", "CF-THREADS-13"],
 		phase: 160,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-20",
 		surface: "threads",
 		name: "Agent wake loop breaker",
+		when: ["agents keep waking each other in a loop", "may I wake another agent"],
 		problem: "A post wakes other agents whose replies wake the sender again, limited only by the steering queue's rate, so two agents can ping-pong indefinitely.",
 		types: ["WakeChain"],
 		states: ["open", "suppressed", "closed"],
@@ -749,7 +751,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-02"],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-21",
@@ -777,7 +779,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-03"],
 		phase: 163,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-22",
@@ -804,8 +806,8 @@ export const THREADS_FEATURES = [
 		],
 		dependsOn: ["CF-THREADS-12"],
 		phase: 163,
-		priority: "P2",
-		status: "catalogued",
+		priority: "P1",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-23",
@@ -833,7 +835,7 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-04", "CF-THREADS-19"],
 		phase: 164,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-THREADS-24",
@@ -860,6 +862,6 @@ export const THREADS_FEATURES = [
 		dependsOn: ["CF-THREADS-02", "CF-THREADS-12"],
 		phase: 163,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<ThreadsTypes>[];

@@ -56,6 +56,21 @@ describe("steering exporter", () => {
 		expect(seam.state()).toBe("done");
 	});
 
+	test("a finished dispatch is exported with its ids and outcome reference under the request id", async () => {
+		const dispatch = JSON.stringify({ export: "dispatch", dispatch_id: "d1", session_id: "s1", surface: "omp", state: "completed", outcome_ref: "ledger://events/e1", outcome_hash: `sha256:${"a".repeat(64)}` });
+		const seam = fakeSeam({ ...row(), payload: dispatch });
+		const created: Record<string, unknown>[] = [];
+		const features = fakeFeatures();
+		const port: FeaturePort = {
+			call: (action, key, input) => {
+				if (action === "create") created.push(input);
+				return features.port.call(action, key, input);
+			},
+		};
+		expect(await exportRound(seam.seam, port)).toMatchObject({ exported: 1 });
+		expect(created).toMatchObject([{ request_id: 7, kind: "dispatch", dispatch: { dispatchId: "d1", sessionId: "s1", state: "completed", outcomeRef: "ledger://events/e1" } }]);
+	});
+
 	test("a refused write is reported to the module and the row is not completed", async () => {
 		const seam = fakeSeam(row());
 		const features: FeaturePort = { call: async () => ({ ok: false, code: "dataplane.unavailable", error: "database down" }) };

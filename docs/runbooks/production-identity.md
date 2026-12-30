@@ -126,6 +126,7 @@ two cannot drift.
 | `hermes-eng-board` | `hermes` | external note: not wired and its own surface name is fixed in its own repo | `not-installed` | not wired |
 | `skill-autonomy` | `grok-build` | external note: not wired and out of scope for this phase | `not-installed` | not wired |
 | `claude-duet` | `duet` | external note: Claude Duet tasks read the owner-only token file written by infra/vps/enable-duet.sh | `not-installed` | a live session opened under surface duet |
+| `delta-runner` | `delta` | external note: the Delta runner waker reads the root-only credential written by infra/vps/enable-delta-runner.sh | `dormant:172` | installed (runner, waker and root-only credential in place); no session opened and serving gated off until the restoring phase |
 
 <!-- identity-clients:end -->
 

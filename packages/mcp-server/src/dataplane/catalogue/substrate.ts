@@ -124,7 +124,7 @@ export const SUBSTRATE_FEATURES = [
 		dependsOn: [],
 		phase: 156,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SUBSTRATE-02",
@@ -148,7 +148,7 @@ export const SUBSTRATE_FEATURES = [
 		dependsOn: ["CF-SUBSTRATE-03"],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SUBSTRATE-03",
@@ -172,7 +172,7 @@ export const SUBSTRATE_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SUBSTRATE-04",
@@ -196,7 +196,7 @@ export const SUBSTRATE_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SUBSTRATE-05",
@@ -220,7 +220,7 @@ export const SUBSTRATE_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SUBSTRATE-06",
@@ -244,7 +244,7 @@ export const SUBSTRATE_FEATURES = [
 		dependsOn: [],
 		phase: 158,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SUBSTRATE-07",
@@ -268,7 +268,7 @@ export const SUBSTRATE_FEATURES = [
 		dependsOn: ["CF-SUBSTRATE-06"],
 		phase: 161,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SUBSTRATE-08",
@@ -292,7 +292,7 @@ export const SUBSTRATE_FEATURES = [
 		dependsOn: ["CF-SUBSTRATE-01"],
 		phase: 156,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SUBSTRATE-09",
@@ -315,8 +315,8 @@ export const SUBSTRATE_FEATURES = [
 		],
 		dependsOn: [],
 		phase: 161,
-		priority: "P1",
-		status: "catalogued",
+		priority: "P0",
+		status: "built",
 	},
 	{
 		id: "CF-SUBSTRATE-10",
@@ -340,7 +340,7 @@ export const SUBSTRATE_FEATURES = [
 		dependsOn: [],
 		phase: 159,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SUBSTRATE-11",
@@ -364,7 +364,7 @@ export const SUBSTRATE_FEATURES = [
 		dependsOn: ["CF-SUBSTRATE-01"],
 		phase: 156,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SUBSTRATE-12",
@@ -388,6 +388,6 @@ export const SUBSTRATE_FEATURES = [
 		dependsOn: [],
 		phase: 156,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<SubstrateTypes>[];

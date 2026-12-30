@@ -41,18 +41,18 @@ const ids = (argv: string[]): string[] => {
 describe("parseArgs", () => {
 	test("defaults select the seven gate steps and leave the audit out", () => {
 		expect(options([])).toEqual({ audit: false, only: null, skip: [], keepGoing: false, list: false, help: false });
-		expect(ids([])).toEqual(["install", "types", "lint", "tests", "spacetime", "python", "locks"]);
+		expect(ids([])).toEqual(["install", "types", "lint", "tests", "spacetime", "live-board", "python", "locks"]);
 	});
 
 	test("--audit appends the audit; --only names exactly the steps asked for, in gate order", () => {
-		expect(ids(["--audit"])).toEqual(["install", "types", "lint", "tests", "spacetime", "python", "locks", "audit"]);
+		expect(ids(["--audit"])).toEqual(["install", "types", "lint", "tests", "spacetime", "live-board", "python", "locks", "audit"]);
 		expect(ids(["--only", "locks,types"])).toEqual(["types", "locks"]);
 		expect(ids(["--only=audit"])).toEqual(["audit"]);
 	});
 
 	test("--skip removes steps, repeats accumulate, and --only plus --skip compose", () => {
-		expect(ids(["--skip", "install"])).toEqual(["types", "lint", "tests", "spacetime", "python", "locks"]);
-		expect(ids(["--skip=install", "--skip", "tests"])).toEqual(["types", "lint", "spacetime", "python", "locks"]);
+		expect(ids(["--skip", "install"])).toEqual(["types", "lint", "tests", "spacetime", "live-board", "python", "locks"]);
+		expect(ids(["--skip=install", "--skip", "tests"])).toEqual(["types", "lint", "spacetime", "live-board", "python", "locks"]);
 		expect(ids(["--only", "types,tests", "--skip", "tests"])).toEqual(["types"]);
 	});
 
@@ -213,9 +213,9 @@ describe("main", () => {
 		const { result, written } = await quietly(() => main([], { run, env: allGates }));
 
 		expect(result).toBe(0);
-		expect(ran).toEqual(["install", "types", "lint", "tests", "spacetime", "python", "locks"]);
+		expect(ran).toEqual(["install", "types", "lint", "tests", "spacetime", "live-board", "python", "locks"]);
 		expect(written).toContain("ok   Test suite (0.0s): 12 pass, 3 skip, 0 fail");
-		expect(written).toContain("[verify] pass: install, types, lint, tests, spacetime, python, locks");
+		expect(written).toContain("[verify] pass: install, types, lint, tests, spacetime, live-board, python, locks");
 		expect(written).not.toContain("FAIL");
 		expect(written).not.toContain("note");
 	});
@@ -247,7 +247,7 @@ describe("main", () => {
 		const { result, written } = await quietly(() => main(["--keep-going"], { run }));
 
 		expect(result).toBe(1);
-		expect(ran).toEqual(["install", "types", "lint", "tests", "spacetime", "python", "locks"]);
+		expect(ran).toEqual(["install", "types", "lint", "tests", "spacetime", "live-board", "python", "locks"]);
 		expect(written).toContain("[verify] FAIL: Typecheck, Repo locks");
 	});
 
@@ -262,11 +262,11 @@ describe("main", () => {
 	test("--audit adds the audit step and --skip leaves one out", async () => {
 		const audited = fakeRun();
 		await quietly(() => main(["--audit"], { run: audited.run }));
-		expect(audited.ran).toEqual(["install", "types", "lint", "tests", "spacetime", "python", "locks", "audit"]);
+		expect(audited.ran).toEqual(["install", "types", "lint", "tests", "spacetime", "live-board", "python", "locks", "audit"]);
 
 		const skipped = fakeRun();
 		await quietly(() => main(["--skip", "install,tests"], { run: skipped.run }));
-		expect(skipped.ran).toEqual(["types", "lint", "spacetime", "python", "locks"]);
+		expect(skipped.ran).toEqual(["types", "lint", "spacetime", "live-board", "python", "locks"]);
 	});
 
 	test("skipped live tests are noted with the unset gates, unless every gate is set (blank counts as unset)", async () => {
@@ -308,7 +308,7 @@ describe("the gate matches the CI workflow", () => {
 	});
 
 	test("the boot-gate job is report-only, opt-in on its own variable, and runs only the install and `bun run gate:boot`", () => {
-		const job = between("boot-gate");
+		const job = between("boot-gate", "live-stores");
 		// The harness refuses a checkout without node_modules, so the install is a prerequisite, not part of the gate.
 		expect(runLines(job)).toEqual(["bun install --frozen-lockfile", "bun run gate:boot"]);
 		expect(job).toMatch(/^ {4}continue-on-error: true$/m);
@@ -336,6 +336,7 @@ describe("the gate matches the CI workflow", () => {
 			verify: `vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
 			"dependency-audit": "vars.CI_ENABLED == 'true' && github.event_name != 'pull_request'",
 			"boot-gate": `vars.CI_ENABLED == 'true' && vars.BOOT_GATE == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
+			"live-stores": `vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
 		};
 		const jobsSection = workflow.slice(workflow.indexOf("\njobs:\n"));
 		const ids = [...jobsSection.matchAll(/^ {2}([a-z][a-z-]*):$/gm)].map((match) => match[1] as string);

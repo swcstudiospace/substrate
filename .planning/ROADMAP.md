@@ -27,7 +27,8 @@
 - 🚧 **v1.19 XFD cross-resource data & event fabric (Phases 129–138, PROPOSED 2026-12-21 — HITL Q1 and Q7 answered 2026-12-21: Linear spectrumwebco (SWC) parent SWC-670, phases SWC-671…SWC-680, features SWC-681…SWC-727 for XFD-01…XFD-47; merge at Muse 5/5 with green CI per `AGENTS.md`. Q2–Q6 and Q8 open.)** Audit (re-scored 2026-12-24): `gaps_found`, see [v1.19-MILESTONE-AUDIT.md](v1.19-MILESTONE-AUDIT.md) (implemented and statically verified: 68 satisfied, 14 gaps, 18 parked; phases 130–133, 135 and 137 not deployed; not completed). — 100 features XFD-01…XFD-100: NATS JetStream + outbox hardening, Apache Iceberg over Cloudflare R2, hosted TimescaleDB/DragonflyDB/Databend/SpacetimeDB placement (derived-only-to-cloud default), OpenTelemetry + Apache Superset, scoped UI-only XState (core FSM stays F22), Qdrant/Redpanda/ClickHouse live promotion incl. NF21 completion plus Solana devnet ledger events (anchoring stopped after 2026-11-28), MF16 Nexus exact-read decision, security/cost governance, Greptile-5/5-path delivery gates. Catalogue: [issue-programming/cross-resource-fabric-100.md](issue-programming/cross-resource-fabric-100.md) · audit/archive of v1.17 (MF16) and v1.18 (NF21) remain held pending XFD-71/XFD-61 or owner override. Phase 129 (event backbone, XFD-01…10) delivered 2026-12-21: `.planning/phases/129-xfd-event-backbone/SUMMARY.md`.
 - 🚧 **v1.20 Huddle Continuum and operator programme (Phases 139–144 plus unnumbered programme items, opened 2026-12-24)**: in progress; nothing is verified or complete. Huddle plan: [milestones/v1.20-huddle-continuum.md](milestones/v1.20-huddle-continuum.md). See "v1.20" below.
 - 🚧 **v1.21 New-host parity (Phases 145–151, opened 2026-12-27)**: status line, plane health, live steering and deploy safety after the host migration. Plan and Linear map: [milestones/v1.21-host-parity.md](milestones/v1.21-host-parity.md).
-- 🚧 **v1.23 Continuum data plane v2 (Phases 156–166, opened 2026-12-28)**: tool-call receipts, three-level memory banks, context windows, hypertables and statecharts; foundations plus pilot. Plan: [milestones/v1.23-continuum-dataplane.md](milestones/v1.23-continuum-dataplane.md).
+- 🚧 **v1.23 Continuum data plane v2 (Phases 156–166, opened 2026-12-28)**: tool-call receipts, three-level memory banks, context windows, hypertables, statecharts, live state, lakehouse and the 400-feature catalogue. All eleven phases are built (gap closure 2026-12-29); every VERIFICATION reads `human_needed` on owner steps, so the milestone is not complete. Plan: [milestones/v1.23-continuum-dataplane.md](milestones/v1.23-continuum-dataplane.md).
+- ✅ **v1.24 Consolidated data mesh (Phases 167–171, opened 2026-12-29; completed 2026-12-30)**: ClickHouse and Redpanda tuning with a memory-fabric Superset dashboard, tool-call telemetry, `context_peek`, presence work boards with drift steering, tool nudges, dataset ownership and v1.23 debt. All five phases verified passed (170 and 171 live; 167–169 on the owner's reported owner checks of 2026-12-30). Audit: [milestones/v1.24-MILESTONE-AUDIT.md](milestones/v1.24-MILESTONE-AUDIT.md). Archive: [milestones/v1.24-ROADMAP.md](milestones/v1.24-ROADMAP.md) · phases: `milestones/v1.24-phases/`. Plan: [milestones/v1.24-consolidated-data-mesh.md](milestones/v1.24-consolidated-data-mesh.md).
 
 <details>
 <summary>⚠️ v1.0 build plan (Phases 0-6, with 0.5) — CLOSED 2026-10-01 with known gaps</summary>
@@ -1667,20 +1668,38 @@ Plans:
 
 ## v1.23 Continuum data plane v2 (Phases 156–166)
 
-Requirement ids `CDP-<phase>-NN`. This run pilots 156, 157, 158, 160, the hypertable part of 161 and the Swarm and
-Ultrathink charts of 162; nothing is verified yet.
+Requirement ids `CDP-<phase>-NN`. The 2026-12-28 run piloted 156, 157, 158, 160, the hypertable part of 161 and the Swarm
+and Ultrathink charts of 162, and built the 400-feature catalogue (165, 166); gap closure on 2026-12-29 built the rest.
+Every phase reads `human_needed`: what is open is owner steps, and the phases' own features are not verified live.
+Merged: substrate#652, #658, #660, #662, #663, realm#497, substrate#661 (153bc0b4, deployed), ultrathink #705 (57622155)
+and gsd-pstack #281 (f6323a40); #662 and #663 are deployed. Other gap-closure and adapter pull requests: substrate #665
+(merged a3ca0bec and deployed 2026-12-29), agent-realm #498 (merged 59b9bd6d), swarm#276 (open, stacked on swarm#275, which another session is still
+landing). substrate#661 (ADR 0034) replaced the EXPchain leg of phase 159 with SP1 proofs of hourly roots on Solana
+devnet. The data plane is on for all surfaces in production since 2026-12-29.
 
-- [ ] Phase 156: [Data contracts and capture spine](phases/156-data-contracts-capture-spine/CONTEXT.md)
-- [ ] Phase 157: [Hindsight three-level memory banks](phases/157-hindsight-three-level-memory-banks/CONTEXT.md)
-- [ ] Phase 158: [Harness and member tool-call capture](phases/158-harness-member-tool-call-capture/CONTEXT.md)
-- [ ] Phase 159: [Dual-chain anchoring and proofs](phases/159-dual-chain-anchoring-proofs/CONTEXT.md)
-- [ ] Phase 160: [Agent context windows](phases/160-agent-context-windows/CONTEXT.md)
-- [ ] Phase 161: [Hypertables, JetStream and telemetry](phases/161-hypertables-jetstream-telemetry/CONTEXT.md)
-- [ ] Phase 162: [Statecharts and actors](phases/162-statecharts-actors/CONTEXT.md)
-- [ ] Phase 163: [SpacetimeDB live state](phases/163-spacetimedb-live-state/CONTEXT.md)
-- [ ] Phase 164: [Lakehouse, analytics and tracing](phases/164-lakehouse-analytics-tracing/CONTEXT.md)
-- [ ] Phase 165: [Catalogue delivery waves](phases/165-catalogue-delivery-waves/CONTEXT.md) (all 200 built behind `SUBSTRATE_DATAPLANE`, off; not live-verified: [165-01-SUMMARY](phases/165-catalogue-delivery-waves/165-01-SUMMARY.md))
-- [ ] Phase 166: [Substrate subsystem enhancements](phases/166-substrate-subsystem-enhancements/CONTEXT.md) (the second 200 built behind `SUBSTRATE_DATAPLANE`, off: [166-01-SUMMARY](phases/166-substrate-subsystem-enhancements/166-01-SUMMARY.md))
+- [ ] Phase 156: [Data contracts and capture spine](phases/156-data-contracts-capture-spine/CONTEXT.md) ([human_needed](phases/156-data-contracts-capture-spine/156-VERIFICATION.md), 5/5)
+- [ ] Phase 157: [Hindsight three-level memory banks](phases/157-hindsight-three-level-memory-banks/CONTEXT.md) ([human_needed](phases/157-hindsight-three-level-memory-banks/157-VERIFICATION.md), 6/6; lane lessons stay agent-private by decision)
+- [ ] Phase 158: [Harness and member tool-call capture](phases/158-harness-member-tool-call-capture/CONTEXT.md) ([human_needed](phases/158-harness-member-tool-call-capture/158-VERIFICATION.md), 6/6; sibling adapters in flight)
+- [ ] Phase 159: [Dual-chain anchoring and proofs](phases/159-dual-chain-anchoring-proofs/CONTEXT.md) ([human_needed](phases/159-dual-chain-anchoring-proofs/159-VERIFICATION.md), 5/5; ZK spike measured offline; EXPchain leg replaced by ADR 0034)
+- [ ] Phase 160: [Agent context windows](phases/160-agent-context-windows/CONTEXT.md) ([human_needed](phases/160-agent-context-windows/160-VERIFICATION.md), 5/5)
+- [ ] Phase 161: [Hypertables, JetStream and telemetry](phases/161-hypertables-jetstream-telemetry/CONTEXT.md) ([human_needed](phases/161-hypertables-jetstream-telemetry/161-VERIFICATION.md), 6/6)
+- [ ] Phase 162: [Statecharts and actors](phases/162-statecharts-actors/CONTEXT.md) ([human_needed](phases/162-statecharts-actors/162-VERIFICATION.md), 5/5; shadow code in sibling pull requests)
+- [ ] Phase 163: [SpacetimeDB live state](phases/163-spacetimedb-live-state/CONTEXT.md) ([human_needed](phases/163-spacetimedb-live-state/163-VERIFICATION.md), 4/4; module publishes open)
+- [ ] Phase 164: [Lakehouse, analytics and tracing](phases/164-lakehouse-analytics-tracing/CONTEXT.md) ([human_needed](phases/164-lakehouse-analytics-tracing/164-VERIFICATION.md), 4/4)
+- [ ] Phase 165: [Catalogue delivery waves](phases/165-catalogue-delivery-waves/CONTEXT.md) ([human_needed](phases/165-catalogue-delivery-waves/165-VERIFICATION.md), 4/4; [165-01-SUMMARY](phases/165-catalogue-delivery-waves/165-01-SUMMARY.md))
+- [ ] Phase 166: [Substrate subsystem enhancements](phases/166-substrate-subsystem-enhancements/CONTEXT.md) ([human_needed](phases/166-substrate-subsystem-enhancements/166-VERIFICATION.md), 4/4; [166-01-SUMMARY](phases/166-substrate-subsystem-enhancements/166-01-SUMMARY.md))
+
+## v1.24 Consolidated data mesh (Phases 167–171)
+
+Requirement ids `DM-167-NN`, `AW-168-NN`, `NG-169-NN`, `MS-170-NN`, `BD-171-NN`. Built and verified 2026-12-29 (substrate#680)
+and applied live the same day; completed 2026-12-30. Phases 170 and 171 passed live; 167–169 passed on the owner's
+reported owner checks of 2026-12-30 (records and gaps in the phase VERIFICATION files). Audit: [v1.24-MILESTONE-AUDIT.md](milestones/v1.24-MILESTONE-AUDIT.md).
+
+- [x] Phase 167: [Optimise ClickHouse and Redpanda; memory-fabric dashboard](milestones/v1.24-phases/167-optimise-telemetry-stores/CONTEXT.md) ([passed](milestones/v1.24-phases/167-optimise-telemetry-stores/167-VERIFICATION.md), 5/5; [167-01-SUMMARY](milestones/v1.24-phases/167-optimise-telemetry-stores/167-01-SUMMARY.md))
+- [x] Phase 168: [Agent awareness](milestones/v1.24-phases/168-agent-awareness/CONTEXT.md) ([passed](milestones/v1.24-phases/168-agent-awareness/168-VERIFICATION.md), 4/4; [168-01-SUMMARY](milestones/v1.24-phases/168-agent-awareness/168-01-SUMMARY.md))
+- [x] Phase 169: [Tool nudges into sessions](milestones/v1.24-phases/169-tool-nudges/CONTEXT.md) ([passed](milestones/v1.24-phases/169-tool-nudges/169-VERIFICATION.md), 4/4; [169-01-SUMMARY](milestones/v1.24-phases/169-tool-nudges/169-01-SUMMARY.md))
+- [x] Phase 170: [Data mesh registry and Continuum rules](milestones/v1.24-phases/170-data-mesh-registry/CONTEXT.md) ([passed](milestones/v1.24-phases/170-data-mesh-registry/170-VERIFICATION.md), 2/2; [170-01-SUMMARY](milestones/v1.24-phases/170-data-mesh-registry/170-01-SUMMARY.md))
+- [x] Phase 171: [Backlog debt from v1.23](milestones/v1.24-phases/171-v123-backlog-debt/CONTEXT.md) ([passed](milestones/v1.24-phases/171-v123-backlog-debt/171-VERIFICATION.md), 3/3; [171-01-SUMMARY](milestones/v1.24-phases/171-v123-backlog-debt/171-01-SUMMARY.md))
 
 ## Progress
 
@@ -1803,3 +1822,19 @@ Ultrathink charts of 162; nothing is verified yet.
 | 136. Memory fabric recall | v1.19 | 0/0 | Merged (PRs #457, #492, #493); gaps_found 7/10; partly deployed | - |
 | 137. Security, governance, cost | v1.19 | 0/0 | Merged (PRs #458, #491); gaps_found 1/10; not deployed | - |
 | 138. Quality gates | v1.19 | 0/0 | Merged (PRs #459, #491); human_needed 8/10; deployed | - |
+| 156. Data contracts and capture spine | v1.23 | 0/0 | Built (#652, #665); human_needed 5/5 | - |
+| 157. Hindsight three-level memory banks | v1.23 | 0/0 | Built (#652); human_needed 6/6 (lane lessons private by decision) | - |
+| 158. Harness and member tool-call capture | v1.23 | 0/0 | Built (#652, #665, swarm#276, #705, #498, #281); human_needed 6/6 | - |
+| 159. Dual-chain anchoring and proofs | v1.23 | 0/0 | Built (#652, #658, #665); EXPchain leg replaced (#661, ADR 0034); human_needed 5/5 | - |
+| 160. Agent context windows | v1.23 | 0/0 | Built (#652, #665); human_needed 5/5 | - |
+| 161. Hypertables, JetStream and telemetry | v1.23 | 0/0 | Built (#652, #665); human_needed 6/6 | - |
+| 162. Statecharts and actors | v1.23 | 0/0 | Built (swarm#268, ultrathink#696, swarm#276, #705); human_needed 5/5 | - |
+| 163. SpacetimeDB live state | v1.23 | 0/0 | Built (#658, #665); human_needed 4/4 | - |
+| 164. Lakehouse, analytics and tracing | v1.23 | 0/0 | Built (#658, #665); human_needed 4/4 | - |
+| 165. Catalogue delivery waves | v1.23 | 1/1 | Built (#658, #663, #665); human_needed 4/4 | - |
+| 166. Substrate subsystem enhancements | v1.23 | 1/1 | Built (#660, #662); human_needed 4/4 | - |
+| 167. Optimise ClickHouse and Redpanda; memory-fabric dashboard | v1.24 | 1/1 | Built (#680); passed 5/5 (owner check reported 2026-12-30) | 2026-12-30 |
+| 168. Agent awareness | v1.24 | 1/1 | Built (#680); passed 4/4 (owner checks reported 2026-12-30) | 2026-12-30 |
+| 169. Tool nudges into sessions | v1.24 | 1/1 | Built (#680); passed 4/4 (owner check reported 2026-12-30) | 2026-12-30 |
+| 170. Data mesh registry and Continuum rules | v1.24 | 1/1 | Built (#680); passed 2/2, live | 2026-12-29 |
+| 171. Backlog debt from v1.23 | v1.24 | 1/1 | Built (#680); passed 3/3, live | 2026-12-30 |

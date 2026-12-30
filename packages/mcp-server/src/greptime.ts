@@ -531,7 +531,7 @@ export interface AndaWriteJournalRow {
 	surface: string;
 	/** The caller's session where the write path knows one; empty when it does not. */
 	session: string;
-	/** The port method: `observe`, `revise`, `forget`, `maintain` or `executeKip`. */
+	/** The port method: `observe`, `revise`, `forget` or `executeKip`. */
 	method: string;
 	space: string;
 	/** `write` for a mutating call (an executeKip with a write verb included); `unclassified` for an executeKip whose verb is neither a known read nor a known write. */
@@ -602,6 +602,62 @@ export interface EvmAnchorRow {
 	from_block: number;
 	block_number: number | null;
 	anchored_at: string;
+}
+
+/**
+ * One row of `anchors_zk` (SUBSTRATE_ZK_PROOF): the SP1 Groth16 proof of one anchored hour's root. Written with an empty
+ * `tx_sig` before the send, so a failed send does not prove again, then replaced (same hour) once the signature is known.
+ */
+export interface ZkAnchorRow {
+	period_start: string;
+	root: string;
+	event_count: number;
+	program_id: string;
+	/** Lowercase hex, no prefix. */
+	proof: string;
+	prover: string;
+	tx_sig: string;
+	prove_ms: number;
+	proved_at: string;
+}
+
+const ZK_ANCHOR_COLUMNS = `"period_start", "root", "event_count", "program_id", "proof", "prover", "tx_sig", "prove_ms", "proved_at"`;
+
+function parseZkAnchorRow(row: Record<string, unknown>): ZkAnchorRow {
+	return {
+		period_start: isoTime(row.period_start),
+		root: String(row.root),
+		event_count: Number(row.event_count),
+		program_id: String(row.program_id),
+		proof: String(row.proof),
+		prover: String(row.prover),
+		tx_sig: String(row.tx_sig ?? ""),
+		prove_ms: Number(row.prove_ms),
+		proved_at: isoTime(row.proved_at),
+	};
+}
+
+/** One row of `anchors_soon` (SUBSTRATE_SOON_ANCHOR): one hour's memo on the operator-run SOON chain with this genesis. */
+export interface SoonAnchorRow {
+	period_start: string;
+	genesis: string;
+	memo: string;
+	tx_sig: string;
+	signer: string;
+	anchored_at: string;
+}
+
+const SOON_ANCHOR_COLUMNS = `"period_start", "genesis", "memo", "tx_sig", "signer", "anchored_at"`;
+
+function parseSoonAnchorRow(row: Record<string, unknown>): SoonAnchorRow {
+	return {
+		period_start: isoTime(row.period_start),
+		genesis: String(row.genesis),
+		memo: String(row.memo),
+		tx_sig: String(row.tx_sig),
+		signer: String(row.signer),
+		anchored_at: isoTime(row.anchored_at),
+	};
 }
 
 const EVM_ANCHOR_COLUMNS = `"period_start", "chain_id", "memo", "tx_hash", "sender", "nonce", "from_block", "block_number", "anchored_at"`;
@@ -1856,6 +1912,16 @@ export class GreptimeClient {
 		);
 	}
 
+	/** One page of the graph ids holding a `loop.transition` since `sinceMs`, in id order after `after`. */
+	async loopTransitionGraphs(sinceMs: number, after: string, limit = 200): Promise<string[]> {
+		await this.probeDialect().catch(() => undefined);
+		const rows = await this.sql(
+			`SELECT DISTINCT "graph_id" FROM "agent_events" WHERE "ts" >= ${this.q(new Date(sinceMs).toISOString())} AND "graph_id" > ${this.q(after)}` +
+				` AND "payload" LIKE ${this.q('%"action":"loop.transition"%')} ORDER BY "graph_id" LIMIT ${queryLimit(limit)}`,
+		);
+		return rows.map((row) => String(row["graph_id"]));
+	}
+
 	/**
 	 * The ingest-order position of one event, from a stream cursor's event id: its
 	 * first ingest record (D27-10). Null when the id names no event — a cursor
@@ -2217,6 +2283,75 @@ export class GreptimeClient {
 		await this.sql(
 			`INSERT INTO "anchors_evm" (${EVM_ANCHOR_COLUMNS}) VALUES (${v(row.period_start)}, ${v(row.chain_id)}, ${v(row.memo)}, ${v(row.tx_hash)}, ` +
 				`${v(row.sender)}, ${v(row.nonce)}, ${v(row.from_block)}, ${v(row.block_number)}, ${v(row.anchored_at)})`,
+		);
+	}
+
+	/** Created on first use, like `anchors_evm`, so a deployment with SUBSTRATE_ZK_PROOF off has no such table. One row per hour. */
+	async ensureZkAnchorsTable(): Promise<void> {
+		await this.sql(
+			`CREATE TABLE IF NOT EXISTS "anchors_zk" ("period_start" TIMESTAMP TIME INDEX, "root" STRING, "event_count" BIGINT, "program_id" STRING, "proof" STRING, "prover" STRING, "tx_sig" STRING, "prove_ms" BIGINT, "proved_at" TIMESTAMP)`,
+		);
+	}
+
+	/** Proof rows for the hours in `[windowStartMs, windowEndMs)`; none while the table does not exist. */
+	async zkAnchorsBetween(windowStartMs: number, windowEndMs: number): Promise<ZkAnchorRow[]> {
+		const at = (ms: number): string => this.q(new Date(ms).toISOString());
+		return this.readZkAnchors(`"period_start" >= ${at(windowStartMs)} AND "period_start" < ${at(windowEndMs)}`);
+	}
+
+	async zkAnchorForPeriod(periodStartMs: number): Promise<ZkAnchorRow | null> {
+		const rows = await this.readZkAnchors(`"period_start" = ${this.q(new Date(periodStartMs).toISOString())}`);
+		return rows[0] ?? null;
+	}
+
+	private async readZkAnchors(where: string): Promise<ZkAnchorRow[]> {
+		try {
+			return (await this.sql(`SELECT ${ZK_ANCHOR_COLUMNS} FROM "anchors_zk" WHERE ${where} ORDER BY "period_start" ASC`)).map(parseZkAnchorRow);
+		} catch (cause) {
+			if (cause instanceof GreptimeError && !(cause instanceof GreptimeUnavailable) && cause.missingTable) return [];
+			throw cause;
+		}
+	}
+
+	async insertZkAnchor(row: ZkAnchorRow): Promise<void> {
+		const v = (value: string | number): string => this.q(value);
+		await this.sql(
+			`INSERT INTO "anchors_zk" (${ZK_ANCHOR_COLUMNS}) VALUES (${v(row.period_start)}, ${v(row.root)}, ${v(row.event_count)}, ${v(row.program_id)}, ` +
+				`${v(row.proof)}, ${v(row.prover)}, ${v(row.tx_sig)}, ${v(row.prove_ms)}, ${v(row.proved_at)})`,
+		);
+	}
+
+	/** Created on first use. One row per (`genesis`, `period_start`): a reset SOON chain starts a fresh series. */
+	async ensureSoonAnchorsTable(): Promise<void> {
+		await this.sql(
+			`CREATE TABLE IF NOT EXISTS "anchors_soon" ("period_start" TIMESTAMP TIME INDEX, "genesis" STRING, "memo" STRING, "tx_sig" STRING, "signer" STRING, "anchored_at" TIMESTAMP, PRIMARY KEY ("genesis"))`,
+		);
+	}
+
+	/** One SOON chain's rows for the hours in `[windowStartMs, windowEndMs)`; none while the table does not exist. */
+	async soonAnchorsBetween(windowStartMs: number, windowEndMs: number, genesis: string): Promise<SoonAnchorRow[]> {
+		const at = (ms: number): string => this.q(new Date(ms).toISOString());
+		return this.readSoonAnchors(`"period_start" >= ${at(windowStartMs)} AND "period_start" < ${at(windowEndMs)} AND "genesis" = ${this.q(genesis)}`);
+	}
+
+	async soonAnchorForPeriod(periodStartMs: number, genesis: string): Promise<SoonAnchorRow | null> {
+		const rows = await this.readSoonAnchors(`"period_start" = ${this.q(new Date(periodStartMs).toISOString())} AND "genesis" = ${this.q(genesis)}`);
+		return rows[0] ?? null;
+	}
+
+	private async readSoonAnchors(where: string): Promise<SoonAnchorRow[]> {
+		try {
+			return (await this.sql(`SELECT ${SOON_ANCHOR_COLUMNS} FROM "anchors_soon" WHERE ${where} ORDER BY "period_start" ASC`)).map(parseSoonAnchorRow);
+		} catch (cause) {
+			if (cause instanceof GreptimeError && !(cause instanceof GreptimeUnavailable) && cause.missingTable) return [];
+			throw cause;
+		}
+	}
+
+	async insertSoonAnchor(row: SoonAnchorRow): Promise<void> {
+		const v = (value: string): string => this.q(value);
+		await this.sql(
+			`INSERT INTO "anchors_soon" (${SOON_ANCHOR_COLUMNS}) VALUES (${v(row.period_start)}, ${v(row.genesis)}, ${v(row.memo)}, ${v(row.tx_sig)}, ${v(row.signer)}, ${v(row.anchored_at)})`,
 		);
 	}
 

@@ -267,7 +267,7 @@ export const IDENTITY_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-02",
@@ -291,7 +291,7 @@ export const IDENTITY_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-03",
@@ -314,8 +314,8 @@ export const IDENTITY_FEATURES = [
 		],
 		dependsOn: ["CF-IDENTITY-02", "CF-IDENTITY-04"],
 		phase: 166,
-		priority: "P1",
-		status: "catalogued",
+		priority: "P0",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-04",
@@ -338,8 +338,8 @@ export const IDENTITY_FEATURES = [
 		],
 		dependsOn: [],
 		phase: 166,
-		priority: "P1",
-		status: "catalogued",
+		priority: "P0",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-05",
@@ -362,7 +362,7 @@ export const IDENTITY_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-06",
@@ -386,7 +386,7 @@ export const IDENTITY_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-07",
@@ -410,7 +410,7 @@ export const IDENTITY_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-08",
@@ -433,7 +433,7 @@ export const IDENTITY_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-09",
@@ -457,7 +457,7 @@ export const IDENTITY_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-10",
@@ -481,7 +481,7 @@ export const IDENTITY_FEATURES = [
 		dependsOn: ["CF-IDENTITY-02", "CF-MEMORY-10", "CF-MEMORY-11"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-11",
@@ -505,7 +505,7 @@ export const IDENTITY_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-12",
@@ -529,7 +529,7 @@ export const IDENTITY_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-13",
@@ -552,12 +552,13 @@ export const IDENTITY_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-14",
 		surface: "identity",
 		name: "Credential exposure incident tracking",
+		when: ["a secret or token was leaked or printed"],
 		problem: "A detected secret yields a silent rewrite or at most a defect note from an off-by-default gate, so nothing assigns an owner or confirms the leaked credential was rotated.",
 		types: ["IdentityCredentialExposure", "IdentityExposureResolution"],
 		states: ["open", "acknowledged", "resolving", "resolved", "dismissed"],
@@ -576,7 +577,7 @@ export const IDENTITY_FEATURES = [
 		dependsOn: ["CF-IDENTITY-02", "CF-IDENTITY-03"],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-15",
@@ -600,7 +601,7 @@ export const IDENTITY_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-IDENTITY-16",
@@ -624,6 +625,6 @@ export const IDENTITY_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<IdentityTypes>[];

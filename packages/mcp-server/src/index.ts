@@ -342,8 +342,13 @@ const SHUTDOWN_EVENT_MS = 5_000;
 /** How long in-flight planning transition records may take before shutdown stops waiting for them. */
 const SHUTDOWN_TRANSITION_MS = 5000;
 
+let shuttingDown = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
 	process.on(signal, () => {
+		// A repeated signal must not start a second drain: `close` on a closing server calls back at once, and that
+		// drain's exit would cut the first one off.
+		if (shuttingDown) return;
+		shuttingDown = true;
 		notifier.stop();
 		metricsHistory.stop();
 		// Before the flush below: no new lag pass starts once shutdown began.

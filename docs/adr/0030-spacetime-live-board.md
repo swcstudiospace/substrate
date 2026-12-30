@@ -13,7 +13,7 @@ record.
 
 ## Decision
 
-1. **A write-only mirror.** Presence publishes and clears, room posts, and huddle open, turns and close are written through to
+1. **A write-only mirror.** Presence publishes and clears, room posts, and huddle open, turns, hold and close are written through to
    the `infra/spacetime-live-board` module. The substrate never reads it back. Presence placement is unchanged: the local
    board and cache answer every read.
 2. **Separate database.** The module is not part of `substrate-control-plane` and does not touch it.
@@ -22,7 +22,8 @@ record.
    so none of its room or huddle words are mirrored.
    Presence names no task, so while any memory scope is registered none of it is mirrored, neither publishes nor clears.
 4. **Never in the caller's way.** Writes are queued, sent in order under a deadline and a breaker, and dropped when the queue
-   is full. A failure shows in the plane metrics and nowhere else.
+   is full. A failure shows in the plane metrics and in `/healthz.planeRoster`, where the `spacetime` row is marked stale
+   until a later write lands.
 5. **Access.** Tables are private; the board reducers accept only a writer identity that the publisher names. The server holds
    that identity's token, never the database owner's.
 6. **The XFD-26 spike is retired.** It recorded that no live adapter existed. Its latency and cost criteria stay unmeasured.

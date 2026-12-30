@@ -104,7 +104,7 @@ test("Given a collector that dies after claiming, when its lease expires and a s
 	const report = { linesRead: 1, keys: [], refused: 0 };
 	expect((await s.harness.act(grok, "CF-COLLECTORS-02", key, "report", { instanceId: first.instanceId, ...report })).ok).toBe(false);
 	expect((await s.harness.act(grok, "CF-COLLECTORS-02", key, "report", { instanceId: successor.instanceId, ...report })).ok).toBe(true);
-	expect(await first.tick()).toBe("refused");
+	expect(await first.tick(Date.now() + 61_000)).toBe("refused");
 });
 
 const duties = (s: Setup): PlaneDuties => {
@@ -160,7 +160,7 @@ test("Given a stalled holder wakes after takeover, when it renews with the old f
 	expect(await stalled.tick()).toBe("held");
 	s.time.advance(61);
 	expect(await new SourceLease(planeOf(s, grok), "h1", "grok", "root").tick()).toBe("held");
-	expect(await stalled.tick()).toBe("refused");
+	expect(await stalled.tick(Date.now() + 61_000)).toBe("refused");
 });
 
 test("a body events_emit would refuse its surface is never held", async () => {

@@ -7,11 +7,14 @@ over that one.
 | Table | Holds |
 |---|---|
 | `agent_presence` | one row per surface and session, swept after its TTL |
-| `huddle` | one row per huddle: question, participants, state, summary |
+| `huddle` | one row per huddle: question, participants, state (`active`, `held` or `landed`, as the ledger's huddle), summary |
 | `huddle_message` | huddle turns and room posts (`huddle_id` empty), bodies capped at 4000 characters |
 
 Messages and huddles are removed after 24 hours. The module caps every string at 4000 characters, every list at 50 entries and
 every TTL at 24 hours. While any memory scope is registered on the server, no presence is mirrored.
+
+Rows an earlier module version left as `open` or `closed` are renamed to `active` and `landed` by the sweep. A module
+published before it had the `huddle_hold` reducer keeps working for every other write; publish again to mirror holds.
 
 ## Publish (operator)
 

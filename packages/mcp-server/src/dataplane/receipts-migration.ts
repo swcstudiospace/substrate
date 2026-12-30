@@ -29,6 +29,9 @@ export const TOOL_RECEIPTS_TABLE_SQL = `
 	);
 	create index if not exists tool_call_receipts_session_idx on tool_call_receipts (surface, session_id, started_at desc)`;
 
+/** One row when the extension is installed. */
+export const TIMESCALE_INSTALLED_SQL = "select 1 from pg_extension where extname = 'timescaledb'";
+
 /** Idempotent, and a no-op without the extension. */
 export const TOOL_RECEIPTS_HYPERTABLE_SQL = `
 do $$

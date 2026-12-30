@@ -62,6 +62,9 @@ Steps 79 `corpus_seen_versions` (CF-CORPUS), 80 `recall_probe_sentinels` (CF-REC
 additive (`create table if not exists`). `9231f43` never reads them, so they stay inert after a rollback and nothing has
 to be dropped.
 
+Step 82 `live_facts` (CDP-163-03) creates the table `live_facts`. It is opt-in (`SUBSTRATE_DATAPLANE=on`) and additive
+(`create table if not exists`). `9231f43` never reads it, so it stays inert after a rollback and nothing has to be dropped.
+
 Step 66 `memory_receipts` (v1.17 phase 115) creates `memory_receipts`, but only while `SUBSTRATE_MEMORY_RECEIPTS` is on (opt-in `memory-receipts`), so a deployment that never turned the flag on never creates it. It is additive (`create table if not exists`). `9231f43` never reads this table, so it stays inert after a rollback and nothing has to be dropped.
 
 Step 72 `actions_work_orders_trigger_kinds_widened` replaces the check constraint on `actions_work_orders.trigger_kind` with a superset that adds `silent_round` and `non_converge`, in one `alter table` statement. It is expand-only and unconditional. `9231f43` never reads the table. Its declared `down` (operator statement, never run by code) restores the four-kind constraint and is refused while a row holds either new kind.

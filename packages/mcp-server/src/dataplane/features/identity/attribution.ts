@@ -100,7 +100,7 @@ export function attributionModule(attributions: Attributions, registry: Registry
 				role: "server",
 				input: NO_INPUT,
 				guard: ({ record }) => (record.data.authPath === "fabric" ? "a fabric accept named a principal" : null),
-				event: "identity.attribution.recorded",
+				// No ledger event: nearly every legacy-token call ends here, and the record already holds the fact.
 			}),
 			dispute: action<Data, { reason: string }>({
 				from: ["attributed"],

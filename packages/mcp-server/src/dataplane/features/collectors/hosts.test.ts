@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { pass } from "../../../../../collectors/src/grok.ts";
-import { attestHooks, FormatDrift, reportBrief } from "../../../../../collectors/src/plane.ts";
+import { attestHooks, FormatDrift, REFRESH_MS, reportBrief } from "../../../../../collectors/src/plane.ts";
 import { grok, grokFixture, muse, operator, planeOf, setup, toolLine } from "./testkit.ts";
 
 let restore: (() => void) | null = null;
@@ -34,7 +34,7 @@ test("Given a drop rule for a noisy new type, when applied, then no note is emit
 	await drift.flush(plane);
 	const [record] = await s.harness.features.list("CF-COLLECTORS-15");
 	await s.harness.act(operator, "CF-COLLECTORS-15", record?.key ?? "", "rule", { ruleAction: "drop" });
-	await drift.flush(plane);
+	await drift.flush(plane, Date.now() + REFRESH_MS);
 	fixture.posted.clear();
 	await pass({ [fixture.log]: 0 }, false, drift);
 	expect(fixture.posted.size).toBe(0);
