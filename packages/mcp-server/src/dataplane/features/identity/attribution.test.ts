@@ -33,6 +33,15 @@ describe("CF-IDENTITY-01 principal attribution", () => {
 		expect((await w.h.features.act(ATTRIBUTION, record.key, "attribute")).ok).toBe(false);
 	});
 
+	test("an unattributed call is recorded without a ledger event, an attributed one with one", async () => {
+		const w = world();
+		await w.identity.attributions.record(w.context, { requestId: "r1", tool: "graph_get", surface: "omp" });
+		expect((await read(w, ATTRIBUTION, "r1|graph_get")).state).toBe("unattributed");
+		expect(w.h.emitted).toEqual([]);
+		await w.identity.attributions.record(w.context, { requestId: "r2", tool: "graph_get", surface: "omp", fabric: fabric("a") });
+		expect(w.h.emitted.map((event) => event.payload?.["action"])).toEqual(["identity.attribution.recorded"]);
+	});
+
 	test("an operator disputes only what the registry view bears out, and a surface sees only its own", async () => {
 		const principals = new Map([["principal-a", { status: "active" }]]);
 		const w = world({ registry: () => ({ principals, revokedCredentialIds: new Set() }) });
