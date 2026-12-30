@@ -16,6 +16,7 @@ export const EVM_NETWORKS = {
 	/**
 	 * Polyhedra EXPchain testnet. No genesis hash is pinned: the operator supplies it, from a source other than the RPC
 	 * endpoint. A hash read from that endpoint only detects a later reset, not an endpoint serving its own chain.
+	 * `SUBSTRATE_EVM_ANCHOR=auto` pins the endpoint's block 0 only once the network's explorer reports the same hash.
 	 */
 	expchain: { chainId: 18880, rpcUrl: "https://expchain.polyhedra.network/rpc0-testnet", genesisHash: null },
 } as const;

@@ -44,7 +44,7 @@ import { createVersionStore, recordTrigger, recordVersion, type VersionStore } f
 import { loadIngestRecords, saveIngestRecords, type IngestRecord } from "./docs-ingest.ts";
 import { RetainOutbox, type RetainOutboxEntry } from "./retain-outbox.ts";
 import { Substrate } from "./service.ts";
-import { MIGRATION_STEPS, type MigrationStep } from "./index-store.ts";
+import { MIGRATION_STEPS, type MigrationStep } from "./index-migrations.ts";
 import { defined } from "./test-support.ts";
 
 const FIXTURES = join(import.meta.dir, "../../../fixtures/rollback-9231f43");
@@ -642,6 +642,10 @@ const STEPS_ADDED_SINCE_REFERENCE: Readonly<Record<number, string>> = {
 	41: "worktrees_repo_lower_seen_idx",
 	72: "actions_work_orders_trigger_kinds_widened",
 	73: "retire_f6_f7_tables",
+	74: "tool_call_receipts",
+	75: "dataplane_feature_engine",
+	76: "fabric_dlq_message",
+	77: "swarm_task_transitions",
 };
 /** The highest `MIGRATION_STEPS` version when the pin above was written (commit 9aec7a1). */
 const LAST_STEP_AT_PIN = 32;
@@ -692,6 +696,8 @@ describe("index (Postgres) migration steps added since the 9231f43 reference rel
 			// Step 70's only other statement installs pgvector for its own new table (opt-in): an older release never calls it.
 			// Step 72 widens a check constraint to a superset: every write an older release makes still satisfies it. Only
 			// this exact SQL is exempt, so changing the kinds comes back to this list.
+			// Step 78 widens step 33's reason check to a superset ('withdrawn'); exact SQL only, like step 72.
+			const step78Sql = "alter table planning_steering_audit drop constraint if exists planning_steering_audit_reason_check, add constraint planning_steering_audit_reason_check check (reason is null or (transition = 'acknowledged' and outcome = 'declined' and reason in ('timeout', 'withdrawn')))";
 			const step72Sql = "alter table actions_work_orders drop constraint if exists actions_work_orders_trigger_kind_check, add constraint actions_work_orders_trigger_kind_check check (trigger_kind in ('converge_stop', 'cycling', 'workflow_files', 'summons', 'silent_round', 'non_converge'))";
 			// Step 73 is the ADR 0031 retirement (FR-06): a contract step whose statements drop step 52's
 			// causal_recall_items and retrieval_evals. No release, this one or 9231f43, reads or writes either
@@ -703,6 +709,7 @@ describe("index (Postgres) migration steps added since the 9231f43 reference rel
 					!((step.version === 48 || step.version === 73) && statement.toLowerCase().startsWith("do $$")) &&
 					!(step.version === 70 && statement === "create extension if not exists vector") &&
 					!(step.version === 72 && step.sql === step72Sql) &&
+					!(step.version === 78 && step.sql === step78Sql) &&
 					!(step.version === 73 && dropsOnlyRetiredTables(statement)),
 			);
 			expect({ step: step.version, name: step.name, notAdditive }).toEqual({ step: step.version, name: step.name, notAdditive: [] });

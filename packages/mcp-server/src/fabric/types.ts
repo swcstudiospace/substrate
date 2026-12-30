@@ -20,7 +20,7 @@ import type { RecallEnhanceStats } from "../recall-enhance-runtime.ts";
 import type { AnchorStatusRow, ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow, R2StatusRow } from "./status.ts";
 import type { R2Usage } from "../r2.ts";
 import type { LagSources, PlaneLagRow } from "./lag.ts";
-import type { ShowbackRow } from "./governance.ts";
+import type { ResidencyView, ShowbackRow, ShowbackReading, StoreEndpoints } from "./governance.ts";
 
 /** The resources the fabric reports, in report order. */
 export const FABRIC_RESOURCES = [
@@ -150,6 +150,8 @@ export interface FabricStatus {
 	anchor?: AnchorStatusRow;
 	/** Per-plane usage showback rows (phase 137, XFD-85): counts and bytes only, never priced. Absent when no usage was gathered. */
 	showback?: ShowbackRow[];
+	/** The data-residency inventory and its view per `PLACEMENT` data class (XFD-86). Absent when the store endpoints were not gathered. */
+	residency?: ResidencyView;
 }
 
 /** `resource` is `railway` for a cost finding: the Railway control plane is an input to the suggestions, not a row. */
@@ -237,6 +239,8 @@ export interface FabricFacts {
 	r2?: R2StatusRow;
 	/** Per-plane usage showback rows (phase 137), built from plane snapshots at gather time. Absent when no snapshot was gathered: no `showback` rows are served. */
 	showback?: ShowbackRow[];
+	/** The endpoint classes of the stores outside the fabric registry (XFD-86). Absent: no residency view is served. */
+	storeEndpoints?: StoreEndpoints;
 	/** The class of the Hindsight URL, when the boot names a URL: null when set but unclassifiable. Absent: residency reads the configured fallback. */
 	hindsightEndpoint?: EndpointClass | null;
 	/** The class of the LightRAG URL, when the boot names a URL: null when set but unclassifiable. Absent: residency reads the configured fallback. */
@@ -417,6 +421,7 @@ export interface FabricConfigView {
 	docsSlo: SloThresholds;
 	/** D2: the warehouse freshness bound in seconds (`SUBSTRATE_DATABEND_FRESHNESS_S`); gather carries it into facts.warehouse.thresholdS. */
 	databendFreshnessS: number;
+	storeEndpoints?: StoreEndpoints;
 }
 /** D2/F16: what the warehouse coverage source answers with: the newest ingested stamp, total rows, and the worst scored Anda recall@K the warehouse holds (`andaRecallWorst`, null when no scored run is mirrored yet). */
 export interface WarehouseCoverageReading {
@@ -472,6 +477,8 @@ export interface FabricSources {
 	planeSnapshots?(): Partial<Record<PlaneResourceName, PlaneSnapshot | null>>;
 	/** The hosted store rows (v1.19 phase 131), read at the moment of the call. Absent while none is configured. */
 	cloudRows?(checkedAt: string): CloudStatusRow[];
+	/** Showback readings of the traffic-serving stores that have no plane snapshot here: the hosted copies and R2 (XFD-85). NATS is read from `natsSnapshot`. */
+	showbackReadings?(): ShowbackReading[];
 	/** The v1.18 recall intelligence counters (phase 120). Absent or null with every switch off: no field is served. */
 	recallEnhanceStats?(): RecallEnhanceStats | null;
 	/** The v1.18 cognition counters (phase 121). Absent or null with every switch off: no field is served. */

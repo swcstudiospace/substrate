@@ -17,11 +17,11 @@ export function databendCloudConfig(settings: NonNullable<CloudPlaneSettings["da
 const COVERAGE_TIMEOUTS = 1 + WH_VIEWS.length + 2;
 
 /** `local`, with its reads served by the twin while placement routes to it. A twin that answers a failure counts as a failed call. */
-export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient, plane: CloudPlane, timeoutMs: number): DatabendClient {
+export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient, plane: CloudPlane, timeoutMs: number, routable?: () => Promise<boolean>): DatabendClient {
 	// A caller-supplied signal is forwarded on both paths: combined with the plane deadline for the twin (either
 	// abort wins), and as-is for the local read, so a caller can always cancel through this wrapper.
 	const placed = <T extends { ok: boolean; reason?: string }>(read: (client: DatabendClient, signal: AbortSignal) => Promise<T>, ms = timeoutMs, caller?: AbortSignal): Promise<T> =>
-		readPlaced({
+		(routable === undefined ? Promise.resolve(true) : routable()).then((allowed) => !allowed ? read(local, caller === undefined ? AbortSignal.timeout(ms) : AbortSignal.any([AbortSignal.timeout(ms), caller])) : readPlaced({
 			dataClass: "telemetry-olap",
 			plane,
 			cloud: () => {
@@ -45,7 +45,7 @@ export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient,
 				const signal = caller === undefined ? controller.signal : AbortSignal.any([controller.signal, caller]);
 				return read(local, signal).finally(() => clearTimeout(timer));
 			},
-		});
+		}));
 	return {
 		configured: local.configured,
 		query: (sql, ms, signal) => placed((client, sig) => client.query(sql, ms, sig), ms ?? timeoutMs, signal),

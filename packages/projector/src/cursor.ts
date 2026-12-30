@@ -13,6 +13,11 @@
  * also names `afterFileEdit` and `afterShellExecution`; whether those fire for
  * the CLI is still unverified (Notion §12), so they are not written here.
  *
+ * With `SUBSTRATE_CAPTURE_TOOLS` on when this runs, `postToolUse` and
+ * `postToolUseFailure` run tool-capture-hook.ts, which reads the call on stdin
+ * and reports a `tool.receipt` (docs/tool-capture.md). Run again with it off to
+ * go back to the plain `tool.call` summary.
+ *
  * `stop` runs packages/collectors/src/cursor-stop.ts. The script reads the stop
  * envelope on stdin, keeps a redacted transcript and emits session.end.
  * `--print-desired` prints the entries this would write, as JSON, and touches
@@ -23,6 +28,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "../../cli/src/guards.ts";
+import { captureEnabled } from "./tool-capture.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** This checkout's CLI and stop script. A VPS checkout at the historical path resolves to that path. */
@@ -37,6 +43,8 @@ function cursorHome(): string {
 const DEFAULT_PATH = join(cursorHome(), ".cursor", "hooks.json");
 const CLI = process.env.SUBSTRATE_CLI?.trim() || PACKAGE_CLI;
 const STOP_SCRIPT = process.env.SUBSTRATE_CURSOR_STOP?.trim() || PACKAGE_STOP;
+const CAPTURE_SCRIPT = join(HERE, "tool-capture-hook.ts");
+const CAPTURE = captureEnabled(process.env);
 
 type HookEntry = {
 	type: string;
@@ -75,12 +83,22 @@ function script(path: string): HookEntry {
 	};
 }
 
+/** The capture hook reads the call on stdin; the flag travels in the command, since Cursor's environment may not carry it. */
+const capture: HookEntry = {
+	type: "command",
+	command: `SUBSTRATE_CAPTURE_TOOLS=on bun ${CAPTURE_SCRIPT} --surface cursor >/dev/null 2>&1 || true`,
+	"substrate-managed": true,
+};
+
 const DESIRED: Record<string, HookEntry> = {
 	// Writes .substrate/BRIEF.md into the workspace so the session can read it.
 	sessionStart: command("brief --surface cursor --write"),
-	postToolUse: command("emit --kind tool.call --summary 'cursor tool call' --surface cursor --actor human"),
+	postToolUse: CAPTURE ? capture : command("emit --kind tool.call --summary 'cursor tool call' --surface cursor --actor human"),
+	...(CAPTURE ? { postToolUseFailure: capture } : {}),
 	stop: script(STOP_SCRIPT),
 };
+/** Events this projector writes only with capture on: with it off its entry there is taken out again. */
+const RETIRED = CAPTURE ? [] : ["postToolUseFailure"];
 
 const args = process.argv.slice(2);
 if (args.includes("--print-desired")) {
@@ -137,6 +155,15 @@ for (const [event, entry] of Object.entries(DESIRED)) {
 		list[mine] = entry;
 		changes.push(`~ ${event}`);
 	}
+}
+
+for (const event of RETIRED) {
+	const list = hooks[event];
+	if (!isEntryList(list)) continue;
+	const mine = list.findIndex((e) => e["substrate-managed"] === true);
+	if (mine < 0) continue;
+	list.splice(mine, 1);
+	changes.push(`− ${event}`);
 }
 
 const foreign = Object.values(hooks)

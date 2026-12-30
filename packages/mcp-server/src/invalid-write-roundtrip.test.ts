@@ -18,7 +18,7 @@
  *    `/skills/propose` :1414 and `/skills/approve` :1445. Each is preceded by the shape check that
  *    refuses a non-object body before any record (`/memory` :1070-1085, `/docs/ingest` :1255-1296;
  *    `/skills/*` skip the audit when the body is not an object, `fields &&` at :1414 and :1445).
- *  - MCP: `handleMcp` (server.ts:1722) calls `auditToolCalls` (server.ts:1751) before it creates the
+ *  - MCP: `handleMcp` (mcp-http.ts) calls `auditToolCalls` (mcp-http.ts) before it creates the
  *    MCP server (:1759). `auditToolCalls` (observe.ts:679) appends `allowed` per `tools/call` before
  *    dispatch, so an argument the SDK then rejects still has its record.
  *  - The chain is memory-only here (`SUBSTRATE_AUDIT_PATH` unset): `AuditLog.append` commits without a

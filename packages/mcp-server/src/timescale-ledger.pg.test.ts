@@ -60,6 +60,20 @@ describeLive("trace_id on agent_events", () => {
 		await admin.close();
 	});
 
+	test("hourLeaves on a database without the mirror tables resolves no leaves", async () => {
+		const empty = `${DATABASE}_empty`;
+		await admin.unsafe(`CREATE DATABASE ${empty}`);
+		const base = new URL(url);
+		base.pathname = `/${empty}`;
+		const bare = new TimescaleLedger(base.toString());
+		try {
+			expect(await bare.hourLeaves(0)).toEqual([]);
+		} finally {
+			await bare.close();
+			await admin.unsafe(`DROP DATABASE IF EXISTS ${empty} WITH (FORCE)`);
+		}
+	});
+
 	test("before, up twice, and down: every insert lands, the id is stamped only when the event has one, and no row is lost", async () => {
 		const early = event("before", "trace-early");
 		await ledger().insertEvent(early);

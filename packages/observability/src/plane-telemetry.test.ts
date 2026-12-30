@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { BreakerOpenError, callPlane, PlaneRegistry } from "./breaker.ts";
 import { MetricRegistry } from "./metrics.ts";
 import { encodeMetrics, encodeSpans, OtlpExporter, PeriodicExporter } from "./otlp.ts";
-import { FABRIC_OUTBOX_DEPTH_METRIC, installPlaneGauges, opClass, PLANE_BREAKER_METRIC, PLANE_SYNC_LAG_METRIC, type PlaneGaugeReading, recordPlaneSpan, TELEMETRY_PLANES } from "./plane-telemetry.ts";
+import { FABRIC_DLQ_DEPTH_METRIC, FABRIC_OUTBOX_DEPTH_METRIC, installPlaneGauges, opClass, PLANE_BREAKER_METRIC, PLANE_SYNC_LAG_METRIC, type PlaneGaugeReading, recordPlaneSpan, TELEMETRY_PLANES } from "./plane-telemetry.ts";
 import { runInSpanScope, setScopeSpan, SPAN_KIND, Tracer } from "./trace.ts";
 
 const RESOURCE = { serviceName: "t", serviceVersion: "0", serviceInstanceId: "i" };
@@ -57,24 +57,25 @@ describe("one span per plane call (XFD-41)", () => {
 });
 
 describe("plane gauges (XFD-42)", () => {
-	const reading: PlaneGaugeReading = { breakers: { greptime: "closed", qdrant: "half-open", nats: "open" }, lagSeconds: { databend: 42, qdrant: 0 }, outboxDepth: 7 };
+	const reading: PlaneGaugeReading = { breakers: { greptime: "closed", qdrant: "half-open", nats: "open" }, lagSeconds: { databend: 42, qdrant: 0 }, outboxDepth: 7, dlqDepth: 3 };
 	const gauges = (latest: PlaneGaugeReading | null) => {
 		const registry = new MetricRegistry();
 		installPlaneGauges(registry, () => latest);
 		return Object.fromEntries(registry.snapshot().map((metric) => [metric.name, metric.points]));
 	};
 
-	test("breaker state, outbox depth and sync lag, each plane one point", () => {
+	test("breaker state, outbox and dead-letter depth and sync lag, each plane one point", () => {
 		expect(gauges(reading)).toEqual({
 			[PLANE_BREAKER_METRIC]: [{ attributes: { plane: "greptime" }, value: 0 }, { attributes: { plane: "qdrant" }, value: 1 }, { attributes: { plane: "nats" }, value: 2 }],
 			[PLANE_SYNC_LAG_METRIC]: [{ attributes: { plane: "databend" }, value: 42 }, { attributes: { plane: "qdrant" }, value: 0 }],
 			[FABRIC_OUTBOX_DEPTH_METRIC]: [{ attributes: {}, value: 7 }],
+			[FABRIC_DLQ_DEPTH_METRIC]: [{ attributes: {}, value: 3 }],
 		});
 	});
 
 	test("the label set is bounded by the plane list, whatever the reading names", () => {
 		const names = [...TELEMETRY_PLANES, ...Array.from({ length: 5000 }, (_, i) => `tenant-${i}`)];
-		const points = gauges({ breakers: Object.fromEntries(names.map((name) => [name, "open"])), lagSeconds: Object.fromEntries(names.map((name) => [name, 1])), outboxDepth: null });
+		const points = gauges({ breakers: Object.fromEntries(names.map((name) => [name, "open"])), lagSeconds: Object.fromEntries(names.map((name) => [name, 1])), outboxDepth: null, dlqDepth: null });
 		for (const metric of [PLANE_BREAKER_METRIC, PLANE_SYNC_LAG_METRIC]) {
 			expect(points[metric]).toHaveLength(TELEMETRY_PLANES.length);
 			expect(new Set(points[metric]?.flatMap((point) => Object.keys(point.attributes)))).toEqual(new Set(["plane"]));
@@ -82,7 +83,7 @@ describe("plane gauges (XFD-42)", () => {
 	});
 
 	test("no reading is no point, never a zero", () => {
-		expect(gauges(null)).toEqual({ [PLANE_BREAKER_METRIC]: [], [PLANE_SYNC_LAG_METRIC]: [], [FABRIC_OUTBOX_DEPTH_METRIC]: [] });
+		expect(gauges(null)).toEqual({ [PLANE_BREAKER_METRIC]: [], [PLANE_SYNC_LAG_METRIC]: [], [FABRIC_OUTBOX_DEPTH_METRIC]: [], [FABRIC_DLQ_DEPTH_METRIC]: [] });
 	});
 
 	test("the exporter refreshes the reading before each push, and a refresh that fails does not stop it", async () => {
@@ -99,10 +100,10 @@ describe("plane gauges (XFD-42)", () => {
 			startedAt: 0,
 			intervalMs: 1000,
 		});
-		expect((await exporter.flush()).metrics).toMatchObject({ ok: true, items: 6 });
+		expect((await exporter.flush()).metrics).toMatchObject({ ok: true, items: 7 });
 		fail = true;
 		expect((await exporter.flush()).metrics.ok).toBe(true);
 		expect(bodies[0]).toContain(PLANE_BREAKER_METRIC);
-		expect(encodeMetrics(registry.snapshot(), RESOURCE, 0, 1).items).toBe(6);
+		expect(encodeMetrics(registry.snapshot(), RESOURCE, 0, 1).items).toBe(7);
 	});
 });

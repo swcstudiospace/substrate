@@ -18,7 +18,8 @@ import {
 	RECALL_PREFETCH_RESULTS,
 	SubstrateInstruments,
 } from "@substrate/observability";
-import { loadConfig, loadMetricsHistorySettings } from "./config.ts";
+import { loadConfig } from "./config.ts";
+import { loadMetricsHistorySettings } from "./ledger-settings.ts";
 import type { MetricHistoryPoint } from "./greptime.ts";
 import {
 	ALL_METRIC_SERIES,

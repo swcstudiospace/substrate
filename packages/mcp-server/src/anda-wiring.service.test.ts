@@ -90,6 +90,47 @@ describe("memory_search Anda composition (phase 136)", () => {
 	}, 20_000);
 });
 
+describe("recall freshness weighting (XFD-78)", () => {
+	const REPO = "swcstudiospace/agent-substrate";
+	const SHARED = "Deploys happen on Fridays.";
+
+	/** One search where LightRAG returns a chunk Hindsight also serves and one chunk of its own, with `ageMs` of unreflected change (null: none). */
+	async function search(ageMs: number | null) {
+		const saved = { url: process.env.HINDSIGHT_URL, key: process.env.HINDSIGHT_API_KEY, banks: process.env.HINDSIGHT_BANKS };
+		Object.assign(process.env, { HINDSIGHT_URL: "http://fake", HINDSIGHT_API_KEY: "test-bearer", HINDSIGHT_BANKS: "sub-cursor" });
+		try {
+			const hindsight = new HindsightFake();
+			hindsight.seed("sub-cursor", [{ id: "h1", text: SHARED, document_id: "mwd_h1", tags: ["cursor"], metadata: {}, score: 0.9 }]);
+			const substrate = new Substrate(loadConfig({ ANDA_NEXUS_URL: "http://127.0.0.1:8399", SUBSTRATE_ANDA: "enforce", LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k" }), {
+				index: null,
+				greptime: null,
+				andaFetch: new AndaFake().fetch,
+				hindsightFetch: hindsight.fetch,
+				lightragFetch: async () => Response.json({ data: { chunks: [{ content: SHARED, score: 0.8 }, { content: "The release train leaves on Mondays.", score: 0.8 }] } }),
+			});
+			if (ageMs !== null) substrate.ingestLagTracker.noteChange(REPO, new Date(Date.now() - ageMs).toISOString());
+			return await substrate.searchMemory("deploys happen", undefined, 10, false, "cursor", undefined, REPO);
+		} finally {
+			for (const [name, value] of [["HINDSIGHT_URL", saved.url], ["HINDSIGHT_API_KEY", saved.key], ["HINDSIGHT_BANKS", saved.banks]] as const) {
+				if (value === undefined) delete process.env[name];
+				else process.env[name] = value;
+			}
+		}
+	}
+
+	type Reply = Awaited<ReturnType<typeof search>>;
+	const lightragScore = (reply: Reply) => defined(reply.derived.find((hit) => hit.bank === "lightrag")).score;
+	const lightragProvenance = (reply: Reply) => defined(reply.recall_provenance?.flatMap((entry) => entry.sources).find((source) => source.plane === "lightrag"));
+
+	test("a change waiting two days down-weights the LightRAG hit and flags it stale; with nothing waiting it is neither", async () => {
+		const fresh = await search(null);
+		const stale = await search(2 * 86_400_000);
+		expect(lightragProvenance(fresh)).not.toHaveProperty("stale");
+		expect(lightragProvenance(stale).stale).toBe(true);
+		expect(defined(lightragScore(stale))).toBeLessThan(defined(lightragScore(fresh)));
+	});
+});
+
 describe("the recall router over memory_search (XFD-65)", () => {
 	const tripAnda = (substrate: Substrate): void => {
 		const breaker = defined(substrate.planes.gate("anda").breaker);

@@ -42,6 +42,7 @@ if ! in_data '[ -s /data/rollup.json ]'; then
     exit 1
   fi
   programs/build.sh # rebuilt for every new genesis, so the program always matches the pinned source
+  programs/fetch-memo.sh # the SPL Memo programs our anchor memos are sent to
   pda=$(agave /usr/bin/solana find-program-derived-address \
     L1BLockinfo11111111111111111111111111111111 string:l1-block-info | tail -1)
   py /scripts/genesis_accounts.py http://l1:8545 "$pda" /data/store/accounts.yml
@@ -51,6 +52,8 @@ if ! in_data '[ -s /data/rollup.json ]'; then
     --cluster-type development --hashes-per-tick sleep \
     --primordial-accounts-file /data/store/accounts.yml \
     --bpf-program L1BLockinfo11111111111111111111111111111111 BPFLoader2111111111111111111111111111111111 /programs/l1_block_info.so \
+    --bpf-program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr BPFLoader2111111111111111111111111111111111 /programs/memo.so \
+    --bpf-program Memo4c2pN8afCj432Lb7RMVKi9PbQnnW7ewFFaV3oAH BPFLoader2111111111111111111111111111111111 /programs/memo4.so \
     --max-genesis-archive-unpacked-size 1073741824 2>&1) || { echo "$out" | tail -15 >&2; exit 1; }
   hash=$(sed -n 's/^Genesis hash: //p' <<<"$out")
   shred=$(sed -n 's/^Shred version: //p' <<<"$out")

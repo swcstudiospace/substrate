@@ -57,7 +57,7 @@ def test_parse_settings_defaults():
     assert error is None
     assert settings["ICEBERG_TABLE"] == "archive.ledger_receipts"
     assert settings["DATABEND_SOURCE"] == "kanbanos_bridge.continuum_receipts"
-    assert settings["DATABEND_CATALOG_TABLE"] == "spike_cat.archive.ledger_receipts"
+    assert settings["DATABEND_CATALOG_TABLE"] == "polaris.archive.ledger_receipts"
 
 
 def test_parse_settings_missing_names_var_not_value():
@@ -445,3 +445,42 @@ def test_retention_catalog_props_missing_scope_key_fails_closed():
             assert "client-secret" not in str(exc)
         else:
             raise AssertionError("catalog_props must fail closed when scope is missing or empty")
+
+
+# ---------------- verify (SUBSTRATE-352: readback through Polaris) ----------------
+
+
+def test_verify_reads_back_through_polaris_catalog(monkeypatch):
+    settings, error = ia.parse_settings(FULL_ENV)
+    assert error is None
+
+    class FakeSnapshot:
+        snapshot_id = 4242
+
+    class FakeTable:
+        def current_snapshot(self):
+            return FakeSnapshot()
+
+    calls = []
+
+    def fake_databend_count(settings_arg, table):
+        calls.append(table)
+        return 7
+
+    monkeypatch.setattr(ia, "load_table", lambda settings_arg: FakeTable())
+    monkeypatch.setattr(ia, "table_row_count", lambda table: 7)
+    monkeypatch.setattr(ia, "databend_count", fake_databend_count)
+
+    result = ia.verify(settings)
+    # The Databend readback leg must address the Polaris catalog attach
+    # (polaris.archive.ledger_receipts), never the dropped spike_cat one.
+    assert calls == [
+        "kanbanos_bridge.continuum_receipts",
+        "polaris.archive.ledger_receipts",
+    ]
+    assert result["ok"] is True
+    assert result["catalog_consistent"] is True
+    assert result["databend_polaris_count"] == 7
+    assert "databend_spike_cat_count" not in result
+    assert result["pyiceberg_scan_count"] == 7
+    assert result["current_snapshot_id"] == 4242

@@ -111,9 +111,9 @@ export interface RecallFeedbackPolicy {
 	grants: readonly MemoryGrant[];
 }
 
-export type RecallFeedbackRefusal = "feedback-disabled" | "not-granted" | "unknown-recall" | "store-unavailable";
+export type RecallFeedbackRefusal = "feedback-disabled" | "not-granted" | "unknown-recall" | "store-unavailable" | "verdict-refused";
 
-export type RecallFeedbackReply = { ok: true; stored: boolean; feedback: RecallFeedbackRow } | { ok: false; reason: RecallFeedbackRefusal };
+export type RecallFeedbackReply = { ok: true; stored: boolean; feedback: RecallFeedbackRow } | { ok: false; reason: RecallFeedbackRefusal; problem?: string };
 
 /**
  * The `memory_feedback` write. It refuses in this order: flag off (nothing is read or written), writer with no memory write grant

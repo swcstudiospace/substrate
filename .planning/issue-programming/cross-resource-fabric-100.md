@@ -1,6 +1,6 @@
 # Cross-resource data & event fabric — 100 features (XFD-01…XFD-100)
 
-**Status:** PROPOSED — Q1 and Q7 answered 2026-12-21 (Linear spectrumwebco; merge at Muse 5/5 with green CI); Q2–Q6 and Q8 open (appendix B). **Created:** 2026-12-21 (gsd-poteto run).
+**Status:** BUILT-DESPITE-PROPOSED — 69 of 100 features built (feature-trace census, 2026-12-30); the catalogue was proposed pending HITL and never re-marked. Q1 and Q7 answered 2026-12-21 (Linear spectrumwebco; merge at Muse 5/5 with green CI); Q2–Q6 and Q8 open (appendix B). **Created:** 2026-12-21 (gsd-poteto run).
 **Proposed milestone:** v1.19 XFD, GSD phases **129–138** (10 phases × 10 features; numbers verified free — disk max is phase 128).
 **Machine-readable source:** `cross-resource-fabric-100.json` (100 objects). **Linear import:** `cross-resource-fabric-100.csv` (same rows).
 Linear issues were created host-side after Q1 (2026-12-21): parent SWC-670, phase issues SWC-671…SWC-680, and feature issues SWC-681…SWC-727 for XFD-01…XFD-47 in spectrumwebco (SWC); XFD-48…XFD-100 have no Linear issue yet (workspace active-issue limit). This run created no Notion rows, PRs, cloud resources, or deploys. §6 gives the remaining host-side steps.

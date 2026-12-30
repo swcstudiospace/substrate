@@ -118,4 +118,23 @@ describe("opening the lakehouse from the environment", () => {
 		const opened = openLakehouse({ ...on, SUBSTRATE_LEDGER_ARCHIVE_BUCKET: "lake" }, { store: new MemoryBucket() });
 		expect(typeof opened === "object" && opened?.commit).toBe(false);
 	});
+
+	const polaris = {
+		SUBSTRATE_ICEBERG_CLIENT_ID: "lakehouse-id",
+		SUBSTRATE_ICEBERG_CLIENT_SECRET: "lakehouse-secret",
+		SUBSTRATE_ICEBERG_S3_ENDPOINT: "http://127.0.0.1:19000",
+		SUBSTRATE_ICEBERG_S3_ACCESS_KEY_ID: "lakehouse-key",
+		SUBSTRATE_ICEBERG_S3_SECRET_ACCESS_KEY: "lakehouse-key-secret",
+	};
+
+	test("a configured Polaris credential opens the lakehouse with no R2 settings at all (D6)", () => {
+		const opened = openLakehouse({ ...on, SUBSTRATE_LEDGER_ARCHIVE_BUCKET: "lake", ...polaris }, { store: new MemoryBucket() });
+		expect(typeof opened === "object" && opened?.commit).toBe(false);
+		const enforce = openLakehouse({ ...on, SUBSTRATE_ICEBERG: "enforce", SUBSTRATE_LEDGER_ARCHIVE_BUCKET: "lake", ...polaris }, { store: new MemoryBucket() });
+		expect(typeof enforce === "object" && enforce?.commit).toBe(true);
+	});
+
+	test("half a Polaris credential is refused by variable name, not opened (D6)", () => {
+		expect(() => openLakehouse({ ...on, SUBSTRATE_LEDGER_ARCHIVE_BUCKET: "lake", SUBSTRATE_ICEBERG_CLIENT_ID: "lakehouse-id" })).toThrow("SUBSTRATE_ICEBERG_CLIENT_SECRET");
+	});
 });

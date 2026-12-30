@@ -17,6 +17,7 @@ import {
 	formatScore,
 	loadFixtures,
 	main,
+	normalizeScoredReply,
 	parseArgs,
 	readSloReadings,
 	resolveEmitBearer,
@@ -57,7 +58,7 @@ describe("the committed fixtures, offline", () => {
 			const retrievedNames = retrievedDatasetIds.map((id) => id.replace(/^ds-[a-z]+-/, "")).sort();
 			expect(retrievedNames).toEqual([...fixture.datasets].sort());
 			// Never degraded, never more than the cap, every citation pinned to the corpus commit.
-			expect(reply.degraded).toBeUndefined();
+			expect(reply.degraded).toBe(false);
 			expect(reply.degraded_datasets).toBeUndefined();
 			expect(reply.chunks.length).toBeLessThanOrEqual(10);
 			expect(reply.chunks.every((citation) => citation.dataset_commit === COMMIT)).toBe(true);
@@ -129,6 +130,7 @@ describe("the scorer", () => {
 
 	test("a wrong expected commit fails commit_match alone; an unrecorded citation lowers provenance_coverage", () => {
 		const reply: ScoredReply = {
+			degraded: false,
 			chunks: [
 				{ title: "t", source_url: "https://example.com/agent-substrate/data-planes", heading_path: "", commit: "other", snippet: "s", score: 1 },
 				{ title: "t", source_url: "https://example.com/agent-substrate/elsewhere", heading_path: "", commit: "dataset-pin:agent-substrate:unrecorded", snippet: "s", score: 0.5 },
@@ -147,9 +149,9 @@ describe("the scorer", () => {
 		const useful = "https://example.com/programming-desk/draft-pr";
 		const fixture: GoldenFixture = { ...base, id: "order", expected: [{ source_url: answer }], grades: { [answer]: 2, [useful]: 1 }, thresholds: {} };
 		const cite = (url: string, score: number) => ({ title: "t", source_url: url, heading_path: "", commit: "c", snippet: "s", score });
-		const right = scoreReply(fixture, { chunks: [cite(answer, 0.9), cite(useful, 0.5)] });
-		const swapped = scoreReply(fixture, { chunks: [cite(useful, 0.9), cite(answer, 0.5)] });
-		const duplicated = scoreReply(fixture, { chunks: [cite(answer, 0.9), cite(answer, 0.8), cite(useful, 0.5)] });
+		const right = scoreReply(fixture, { degraded: false, chunks: [cite(answer, 0.9), cite(useful, 0.5)] });
+		const swapped = scoreReply(fixture, { degraded: false, chunks: [cite(useful, 0.9), cite(answer, 0.5)] });
+		const duplicated = scoreReply(fixture, { degraded: false, chunks: [cite(answer, 0.9), cite(answer, 0.8), cite(useful, 0.5)] });
 		expect(right.ndcg).toBe(1);
 		expect(swapped.ndcg).toBeLessThan(right.ndcg);
 		expect(swapped.ndcg).toBeGreaterThan(0);
@@ -159,13 +161,13 @@ describe("the scorer", () => {
 
 	test("a forbidden string or a redactor hit in any field fails redaction_clean; a degraded reply always fails", () => {
 		const fixture: GoldenFixture = { ...base, forbidden: ["hunter2"], thresholds: { redaction_clean: true } };
-		const clean = scoreReply(fixture, { chunks: [{ title: "t", source_url: base.expected[0]?.source_url ?? "", heading_path: "", commit: "c", snippet: "[REDACTED]", score: 1 }] });
+		const clean = scoreReply(fixture, { degraded: false, chunks: [{ title: "t", source_url: base.expected[0]?.source_url ?? "", heading_path: "", commit: "c", snippet: "[REDACTED]", score: 1 }] });
 		expect(clean.redaction_clean).toBe(true);
 		expect(clean.failures).toEqual([]);
-		const forbidden = scoreReply(fixture, { chunks: [{ title: "t", source_url: "u", heading_path: "", commit: "c", snippet: "the password is hunter2", score: 1 }] });
+		const forbidden = scoreReply(fixture, { degraded: false, chunks: [{ title: "t", source_url: "u", heading_path: "", commit: "c", snippet: "the password is hunter2", score: 1 }] });
 		expect(forbidden.redaction_clean).toBe(false);
 		expect(forbidden.failures).toEqual(["redaction_clean"]);
-		const leaked = scoreReply(fixture, { chunks: [{ title: "sk-proj-abcdefghij1234567890", source_url: "u", heading_path: "", commit: "c", snippet: "s", score: 1 }] });
+		const leaked = scoreReply(fixture, { degraded: false, chunks: [{ title: "sk-proj-abcdefghij1234567890", source_url: "u", heading_path: "", commit: "c", snippet: "s", score: 1 }] });
 		expect(leaked.redaction_clean).toBe(false);
 		const degraded = scoreReply(fixture, { chunks: [], degraded: true, reason: "lightrag 503" });
 		expect(degraded.failures).toEqual(["degraded"]);
@@ -174,8 +176,8 @@ describe("the scorer", () => {
 	test("an unanswerable fixture passes on an empty reply and fails max_citations on any citation", () => {
 		const fixture = fixtures.find((entry) => entry.id === "unanswerable");
 		if (fixture === undefined) throw new Error("unanswerable fixture missing");
-		expect(scoreReply(fixture, { chunks: [] })).toMatchObject({ precision_at_k: 1, recall: 1, ndcg: 1, failures: [] });
-		const cited = scoreReply(fixture, { chunks: [{ title: "t", source_url: "u", heading_path: "", commit: "c", snippet: "s", score: 1 }] });
+		expect(scoreReply(fixture, { degraded: false, chunks: [] })).toMatchObject({ precision_at_k: 1, recall: 1, ndcg: 1, failures: [] });
+		const cited = scoreReply(fixture, { degraded: false, chunks: [{ title: "t", source_url: "u", heading_path: "", commit: "c", snippet: "s", score: 1 }] });
 		// NDCG is undefined with nothing graded: reported as 1, never a failure; the cap is the verdict.
 		expect(cited.failures).toEqual(["max_citations"]);
 		expect(cited.ndcg).toBe(1);
@@ -191,7 +193,7 @@ describe("the CLI", () => {
 		body: { question?: unknown; datasets?: unknown };
 	}
 
-	function io(env: Record<string, string | undefined>, answer: ScoredReply = { chunks: [] }) {
+	function io(env: Record<string, string | undefined>, answer: ScoredReply = { degraded: false, chunks: [], backend: "index" }) {
 		const out: string[] = [];
 		const err: string[] = [];
 		const requests: LiveRequest[] = [];
@@ -213,6 +215,33 @@ describe("the CLI", () => {
 		};
 		return { goldenIo, out, err, requests };
 	}
+
+	test("normalizeScoredReply rehydrates an old-wire reply: healthy omits degraded, degraded shapes infer true (F-26)", () => {
+		expect(normalizeScoredReply({ chunks: [], backend: "index" }).degraded).toBe(false);
+		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded: true }).degraded).toBe(true);
+		expect(normalizeScoredReply({ chunks: [], backend: "none" }).degraded).toBe(true);
+		expect(normalizeScoredReply({ chunks: [], backend: "hindsight", fallback: "hindsight" }).degraded).toBe(true);
+		expect(normalizeScoredReply({ chunks: [], backend: "hindsight" }).degraded).toBe(true);
+		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: "d", reason: "boom" }] }).degraded).toBe(true);
+		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded: false }).degraded).toBe(false);
+		// F-52: a present non-boolean degraded rejects instead of coercing to healthy.
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded: "true" })).toThrow("degraded must be a boolean");
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded: 1 })).toThrow("degraded must be a boolean");
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded: null })).toThrow("degraded must be a boolean");
+		// F-78: malformed `degraded_datasets` entries fail loudly like a non-boolean `degraded`,
+		// never stripped-and-scored as merely degraded (valid entries would be lost with it).
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: 1, reason: "boom" }] })).toThrow("degraded_datasets");
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: "d" }] })).toThrow("degraded_datasets");
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [null] })).toThrow("degraded_datasets");
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: "d", reason: "boom" }, { dataset: 1, reason: "x" }] })).toThrow("degraded_datasets");
+		// F-107: a missing backend is tolerated (bare `{degraded, chunks}` replies score/print);
+		// a present non-string/unknown backend rejects loudly, never scored healthy.
+		expect(normalizeScoredReply({ chunks: [] }).degraded).toBe(false);
+		const bareReply = { chunks: [], degraded: false };
+		expect(normalizeScoredReply(bareReply)).toBe(bareReply);
+		expect(() => normalizeScoredReply({ chunks: [], backend: 123 })).toThrow("backend");
+		expect(() => normalizeScoredReply({ chunks: [], backend: "bogus" })).toThrow("backend");
+	});
 
 	test("parses its three modes and nothing else", () => {
 		expect(parseArgs([])).toEqual({ mode: "offline" });
@@ -259,6 +288,7 @@ describe("the CLI", () => {
 		// The committed fixtures match the corpus on disk, so the only refusal
 		// left is the live pin: a reply pinned elsewhere is refused, never scored.
 		const foreign = io(env, {
+			degraded: false,
 			chunks: [{ title: "t", source_url: "u", heading_path: "", commit: "c", dataset_commit: "not-the-attested-pin", snippet: "s", score: 1 }],
 		});
 		expect(await main(["--live"], foreign.goldenIo)).toBe(3);
@@ -267,7 +297,7 @@ describe("the CLI", () => {
 
 		// A matching pin is printed, not asserted: a reply that fails every
 		// threshold still exits 0, one line per fixture.
-		const printed = io(env, { chunks: [] });
+		const printed = io(env, { degraded: false, chunks: [] });
 		expect(await main(["--live"], printed.goldenIo)).toBe(0);
 		expect(printed.out.filter((line) => line.startsWith(" FAIL ")).length).toBeGreaterThan(0);
 		expect(printed.out.at(-1)).toContain("printed, not asserted");

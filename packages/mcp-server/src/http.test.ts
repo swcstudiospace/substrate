@@ -187,7 +187,7 @@ describe("a degraded docs search over REST", () => {
 		const reply = (await response.json()) as { backend: string; degraded: boolean; reason: string };
 		expect(reply).toMatchObject({ backend: "index", degraded: true, reason: expect.stringMatching(/^lexical only: /) });
 		const health = (await (await fetch(`${harness.base}/healthz`)).json()) as { docs: unknown };
-		expect(health.docs).toEqual({ backend: "index", state: "degraded", served_by: "index", reason: "lexical-only", at: expect.any(String) });
+		expect(health.docs).toEqual({ backend: "index", state: "degraded", degraded: true, served_by: "index", reason: "lexical-only", at: expect.any(String) });
 	});
 });
 

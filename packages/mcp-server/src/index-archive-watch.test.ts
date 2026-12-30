@@ -241,7 +241,8 @@ describe("the lease-table tune is off unless asked, and the DDL has exactly one 
 	});
 
 	test("the alter is only in tuneGraphNodes, migrate() reaches it only under tune === apply, and no index is dropped by code", () => {
-		const source = readFileSync(join(import.meta.dir, "index-store.ts"), "utf8");
+		// Migrations first, as they preceded the class before the split: the drop order below is source order.
+		const source = ["index-migrations.ts", "index-store.ts", "index-row-mappers.ts"].map((name) => readFileSync(join(import.meta.dir, name), "utf8")).join("\n");
 		expect(source.match(/alter table graph_nodes set \(/g)?.length).toBe(1);
 		const migrate = source.slice(source.indexOf("async migrate()"), source.indexOf("// ── graph ──"));
 		expect(migrate).toContain('if (this.tune === "apply")');

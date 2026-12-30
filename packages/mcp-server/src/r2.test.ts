@@ -176,7 +176,10 @@ describe("R2 operation counters (XFD-19)", () => {
 		const ports = archiveOf(countedR2Client(bucket, counters), (day) => chainEvents(day, 3));
 		await exportPeriod(ports, DAY);
 		await verifyPeriod(ports, DAY);
-		expect(counters.read()).toEqual({ classA: 2, classB: 4, since: "2026-12-22T00:00:00.000Z" });
+		expect(counters.read()).toMatchObject({ classA: 2, classB: 4, since: "2026-12-22T00:00:00.000Z" });
+		// Uploads and downloads that succeeded are measured too (XFD-85).
+		expect(counters.read().bytesIn).toBeGreaterThan(0);
+		expect(counters.read().bytesOut).toBeGreaterThan(0);
 		const row = r2Row(counters.read(), "2026-12-22T01:00:00.000Z");
 		expect(row).toEqual({ resource: "r2", state: "ok", classA: 2, classB: 4, classALimit: R2_FREE_CLASS_A, classBLimit: R2_FREE_CLASS_B, since: "2026-12-22T00:00:00.000Z", source: "r2.counters", checkedAt: "2026-12-22T01:00:00.000Z" });
 		noSentinel(JSON.stringify(row));

@@ -127,6 +127,15 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	ROOM_WATCH_ACTION,
 	ROOM_WATCHED_ACTION,
 	ROOM_MESSAGE_ACTION,
+	// Client doors never carry the anchor job's notes: run sealing and forget commitments read them as on-chain proof.
+	"anchor",
+	// The data plane's flag evidence (CF-SUBSTRATE-02) and writer evidence (CF-SUBSTRATE-01): the server's own counts.
+	"substrate.flag.comparison",
+	"substrate.authority.write",
+	// The data plane's server-written notes: a court ruling hint, a loop checkpoint segment and a dependency notice.
+	"court.ruled",
+	"loops.checkpoint.segment",
+	"loops.dependency.notice",
 ]);
 
 /**

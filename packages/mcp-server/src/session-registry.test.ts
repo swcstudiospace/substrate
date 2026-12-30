@@ -22,6 +22,17 @@ function rows(overrides: Partial<RegistryRows> = {}): RegistryRows {
 	};
 }
 
+describe("sessions per checkout", () => {
+	const at = (host: string, session: string) => ({ host, path: "/repo/wt", repo: "someorg/repo", branch: "main", session_id: session, graph_id: null, last_seen_at: iso(NOW), files: ["a.ts"], files_truncated: false });
+
+	test("the same path on two hosts is two checkouts, and two sessions of one checkout contend", () => {
+		const apart = buildSessionRegistry(rows({ worktrees: [at("h1", "s1"), at("h2", "s2")] }), NOW, { worktreeTtlMs: TTL_MS, byHost: true });
+		expect(detectSessionConflicts(apart)).toEqual([]);
+		const shared = buildSessionRegistry(rows({ worktrees: [at("h1", "s1"), at("h1", "s2")] }), NOW, { worktreeTtlMs: TTL_MS, byHost: true });
+		expect(detectSessionConflicts(shared)).toEqual([{ host: "h1", worktree_path: "/repo/wt", file: "a.ts", session_ids: ["s1", "s2"] }]);
+	});
+});
+
 describe("buildSessionRegistry", () => {
 	test("joins binding, held lease, and fresh worktree for one session", () => {
 		const entries = buildSessionRegistry(

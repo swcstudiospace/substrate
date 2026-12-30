@@ -8,7 +8,7 @@
  *   `present`, a different batch under a used key is refused, and expiry or compaction does not forget either.
  * - A commit asserts the table's current snapshot, so a concurrent writer loses with `conflict` and the rerun decides again.
  * - Objects are written before the commit that names them. A failed commit leaves unreferenced objects, never a table that names a
- *   missing one. Nothing here deletes an object.
+ *   missing one. Nothing here deletes an object: the data plane's orphan collection does, from {@link Lakehouse.references}.
  * - Errors carry a rule and a fixed phrase: no URL, bucket, token or response text.
  */
 import { createHash, randomUUID } from "node:crypto";
@@ -23,9 +23,12 @@ export type IcebergRule = "unavailable" | "conflict" | "schema" | "batch" | "uns
 export class IcebergError extends Error {
 	override name = "IcebergError";
 	readonly rule: IcebergRule;
-	constructor(rule: IcebergRule, message: string) {
+	/** The catalog's HTTP status, when it answered one. */
+	readonly status: number | undefined;
+	constructor(rule: IcebergRule, message: string, status?: number) {
 		super(message);
 		this.rule = rule;
+		this.status = status;
 	}
 }
 
@@ -131,8 +134,9 @@ const CALL_MS = 30_000;
 export interface RestCatalogOptions {
 	url: string;
 	warehouse: string | null;
-	/** Sent as a bearer token when set. */
+	/** Sent as a bearer token when set. A provider is asked instead when one is given, so a minted token can be refreshed. */
 	token?: string | undefined;
+	tokenProvider?: (() => Promise<string>) | undefined;
 	namespace?: string | undefined;
 	fetchImpl?: typeof fetch | undefined;
 }
@@ -151,10 +155,12 @@ export function createRestCatalog(options: RestCatalogOptions): IcebergCatalog {
 		try {
 			const headers: Record<string, string> = { accept: "application/json" };
 			if (body !== undefined) headers["content-type"] = "application/json";
-			if (options.token !== undefined) headers.authorization = `Bearer ${options.token}`;
+			const token = options.tokenProvider !== undefined ? await options.tokenProvider() : options.token;
+			if (token !== undefined) headers.authorization = `Bearer ${token}`;
 			response = await fetchImpl(url, { method, headers, redirect: "error", signal: AbortSignal.timeout(CALL_MS), ...(body === undefined ? {} : { body: stringifyWide(body) }) });
 			payload = await response.text();
-		} catch {
+		} catch (cause) {
+			if (cause instanceof IcebergError) throw cause;
 			throw new IcebergError("unavailable", "the Iceberg catalog did not answer");
 		}
 		if (!response.ok) return { status: response.status, body: null };
@@ -165,7 +171,7 @@ export function createRestCatalog(options: RestCatalogOptions): IcebergCatalog {
 		}
 	};
 	const refuse = (status: number): never => {
-		throw new IcebergError("unavailable", `the Iceberg catalog answered http ${status}`);
+		throw new IcebergError("unavailable", `the Iceberg catalog answered http ${status}`, status);
 	};
 	/** `/v1/<prefix>`: the catalog names its prefix once, in the configuration answer. A failed answer is not remembered. */
 	const root = (): Promise<string> => {
@@ -332,6 +338,22 @@ export interface MaintenancePlan {
 	readonly unreferenced: readonly string[];
 }
 
+/** What a table's retained snapshots name, as bucket keys. */
+export interface TableReferences {
+	/** The table's own key prefix, with a trailing `/`. */
+	readonly prefix: string;
+	/** Every manifest list, manifest and data file some retained snapshot names. */
+	readonly keys: ReadonlySet<string>;
+	/** Bytes of the current snapshot's data files. */
+	readonly liveBytes: number;
+}
+
+export interface SnapshotRows {
+	readonly snapshotId: string;
+	readonly timestampMs: number;
+	readonly rows: readonly Row[];
+}
+
 export class Lakehouse {
 	private readonly catalog: IcebergCatalog;
 	private readonly store: S3Like;
@@ -419,6 +441,75 @@ export class Lakehouse {
 	async *batches(table: IcebergTable): AsyncGenerator<Row[]> {
 		const state = await this.table(table);
 		if (state !== null) for (const file of await this.liveFiles(state)) yield await this.rowsOf(table, file);
+	}
+
+	/** Every retained snapshot's rows, one data file at a time. A file two snapshots share is read once and yielded for each. */
+	async *history(table: IcebergTable): AsyncGenerator<SnapshotRows> {
+		const state = await this.table(table);
+		if (state === null) return;
+		const cache = new Map<string, Row[]>();
+		for (const snapshot of state.snapshots) {
+			for (const manifest of await this.manifests(snapshot)) {
+				for (const file of await this.filesOf(manifest)) {
+					const rows = cache.get(file.path) ?? (await this.rowsOf(table, file));
+					cache.set(file.path, rows);
+					yield { snapshotId: snapshot.id, timestampMs: snapshot.timestampMs, rows };
+				}
+			}
+		}
+	}
+
+	/** Null while the catalog has no such table. Any unreadable object rejects: a partial set would name live objects as orphans. */
+	async references(table: IcebergTable): Promise<TableReferences | null> {
+		const state = await this.table(table);
+		if (state === null) return null;
+		const keys = new Set<string>();
+		let liveBytes = 0;
+		for (const snapshot of state.snapshots) {
+			keys.add(this.key(snapshot.manifestList));
+			for (const manifest of await this.manifests(snapshot)) {
+				const path = this.key(String(manifest["500"]));
+				if (keys.has(path) && snapshot.id !== state.currentId) continue;
+				keys.add(path);
+				for (const file of await this.filesOf(manifest)) {
+					keys.add(this.key(file.path));
+					if (snapshot.id === state.currentId) liveBytes += file.bytes;
+				}
+			}
+		}
+		return { prefix: `${this.key(state.location)}/`, keys, liveBytes };
+	}
+
+	/**
+	 * Rows `drop` answers true for leave the current snapshot and `add` joins it, as one `replace` snapshot recorded under `key`.
+	 * Files holding no dropped row are kept as they are. A repeat of the same `key` and rows is `present`.
+	 */
+	async rewrite(table: IcebergTable, key: string, drop: (row: Row) => boolean, add: readonly Row[], options: { readonly commit: boolean }): Promise<AppendOutcome> {
+		const digest = digestOf(add);
+		const known = await this.table(table);
+		if (known?.properties[batchProperty(key)] === digest) return { state: "present", rows: add.length };
+		const files = known === null ? [] : await this.liveFiles(known);
+		const touched = new Set<string>();
+		const kept: Row[] = [];
+		for (const file of files) {
+			const rows = await this.rowsOf(table, file);
+			if (!rows.some(drop)) continue;
+			touched.add(file.path);
+			for (const row of rows) if (!drop(row)) kept.push(row);
+		}
+		for (const row of add) kept.push(row);
+		if (touched.size === 0 && kept.length === 0) return { state: "present", rows: 0 };
+		const bytes = kept.length === 0 ? null : encodeParquet(table.columns, kept);
+		if (!options.commit) return { state: "planned", rows: add.length };
+		const state = known ?? this.checked(table, await this.catalog.create(table));
+		const merged = bytes === null ? null : await this.putDataFile(state, kept.length, bytes);
+		await this.commitSnapshot(table, state, {
+			operation: "replace",
+			entries: [...(merged === null ? [] : [{ status: ADDED, record: merged }]), ...files.map((file) => ({ status: touched.has(file.path) ? DELETED : EXISTING, record: file.record, from: file }))],
+			carried: [],
+			properties: { [batchProperty(key)]: digest },
+		});
+		return { state: "committed", rows: add.length };
 	}
 
 	private async rowsOf(table: IcebergTable, file: DataFile): Promise<Row[]> {

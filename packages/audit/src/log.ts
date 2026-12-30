@@ -27,11 +27,14 @@ import {
 	chmodSync,
 	closeSync,
 	existsSync,
+	linkSync,
 	mkdirSync,
 	openSync,
 	readdirSync,
+	readFileSync,
 	readSync,
 	renameSync,
+	rmSync,
 	statSync,
 	unlinkSync,
 	writeFileSync,
@@ -42,6 +45,7 @@ import {
 	type AuditRecordInput,
 	type AuditStats,
 	type ChainVerdict,
+	type KnownBreak,
 	type VerifyChainOptions,
 	ChainWalker,
 	MAX_IDENTIFIER,
@@ -50,7 +54,9 @@ import {
 	StatsAccumulator,
 	buildRecord,
 	isAuditRecord,
+	knownBreakKey,
 	sanitizeField,
+	sha256Hex,
 } from "./record.ts";
 
 export { NO_POSITION };
@@ -169,6 +175,59 @@ export function orderSegments(segments: readonly AuditSegment[]): AuditSegment[]
 	return [...segments].sort((a, b) => a.firstSeq - b.firstSeq || a.lastSeq - b.lastSeq);
 }
 
+/**
+ * Asked about each break a walk meets, in file order; true excuses it. `after` is the hash
+ * of the last good record before it. A content-hash mismatch is never asked about.
+ */
+export interface BreakHooks {
+	/** An unparseable line following the good record `after` at `seq`. */
+	torn(after: string, seq: number, line: string): boolean;
+	/** A record whose `prev` or `seq` does not continue from `after`. */
+	link(after: string, record: AuditRecord): boolean;
+}
+
+export interface VerifySegmentsOptions extends VerifyChainOptions {
+	/** Called once per pass, so what one abandoned walk used up is offered again. */
+	breaks?: () => BreakHooks;
+	/** Called once per pass for a sink of its records, so what an abandoned walk saw is dropped. */
+	visit?: () => (record: AuditRecord) => void;
+}
+
+/** The reviewed list of known breaks, beside the deploy files. */
+export const KNOWN_BREAKS_PATH = join(import.meta.dir, "../../../infra/vps/audit-known-breaks.json");
+
+/** The known-break list at `path`; no file is an empty list, anything malformed throws. */
+export function loadKnownBreaks(path: string): KnownBreak[] {
+	if (!existsSync(path)) return [];
+	const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+	const valid = (entry: Partial<Record<string, unknown>> | null): boolean =>
+		typeof entry?.after === "string" &&
+		Number.isInteger(entry.seq) &&
+		typeof entry.note === "string" &&
+		((entry.kind === "torn" && typeof entry.sha256 === "string") || (entry.kind === "link" && typeof entry.hash === "string"));
+	if (!Array.isArray(value) || !value.every(valid)) throw new Error(`${path}: not a list of known breaks`);
+	return value as KnownBreak[];
+}
+
+/** One walk's excusing of the listed breaks: each entry excuses a single break, and what was never asked for stays unused. */
+export function knownBreakPass(known: readonly KnownBreak[]): { hooks: BreakHooks; accepted: string[]; unused: () => KnownBreak[] } {
+	const unused = Map.groupBy(known, knownBreakKey);
+	const accepted: string[] = [];
+	const consume = (key: string): boolean => {
+		if (!unused.get(key)?.pop()) return false;
+		accepted.push(key);
+		return true;
+	};
+	return {
+		hooks: {
+			torn: (after, seq, line) => consume(knownBreakKey({ kind: "torn", after, sha256: sha256Hex(line), seq, note: "" })),
+			link: (after, record) => consume(knownBreakKey({ kind: "link", after, hash: record.hash, seq: record.seq, note: "" })),
+		},
+		accepted,
+		unused: () => [...unused.values()].flat(),
+	};
+}
+
 /** Every closed segment beside `path`, in chain order. A directory that cannot be read holds none. */
 export function listAuditSegments(path: string): AuditSegment[] {
 	let names: string[];
@@ -198,7 +257,7 @@ export function rolloverBytesFromEnv(env: Record<string, string | undefined> = p
 }
 
 /** The checkpoint file's contents. Small on purpose: it is rewritten every append. */
-interface Checkpoint {
+export interface Checkpoint {
 	seq: number;
 	hash: string;
 	ts: string;
@@ -218,6 +277,8 @@ export class AuditLog {
 	private anchor: Checkpoint | null = null;
 	/** Why this chain will not append at all. Set when the position cannot be trusted. */
 	private refuseWrites: string | null = null;
+	/** The `<pid> <start>` line this process's writer lock holds; null when none was taken. */
+	private lockLine: string | null = null;
 	private readonly redact: (text: string) => string;
 	private readonly now: () => Date;
 	private readonly tailBytes: number;
@@ -318,6 +379,10 @@ export class AuditLog {
 		}
 		try {
 			mkdirSync(dirname(path), { recursive: true });
+			// Taken before the tail is read, so no other writer can move the tip under us.
+			const line = writerLine();
+			const holder = acquireWriterLock(`${path}.lock`, line);
+			this.lockLine = holder === null ? line : null;
 			const checkpoint = this.readCheckpoint();
 			let recovered: { record: AuditRecord | null; size: number; exhausted: boolean } = existsSync(path)
 				? this.readLastRecord(path)
@@ -379,6 +444,20 @@ export class AuditLog {
 				return { records: 0, tip: null, durable: false, error: this.refuseWrites };
 			}
 
+			if (holder !== null) {
+				// A second writer forks the chain. The position is still reported, but nothing
+				// is written: not even the fragment terminator below.
+				this.refuseWrites = `${path} is being written by process ${holder} (${path}.lock), and the chain takes one writer`;
+				this.writable = false;
+				return {
+					records: this.chainSeq,
+					tip: this.chainTip,
+					durable: false,
+					error: this.refuseWrites,
+					...(this.lostHistory ? { missingHistory: this.lostHistory } : {}),
+				};
+			}
+
 			if (recovered.size > 0) {
 				// Terminate a half-written trailing line before anything else is appended.
 				//
@@ -410,12 +489,15 @@ export class AuditLog {
 				...(this.lostHistory ? { missingHistory: this.lostHistory } : {}),
 			};
 		} catch (cause) {
+			// The lock or the position was not secured, or the sink failed while being proven:
+			// nothing is appended, or an existing chain could be restarted at `seq: 1` or forked.
+			this.refuseWrites = this.redact(String(cause));
 			this.writable = false;
 			return {
 				records: this.chainSeq,
 				tip: this.chainTip,
 				durable: false,
-				error: this.redact(String(cause)),
+				error: this.refuseWrites,
 				...(this.lostHistory ? { missingHistory: this.lostHistory } : {}),
 			};
 		}
@@ -442,6 +524,12 @@ export class AuditLog {
 			// Boot printed the warning; see `durable`.
 			this.commit(record);
 			return { record, written: true };
+		}
+		// A takeover race can move the lock to another writer after `open`; appending past
+		// that forks the chain. Compared by content, so an in-process reopen stays the owner.
+		if (this.refuseWrites === null && this.lockLine !== null && !holdsLock(`${path}.lock`, this.lockLine)) {
+			this.refuseWrites = `${path} is no longer locked by this process (${path}.lock), and the chain takes one writer`;
+			this.writable = false;
 		}
 		if (this.refuseWrites !== null) {
 			// The position is not known, so there is no honest `seq` to write. Refusing is
@@ -955,6 +1043,98 @@ export class AuditLog {
 	}
 }
 
+/**
+ * The kernel's start time of `pid`, which tells a live holder from an unrelated process that
+ * was later given the same pid (after a reboot, say). Empty where `/proc` cannot say.
+ */
+function processStart(pid: number): string {
+	try {
+		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		// Field 22; counted from after the parenthesised command name, which may hold spaces.
+		return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+	} catch {
+		return "";
+	}
+}
+
+/** What a lock file this process holds contains. */
+function writerLine(): string {
+	return `${process.pid} ${processStart(process.pid)}\n`;
+}
+
+/** Whether the lock file still holds `line`. A lock that cannot be read is not held. */
+function holdsLock(lock: string, line: string): boolean {
+	try {
+		return readFileSync(lock, "utf8") === line;
+	} catch {
+		return false;
+	}
+}
+
+/** The other live process named by a lock file's `<pid> <start>`, or null when it is ours or stale. */
+function liveHolder(content: string): number | null {
+	const [pidText, start = ""] = content.trim().split(" ");
+	const pid = Number(pidText);
+	// Our own pid is this writer: a reopen, or a restart that was given the same pid.
+	if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null;
+	try {
+		process.kill(pid, 0);
+	} catch (error) {
+		// EPERM: it exists and belongs to someone else.
+		if ((error as { code?: string }).code !== "EPERM") return null;
+	}
+	// A start time that cannot be read proves nothing about reuse, so the holder stands.
+	const actual = start === "" ? "" : processStart(pid);
+	return actual === "" || actual === start ? pid : null;
+}
+
+/**
+ * Take the single-writer lock, or answer the pid of the live process that holds it.
+ *
+ * The file is linked into place complete, so a reader never sees a half-written one. A lock
+ * whose holder is dead is taken over. It is not removed on exit: a dead pid is the release.
+ *
+ * A takeover renames the stale lock aside rather than unlinking it: another starter may have
+ * replaced it since it was read, and what was actually moved is checked before it is dropped.
+ */
+function acquireWriterLock(lock: string, line: string): number | null {
+	const temporary = `${lock}.${process.pid}`;
+	writeFileSync(temporary, line, { mode: 0o600 });
+	try {
+		for (;;) {
+			try {
+				linkSync(temporary, lock);
+				return null;
+			} catch (error) {
+				if ((error as { code?: string }).code !== "EEXIST") throw error;
+			}
+			let judged: string;
+			const aside = `${temporary}.stale`;
+			try {
+				judged = readFileSync(lock, "utf8");
+				const holder = liveHolder(judged);
+				if (holder !== null) return holder;
+				renameSync(lock, aside);
+			} catch (error) {
+				// Gone since the link failed: another starter is taking it over. Try again.
+				if ((error as { code?: string }).code !== "ENOENT") throw error;
+				continue;
+			}
+			if (readFileSync(aside, "utf8") !== judged) {
+				// Another starter's fresh lock was moved. Put it back; the next pass reads its holder.
+				try {
+					linkSync(aside, lock);
+				} catch (error) {
+					if ((error as { code?: string }).code !== "EEXIST") throw error;
+				}
+			}
+			rmSync(aside, { force: true });
+		}
+	} finally {
+		rmSync(temporary, { force: true });
+	}
+}
+
 /** How many times a walk starts over when the writer rolls the file underneath it. */
 export const MAX_WALK_ATTEMPTS = 3;
 
@@ -981,16 +1161,17 @@ export const MAX_WALK_ATTEMPTS = 3;
  * last attempt, exactly as the walker found it.
  *
  * `begin` is called once per pass and hands back the walker and the record sink for
- * it. Shared by `AuditLog.scan` and `verifyAuditSegments`, so the writer and the
+ * it, with `breaks` when the caller excuses known ones. Shared by `AuditLog.scan` and `verifyAuditSegments`, so the writer and the
  * read-only verifier cannot disagree about which files hold the chain.
  */
 export async function walkAuditFiles(
 	path: string,
-	begin: () => { walker: ChainWalker; onRecord: (record: AuditRecord) => void },
+	begin: () => { walker: ChainWalker; onRecord: (record: AuditRecord) => void; breaks?: BreakHooks },
 ): Promise<{ unparseable: number; segments: number; firstSeq: number | null; lastSeq: number | null; attempts: number }> {
 	for (let attempt = 1; ; attempt++) {
 		const closed = listAuditSegments(path);
-		const { walker, onRecord } = begin();
+		const { walker, onRecord, breaks } = begin();
+		const accept = breaks && ((record: AuditRecord) => walker.tip !== null && breaks.link(walker.tip, record));
 		let unparseable = 0;
 		let firstSeq: number | null = null;
 		let lastSeq: number | null = null;
@@ -1002,13 +1183,14 @@ export async function walkAuditFiles(
 				try {
 					parsed = JSON.parse(line);
 				} catch {
-					unparseable++;
+					// An excused torn line is not counted: it was looked at and listed.
+					if (walker.tip === null || lastSeq === null || !breaks?.torn(walker.tip, lastSeq, line)) unparseable++;
 					continue;
 				}
 				// A line that parses but is not a record is a *chain* fault, not an
 				// unparseable line: the walker reports it as one rather than throwing while
 				// reading fields off it — which used to reach `/evidence` as an HTTP 500.
-				walker.push(parsed);
+				walker.push(parsed, accept);
 				if (isAuditRecord(parsed)) {
 					firstSeq ??= parsed.seq;
 					lastSeq = parsed.seq;
@@ -1031,7 +1213,7 @@ export async function walkAuditFiles(
 }
 
 /** The checkpoint at `target`, or null when there is none this can trust. */
-function readCheckpointFile(target: string): Checkpoint | null {
+export function readCheckpointFile(target: string): Checkpoint | null {
 	if (!existsSync(target)) return null;
 	try {
 		const size = statSync(target).size;
@@ -1133,26 +1315,37 @@ function reportFrom(
 export async function verifyAuditSegments(
 	path: string,
 	checkpointPath: string | null = `${path}.checkpoint`,
-	options: VerifyChainOptions = {},
+	options: VerifySegmentsOptions = {},
 ): Promise<AuditReport> {
 	const anchor = checkpointPath === null ? null : readCheckpointFile(checkpointPath);
 	const genesis = options.genesis ?? true;
 	let walker = new ChainWalker({ genesis });
-	let rewritten = false;
+	// A second writer can leave two records at one `seq`, so the checkpoint is contradicted
+	// only when no record there carries its hash.
+	let reached = false;
+	let held = false;
 	const { unparseable, segments, firstSeq, lastSeq } = await walkAuditFiles(path, () => {
 		walker = new ChainWalker({ genesis });
-		rewritten = false;
+		reached = false;
+		held = false;
+		const breaks = options.breaks?.();
+		const visit = options.visit?.();
 		return {
 			walker,
+			...(breaks ? { breaks } : {}),
 			onRecord: (record) => {
-				if (anchor && record.seq === anchor.seq && record.hash !== anchor.hash) rewritten = true;
+				if (anchor && record.seq === anchor.seq) {
+					reached = true;
+					held ||= record.hash === anchor.hash;
+				}
+				visit?.(record);
 			},
 		};
 	});
 	let lostHistory: MissingHistory | null = null;
 	if (anchor && (lastSeq ?? 0) < anchor.seq) {
 		lostHistory = { kind: "missing", checkpointSeq: anchor.seq, foundSeq: lastSeq ?? 0 };
-	} else if (anchor && rewritten) {
+	} else if (anchor && reached && !held) {
 		lostHistory = { kind: "rewritten", checkpointSeq: anchor.seq, foundSeq: lastSeq ?? 0 };
 	}
 	return reportFrom(judgeVerdict({ ...walker.verdict(), unparseable }, lostHistory), segments, firstSeq, lastSeq);

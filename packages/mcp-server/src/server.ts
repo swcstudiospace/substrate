@@ -34,19 +34,14 @@
  * bearer's surface — after the 401, before the handler and before the audit —
  * so one surface's storm cannot spend another's brief budget. See `admission.ts`.
  */
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import type { Transport, TransportSendOptions } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { JSONRPCMessage, MessageExtraInfo } from "@modelcontextprotocol/sdk/types.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { alertRoute, viewRoute } from "./superset/routes.ts";
 import { BASIC_CHALLENGE, effectiveAuthorization, isSupersetWebhook, offersBrowserSignIn, SUPERSET_WEBHOOK_SURFACE } from "./superset/sign-in.ts";
 import { withProvenanceExport } from "./recall-provenance-export.ts";
-import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
-import { auditMode } from "@substrate/audit";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { MAX_NEARDUP_ITEMS, MAX_NEARDUP_TEXT_CHARS } from "@substrate/corpus";
 import {
 	classifyEventRefusal,
-	evaluateAdmissionSlo,
 	evaluateDocsFreshnessSlo,
 	evaluateErrorBurnFromSnapshot,
 	type ErrorBurnResult,
@@ -71,17 +66,16 @@ import {
 	unmappedBearer,
 	type SubstrateConfig,
 } from "./config.ts";
-import { primaryDidNotServe } from "./docs-search.ts";
 import { startedFabricViewCache, resolveFabricAuth } from "./fabric-auth.ts";
-import { Admission, admitBatch, budgetBody, budgetRefusal, isRefusal, LONG_POLL_RETRY_AFTER_S, longPollBody, LongPollSlots, routeClass, type AdmissionVerdict } from "./admission.ts";
+import { Admission, isRefusal, LONG_POLL_RETRY_AFTER_S, longPollBody, LongPollSlots, routeClass } from "./admission.ts";
 import type { SteeringAcknowledgeReply } from "./planning/steering-delivery.ts";
 import { LeaseExpirySweeper, loadLeaseReapSettings } from "./lease-sweeper.ts";
 import { parseAcknowledgeBody, parseDirectivesQuery, parseQueueBody, parseSessionsQuery, parseWaitQuery, restDirective, steeringHttpStatus, steeringRetryAfterS, SteeringReadUnavailableError } from "./planning/steering-rest.ts";
-import { acknowledgeSteeringWithState, DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_INPUT, LIVE_SESSION_UPDATE_INPUT, LiveSessionBoundaryError, queueSteering, type LiveCallFailure, type PreparedLiveDispatch, type SteeringWriteResult } from "./planning/steering-tools.ts";
+import { isAnonymousSteeringRequest } from "./planning/steering-anonymous.ts";
+import { acknowledgeSteeringWithState, DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_INPUT, LIVE_SESSION_UPDATE_INPUT, LiveSessionBoundaryError, queueSteering, type SteeringWriteResult } from "./planning/steering-tools.ts";
 import { z, ZodError } from "zod";
 import { parseSessionContextArgs, SESSION_CONTEXT_DISABLED, SESSION_CONTEXT_DISABLED_MESSAGE } from "./session-context.ts";
-import type { EventBus } from "./event-bus.ts";
-import { buildAgentCard, isKnownCardSurface } from "./agent-card.ts";
+import { isKnownCardSurface } from "./agent-card.ts";
 import { parseBriefProfile } from "./brief-profile.ts";
 import { syncLagSeconds } from "./corpus/sync-event.ts";
 import { freshnessGauges } from "./docs-freshness.ts";
@@ -90,39 +84,28 @@ import { formatDrift } from "./drift.ts";
 import { IdempotencyRefusal, InvalidEventError } from "./event.ts";
 import { checkoutHead } from "./git.ts";
 import { emitWithLoopFanout, loopFanoutStubWriters } from "./loop-fanout-wire.ts";
-import type { CursorPosition, GreptimeClient } from "./greptime.ts";
 import { InvalidHandoffError } from "./handoff.ts";
+import type { McpCaller } from "./mcp.ts";
+import { ingestThroughRag, queryLightragThroughRag, searchThroughRag } from "./rag-flow.ts";
+import { ragMachine, withLightragNotice } from "./rag-machine.ts";
+import { attributedSurface, surfaceClaimRefusal } from "./mcp-attribution.ts";
+import { APPEND_INPUT, CONTEXT_WINDOW_DISABLED, contextWindowFor } from "./context-window/tool.ts";
+import { isLightragQueryMode } from "./planes/lightrag.ts";
 import {
-	attributedSurface,
-	augmentRagQuery,
-	createMcpServer,
-	getCachedRagResult,
-	hindsightRagFallback,
-	ingestRefusalIsGate,
-	lightragReplayKey,
-	ragGraphCounts,
-	ragMachine,
-	setCachedRagResult,
-	surfaceClaimRefusal,
-	type McpCaller,
-	withLightragNotice,
-} from "./mcp.ts";
-import { isLightragQueryMode, LIGHTRAG_CIRCUIT_OPEN } from "./planes/lightrag.ts";
-import {
-	auditRefusal,
-	auditToolCalls,
-	measureToolDispatch,
 	buildGraphEvidence,
 	normalizeRoute,
 	renderEvidenceHtml,
 	startRequestSpan,
-	toolCallsIn,
 	type Observability,
 } from "./observe.ts";
 import { MetricHistoryMemo, bucketedValues, metricHistoryAnswer } from "./metrics-history.ts";
 import { registeredClients } from "./client-registry.ts";
 import { redact } from "./redact.ts";
-import { restDeclaration, toolDeclaration } from "./route-policy.ts";
+import { restDeclaration } from "./route-policy.ts";
+import { REPORT_HEADER } from "./dataplane/contracts.ts";
+import { restReport, type ServerReceipts } from "./dataplane/server-receipts.ts";
+import { bearerOf, clientAddress, elevated, identityContext, refusesBearer, sendThrottled, throttledRefusal } from "./dataplane/hooks/identity.ts";
+import { IDENTITY } from "./dataplane/features/identity/index.ts";
 // insights:begin
 import { insightIdOf } from "./insights/route.ts";
 import { insightIndexResponse, insightResponse } from "./insights/serve.ts";
@@ -143,12 +126,28 @@ import {
 } from "./skills/request.ts";
 import { PROPOSE_BATCH_MAX } from "./skills/propose.ts";
 import { approvalBodyProblem, approvalFailure, toApprovalRequest } from "./skills/registry.ts";
-import { EVENT_KINDS, isGuestSurface, SURFACES, type Surface } from "./types.ts";
-import { guestMcpRefusal, guestRouteRefusal } from "./guest-tenants.ts";
+import { ANONYMOUS_SURFACE, EVENT_KINDS, isGuestSurface, SURFACES, type Surface } from "./types.ts";
+import { guestRouteRefusal } from "./guest-tenants.ts";
 import { parseClaimsQuery } from "./worktree-claims.ts";
 import { parseWorktreeListQuery, validateWorktreeReport, WORKTREE_REPORT_MAX_BYTES } from "./worktree-registry.ts";
 import { isLocalPeer, livezBody, LoopLagMonitor } from "./watchdog.ts";
-import { ragRetryDelay } from "./rag-retry.ts";
+import { STREAM_BATCH, STREAM_IDLE_MS, STREAM_MAX_BACKLOG_BYTES, STREAM_NEEDS_SURFACE, STREAM_POLL_MS, STREAM_RETRY_AFTER_S, StreamSlots, openEventStream, streamRefusal } from "./events-stream.ts";
+import {
+	BodyTooLargeError,
+	DOCS_MAX_BODY_BYTES,
+	MAX_BODY_BYTES,
+	PUBLIC_EDGE_HEADER,
+	auditRest,
+	isLoopbackRemote,
+	isProxied,
+	readBody,
+	rememberClaim,
+	send,
+	sendBudgetRefusal,
+	sendJson,
+	stderrCause,
+} from "./http-io.ts";
+import { handleMcp } from "./mcp-http.ts";
 import { reservedEmitRefusal } from "./reserved-actions.ts";
 
 /** One hour. Anonymous callers are logged once per window, not once per request. */
@@ -180,24 +179,6 @@ function anonymousRoute(pathname: string): string {
 	return ANONYMOUS_ROUTES.has(pathname) ? pathname : normalizeRoute(pathname);
 }
 
-/** A claimed surface, bounded: a known surface, `none`, or `unrecognised`. */
-function boundClaim(value: unknown): string {
-	if (typeof value !== "string" || value.length === 0) return "none";
-	return (SURFACES as readonly string[]).includes(value) ? value : "unrecognised";
-}
-
-/** The surface a body tried to name, including an MCP tool argument. Null when it named none. */
-function findClaim(body: unknown): string | null {
-	if (!body || typeof body !== "object") return null;
-	const record = body as Record<string, unknown>;
-	if ("surface" in record) return boundClaim(record.surface);
-	const params = record.params;
-	if (!params || typeof params !== "object") return null;
-	const args = (params as { arguments?: unknown }).arguments;
-	if (!args || typeof args !== "object" || !("surface" in args)) return null;
-	return boundClaim((args as { surface: unknown }).surface);
-}
-
 /**
  * What a refused event looked like, bounded so the log line carries no payload: a known
  * surface or kind verbatim, an unknown one as `unrecognised:<name>` only when the name is a
@@ -211,11 +192,6 @@ export function refusalShape(body: unknown): { surface: string; kind: string } {
 		return /^[a-z0-9][a-z0-9._-]{0,39}$/.test(value) ? `unrecognised:${value}` : "unrecognised:invalid";
 	};
 	return { surface: bound(record.surface, SURFACES), kind: bound(record.kind, EVENT_KINDS) };
-}
-
-function rememberClaim(claim: { surface: string }, body: unknown): void {
-	const found = findClaim(body);
-	if (found !== null) claim.surface = found;
 }
 
 /**
@@ -303,6 +279,8 @@ export interface HttpServerOptions {
 	streamIdleMs?: number;
 	/** `/events/stream` slow-consumer cap; production uses `STREAM_MAX_BACKLOG_BYTES`. */
 	streamMaxBacklogBytes?: number;
+	/** How long `close` waits for open connections before cutting them; production uses `CLOSE_GRACE_MS`. */
+	closeGraceMs?: number;
 	/** Directory the merge-trigger's local docs ingest scans; production runs from the repo root. */
 	docsIngestBaseDir?: string;
 }
@@ -310,16 +288,6 @@ export interface HttpServerOptions {
 /** Distinct keys one hourly line may hold before the rest are counted as `other`. */
 const MAX_LOG_KEYS = 50;
 
-const MAX_BODY_BYTES = 1_000_000;
-
-/**
- * Room for the documented ingest call cap (5 MB of pages plus JSON
- * overhead). `/docs/ingest` and `/mcp` read with this; every other route
- * keeps the 1 MB cap. The MCP door serves loopback callers and the buffer
- * is transient, so the wider cap buys ingest without opening a new
- * amplification path.
- */
-const DOCS_MAX_BODY_BYTES = 6_000_000;
 /** A reconcile request is `{protocol, execute}`; a body past this is not one. */
 const RECONCILE_MAX_BODY_BYTES = 4096;
 
@@ -332,12 +300,11 @@ const NEARDUP_MAX_BODY_BYTES = MAX_NEARDUP_ITEMS * (MAX_NEARDUP_TEXT_CHARS * 4 +
 /** How long a request may take to arrive: its headers, then the whole request. Bounds a slow client, not a response. */
 const HEADERS_TIMEOUT_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 120_000;
-
-/** One stderr line for a caught cause: redacted, stripped of every control character (C0, DEL/C1 and the Unicode line separators, not just CR/LF, so an upstream message cannot rewrite the terminal line) and capped, so it can neither forge log lines nor grow the log without bound. Exported for the plane-error redaction regression test. */
-export function stderrCause(cause: unknown): string {
-	// C0, DEL and C1 controls and the Unicode line and paragraph separators, so untrusted error text stays on one line.
-	return redact(String(cause)).replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").slice(0, 200);
-}
+/**
+ * How long `server.close` waits for requests in flight before cutting them. Longer than the Greptime statement timeout
+ * (5 s), so an event still being appended ends up stored or parked, and well inside the unit's 90 s stop timeout.
+ */
+const CLOSE_GRACE_MS = 25_000;
 
 /** Hostnames a loopback caller uses. The bound port is checked beside them. */
 const LOOPBACK_HOSTNAMES: Record<string, true> = { "127.0.0.1": true, localhost: true, "[::1]": true };
@@ -351,6 +318,9 @@ const JSON_BODY_ROUTES: Record<string, true> = {
 	"/events/query": true,
 	"/memory": true,
 	"/memory/recall": true,
+	"/context/append": true,
+	"/presence/publish": true,
+	"/nudges": true,
 	"/handoff": true,
 	"/drift": true,
 	"/verify": true,
@@ -372,16 +342,6 @@ const JSON_BODY_ROUTES: Record<string, true> = {
 	"/cross-repo/compensate": true,
 	"/mcp": true,
 };
-
-/**
- * A body over the route's cap. Final for that body: every route answers it 413.
- */
-export class BodyTooLargeError extends Error {
-	constructor() {
-		super("request body too large");
-		this.name = "BodyTooLargeError";
-	}
-}
 
 /** Why an anonymous proposal is refused, even on a run that allows anonymous callers. */
 const PROPOSAL_NEEDS_SURFACE = "skills_propose needs an authenticated surface; nothing was proposed";
@@ -471,90 +431,6 @@ function localIngestSource(dataset: string, config: SubstrateConfig, agentSubstr
 	return undefined;
 }
 
-/** Why an anonymous stream is refused, even on a run that allows anonymous callers. */
-const STREAM_NEEDS_SURFACE = "events stream needs an authenticated surface; nothing was streamed";
-
-/*
- * The bounds of one `/events/stream` connection. Deliberately constants, not
- * configuration: a poll interval a config file can crank down is a ledger load it
- * can silently multiply, and the bounds exist so a stream never costs more than
- * the polling it replaces. Tests inject smaller values through `HttpServerOptions`.
- */
-
-/** How often one connection polls the ledger for rows after its cursor. */
-export const STREAM_POLL_MS = 500;
-/** Close a connection that has delivered nothing for this long; the client reconnects with Last-Event-ID and resumes. */
-export const STREAM_IDLE_MS = 5 * 60_000;
-/** Rows one poll may deliver: the ledger is the buffer, so no connection reads past this per tick. */
-export const STREAM_BATCH = 200;
-/** Unflushed bytes past which a slow consumer is cut off instead of buffered without limit. */
-export const STREAM_MAX_BACKLOG_BYTES = 1_000_000;
-
-/**
- * The refusals a `/events/stream` connection is answered with before anything
- * opens, in the order they are checked. The 401 is the same door decision
- * `/docs/merge-trigger` makes: an unauthenticated caller is refused even on a run
- * that allows anonymous callers, because a stream is a standing read of the whole
- * trail and no bridge run should hand that to whoever can reach the port. Only
- * then the loopback check, for the same reason the merge-trigger is loopback-only.
- * Null when the connection may proceed.
- */
-export function streamRefusal(
-	surface: Surface | null,
-	remoteAddress: string | undefined,
-	headers: IncomingHttpHeaders = {},
-): { status: number; error: string } | null {
-	if (surface === null) return { status: 401, error: STREAM_NEEDS_SURFACE };
-	if (!isLoopbackRemote(remoteAddress) || isProxied(headers)) {
-		return { status: 403, error: "events stream is a loopback route; the caller is not loopback" };
-	}
-	return null;
-}
-
-/** Most `/events/stream` connections one surface may hold at once. */
-export const STREAM_MAX_PER_SURFACE = 8;
-/** Most `/events/stream` connections the server holds at once, over all surfaces. */
-export const STREAM_MAX_TOTAL = 64;
-/** `Retry-After` of a refused stream: a slot frees when a client leaves or idles out, which has no computed wait. */
-const STREAM_RETRY_AFTER_S = 5;
-
-/** The open-stream slots of one server: a cap per surface and one over all. */
-export class StreamSlots {
-	private readonly total = new LongPollSlots(STREAM_MAX_TOTAL);
-	private readonly surfaces = new Map<Surface, LongPollSlots>();
-
-	/** Takes one slot and returns its release (safe to call twice), or null when either cap is full. */
-	acquire(surface: Surface): (() => void) | null {
-		let own = this.surfaces.get(surface);
-		if (own === undefined) {
-			own = new LongPollSlots(STREAM_MAX_PER_SURFACE);
-			this.surfaces.set(surface, own);
-		}
-		const releaseOwn = own.acquire();
-		if (releaseOwn === null) return null;
-		const releaseTotal = this.total.acquire();
-		if (releaseTotal === null) {
-			releaseOwn();
-			return null;
-		}
-		return () => {
-			releaseOwn();
-			releaseTotal();
-		};
-	}
-}
-
-/** Set by the public nginx vhost only. Local clients never send it, so the anonymous bridge stays on loopback. */
-export const PUBLIC_EDGE_HEADER = "x-substrate-edge";
-
-/** Headers a reverse proxy or the public edge adds. Their presence means the socket peer is the proxy, not the caller. */
-const PROXY_HEADERS = ["x-forwarded-for", "x-real-ip", "forwarded", PUBLIC_EDGE_HEADER] as const;
-
-/** Whether the request was relayed, so a loopback `remoteAddress` says nothing about where the caller is. */
-function isProxied(headers: IncomingHttpHeaders): boolean {
-	return PROXY_HEADERS.some((name) => headers[name] !== undefined);
-}
-
 /**
  * A request that arrived through the public edge without a surface token.
  * `GET /healthz` stays open: it carries no lesson or session content.
@@ -569,21 +445,6 @@ export function publicEdgeNeedsBearer(
 	const edge = Array.isArray(edgeHeader) ? edgeHeader[0] : edgeHeader;
 	if (edge !== "public" || surface !== null) return false;
 	return !((method ?? "GET") === "GET" && pathname === "/healthz");
-}
-
-/**
- * Whether the request arrived over the loopback interface.
- *
- * The whole 127/8 in every notation (`::ffff:`-mapped IPv6 included) plus
- * `::1` — the same loopback set `parseRedisUrl` refuses plaintext redis
- * outside of. Node writes IPv4 remotes as a dotted quad and IPv6 remotes
- * either bare or v4-mapped; a DNS name never appears in `remoteAddress`.
- */
-export function isLoopbackRemote(remoteAddress: string | undefined): boolean {
-	const address = (remoteAddress ?? "").toLowerCase().replace(/^::ffff:/, "");
-	if (address === "::1") return true;
-	const octets = address.split(".");
-	return octets.length === 4 && octets[0] === "127" && octets.slice(1).every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
 }
 
 /** The configured public origin as a URL, or null when it does not parse. */
@@ -686,47 +547,12 @@ export function memoryWriteStatus(result: { outcome: string; reason: string; ver
 	}
 }
 
-async function readBody(req: IncomingMessage, maxBytes: number = MAX_BODY_BYTES): Promise<string> {
-	const chunks: Buffer[] = [];
-	let size = 0;
-	for await (const chunk of req) {
-		size += (chunk as Buffer).length;
-		if (size > maxBytes) throw new BodyTooLargeError();
-		chunks.push(chunk as Buffer);
-	}
-	return Buffer.concat(chunks).toString("utf8");
-}
-
-function send(
-	res: ServerResponse,
-	status: number,
-	body: string,
-	contentType = "text/plain; charset=utf-8",
-	headers: Record<string, string> = {},
-): void {
-	res.writeHead(status, { "content-type": contentType, ...headers });
-	res.end(body);
-}
-
 /** `GET /healthz` as last computed, for pollers (uplift-2 R1). */
 interface HealthMemo {
 	status: number;
 	body: Record<string, unknown>;
 	/** Epoch ms when the body was computed. */
 	at: number;
-}
-
-function sendJson(res: ServerResponse, status: number, value: unknown): void {
-	send(res, status, JSON.stringify(value), "application/json");
-}
-
-/**
- * The refusal of an enforced budget: 429 for a spent bucket, 503 for a fail-closed class while the cache plane is open;
- * with an integer `Retry-After` and the bounded body from `admission.ts`. Sent before the handler and before the audit — a refused
- * request did nothing, so there is no action to record, only a decision to count.
- */
-function sendBudgetRefusal(res: ServerResponse, verdict: AdmissionVerdict, body: unknown = budgetBody(verdict)): void {
-	send(res, verdict.decision === "refused" ? 503 : 429, JSON.stringify(body), "application/json", { "retry-after": String(verdict.retryAfterS) });
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -745,57 +571,8 @@ function bodySurface(body: Record<string, unknown>): Surface | null {
 	return typeof body.surface === "string" ? (body.surface as Surface) : null;
 }
 
-/**
- * Audit a REST route the same way the MCP gate audits a tool call, and report a denial.
- *
- * Both transports are covered on purpose. If MCP tool calls were audited and the
- * equivalent REST route were not, `/events` would be an unaudited door to the same
- * action — the exact shape of hole the store lock exists to close, and one a hook
- * would walk through by design, since a hook cannot call an MCP tool.
- *
- * **The denial is returned, not swallowed.** This used to discard it, which made every
- * REST route effectively fail-open whatever its tool's audit mode said: an unwritable
- * audit file refused MCP `memory_write` and let the same write through `POST /memory`,
- * so the fail-closed policy had a door beside it that was always unlocked. `auditedRest`
- * is the wrapper every route goes through, so honouring it is not a line a future route
- * has to remember.
- *
- * `/healthz`, `/metrics`, `/slo`, `/slo/history` and `/livez` are not audited: they are monitoring traffic, no
- * agent action is behind them, and a trail dominated by a Prometheus scrape is a
- * trail nobody reads.
- */
-async function auditRest(
-	observability: Observability,
-	surface: Surface | null,
-	tool: string,
-	body: Record<string, unknown>,
-): Promise<string | null> {
-	const outcome = await auditToolCalls(observability, surface, [{ id: null, tool, args: body }], "rest").catch(
-		(cause: unknown) => {
-			// `auditToolCalls` turns an `AuditUnavailableError` into a denial itself, so
-			// reaching here means something else threw — a body that overflows the argument
-			// encoder, say, which a caller can produce with deep enough nesting inside the
-			// body-size limit.
-			//
-			// **The tool's mode still decides.** Denying unconditionally made a fault in the
-			// audit path able to refuse `/brief`, which is fail-open precisely so that the
-			// substrate cannot fail an agent's turn — the audit becoming a new way to lose a
-			// brief is the thing the mode exists to prevent. A fail-closed route is refused,
-			// because there the unrecorded write is the worse outcome; a fail-open route is
-			// served, with the fault on stderr where an operator sees it.
-			process.stderr.write(`[substrate] audit of ${tool} failed unexpectedly: ${stderrCause(cause)}\n`);
-			const refused = auditMode(tool) === "fail-closed";
-			// The decision recorded is the decision taken. Counting a refused write as
-			// `allowed` made the audit-failure metric disagree with what the caller was
-			// answered, which is the one thing that metric exists to show.
-			observability.instruments.recordAudit({ decision: refused ? "denied" : "allowed", written: false });
-			return refused
-				? { denials: new Map<string, string>([["null", `the MCP audit chain could not take the record for ${tool}`]]) }
-				: { denials: new Map<string, string>() };
-		},
-	);
-	return outcome.denials.get("null") ?? null;
-}
+/** Requests whose audited call gets a server receipt (CDP-158-04); none while `SUBSTRATE_TOOL_RECEIPTS` is off. */
+const restReceipts = new WeakMap<ServerResponse, ServerReceipts>();
 
 /**
  * Audit a route, and answer the caller ourselves if the audit refuses.
@@ -814,15 +591,28 @@ async function auditedRest(
 	body: Record<string, unknown>,
 ): Promise<boolean> {
 	const denial = await auditRest(observability, surface, tool, body);
+	const receipts = restReceipts.get(res);
+	if (receipts !== undefined && surface !== null && !restReport(tool, body)) {
+		const startedAt = Date.now();
+		const started = performance.now();
+		const call = { id: null, tool, args: body };
+		if (denial !== null) receipts.offer({ surface, call, outcome: "denied", startedAt, durationMs: 0 });
+		else {
+			res.once("finish", () => {
+				const outcome = res.statusCode < 400 ? "ok" : res.statusCode === 401 || res.statusCode === 403 ? "denied" : "error";
+				receipts.offer({ surface, call, outcome, startedAt, durationMs: performance.now() - started });
+			});
+		}
+	}
 	if (denial === null) return true;
 	sendJson(res, 503, { error: denial });
 	return false;
 }
 
 /**
- * The shared opening of a steering route (phase 67): a bearer that names a surface, and steering switched on. Answers 401 or 404
+ * The shared opening of a steering route (phase 67): a caller with a surface, and steering switched on. Answers 401 or 404
  * itself and returns false when it refuses. The anonymous bridge does not reach these routes: a directive and a session list are
- * both about who is asking.
+ * both about who is asking. An anonymous steering caller (ADR 0036) arrives with the reserved `anonymous` surface.
  */
 function steeringRouteOpen(res: ServerResponse, substrate: Substrate, surface: Surface | null): boolean {
 	if (surface === null) {
@@ -845,62 +635,6 @@ function sessionBindingOf(req: IncomingMessage): string | undefined {
 	const value = req.headers["x-substrate-session-binding"];
 	return typeof value === "string" ? (value.length <= 128 ? value : "invalid") : value === undefined ? undefined : "invalid";
 }
-/** A live batch that failed before any call ran, as its caller reads it: the arguments it could not parse, or an internal fault under its correlation id. */
-type LiveBatchFault = { error: "invalid arguments"; problem: string } | { error: "internal error"; correlation_id: string };
-function liveBatchRefusal(body: unknown, refusal: LiveCallFailure | LiveBatchFault): unknown {
-	const elements = Array.isArray(body) ? body : [body];
-	const replies = elements.flatMap((element: unknown) => {
-		const message = element !== null && typeof element === "object" ? element as Record<string, unknown> : {};
-		if (!Object.hasOwn(message, "id")) return [];
-		const params = message.params !== null && typeof message.params === "object" ? message.params as Record<string, unknown> : {};
-		const args = params.arguments !== null && typeof params.arguments === "object" ? params.arguments as Record<string, unknown> : {};
-		const live = typeof params.name === "string" && (["docs_steering_session", "steering_session_heartbeat", "steering_session_close", "steering_queue", "steering_acknowledge", "steering_list"].includes(params.name) || (["docs_search", "memory_brief"].includes(params.name) && args.steering_session_id !== undefined));
-		return [live
-			? { jsonrpc: "2.0", id: message.id ?? null, result: { content: [{ type: "text", text: JSON.stringify(refusal, null, 2) }], isError: true } }
-			: { jsonrpc: "2.0", id: message.id ?? null, error: { code: -32000, message: "batch not dispatched", data: { code: "batch-not-dispatched" } } }];
-	});
-	return Array.isArray(body) ? replies : replies[0];
-}
-
-/**
- * Answers a live batch whose preparation or audit threw. A boundary refusal and an invalid argument list are tool errors the
- * caller can act on. Any other throw is a dependency failure: it is logged under a correlation id and answered the same way,
- * so the caller gets a reply rather than a crashed request.
- */
-function sendLiveFault(res: ServerResponse, body: unknown, cause: unknown): void {
-	if (cause instanceof LiveSessionBoundaryError) {
-		sendLiveRefusal(res, liveBatchRefusal(body, cause.refusal));
-		return;
-	}
-	if (cause instanceof ZodError) {
-		const problem = cause.issues.map((issue) => `${issue.path.map(String).join(".") || "arguments"}: ${issue.message}`).join("; ");
-		sendLiveRefusal(res, liveBatchRefusal(body, { error: "invalid arguments", problem }));
-		return;
-	}
-	const correlationId = randomUUID();
-	process.stderr.write(`[substrate] POST /mcp correlation=${correlationId}: ${stderrCause(cause)}\n`);
-	sendLiveRefusal(res, liveBatchRefusal(body, { error: "internal error", correlation_id: correlationId }));
-}
-
-/** Runs one live step of an MCP batch. A throw is answered by `sendLiveFault`; `undefined` tells the caller it was answered. */
-async function settleLiveStep<T>(res: ServerResponse, body: unknown, step: () => Promise<T>): Promise<T | undefined> {
-	try {
-		return await step();
-	} catch (cause) {
-		sendLiveFault(res, body, cause);
-		return undefined;
-	}
-}
-
-/** A live batch's answer: `202` when no call expects a reply, otherwise its JSON-RPC replies at `200`. */
-function sendLiveRefusal(res: ServerResponse, answer: unknown, headers: Record<string, string> = {}): void {
-	if (answer === undefined || (Array.isArray(answer) && answer.length === 0)) {
-		res.writeHead(202).end();
-		return;
-	}
-	send(res, 200, JSON.stringify(answer), "application/json", headers);
-}
-
 /** Audit tool names of the Superset routes, for their denial records, keyed by `method pathname`. */
 const SUPERSET_AUDIT_TOOLS: Readonly<Record<string, "superset_view" | "superset_alert">> = { "GET /superset/view": "superset_view", "POST /superset/alert": "superset_alert" };
 const SUPERSET_DENIAL_RECORDS_PER_MINUTE = 30;
@@ -916,6 +650,8 @@ export function createHttpServer(
 	// `/livez` (uplift-4 S3) answers from this monitor alone: no store, no plane.
 	const loopLag = new LoopLagMonitor();
 	loopLag.start();
+	// The corpus refresh jobs read the same checkouts the merge trigger does.
+	substrate.docsSource = (dataset) => localIngestSource(dataset, config, options.docsIngestBaseDir ?? process.cwd());
 	// Read once here so a malformed `SUBSTRATE_BURN_*` ceiling warns at boot, not on
 	// the first scrape; the route re-reads the environment per request and the
 	// reader warns once per variable, so this line never repeats itself.
@@ -969,14 +705,27 @@ export function createHttpServer(
 		script: (script, keys, args) => substrate.cacheScript(script, keys, args),
 		now,
 		record: (verdict) => observability.observer.admission?.(verdict),
+		override: async (surface, klass) => {
+			const identity = identityContext(substrate.dataplane);
+			return identity === null ? null : IDENTITY.budgets.limitFor(identity, surface, klass);
+		},
+		decided: (overrideId, admitted) => IDENTITY.budgets.decided(overrideId, admitted),
 	});
 	// The held long polls: their own slots, not a token of the shared budget (`admission.ts`, `LongPollSlots`).
 	const longPolls = new LongPollSlots();
 	const streams = new StreamSlots();
+	// Aborted by `server.close`: every open event stream ends then, and its client resumes from Last-Event-ID.
+	const streamShutdown = new AbortController();
 	// The configured public origin, parsed once. When it does not parse, only loopback is answered.
 	const publicOrigin = parsePublicOrigin(config.publicOrigin);
 	// XFD-41: a scope per request, so the plane calls it makes are children of its span.
-	const server = createServer((req, res) => void runInSpanScope(() => handleRequest(req, res)));
+	// Requests not yet answered or dropped: what `server.close` cuts when its grace passes.
+	const inFlight = new Set<IncomingMessage>();
+	const server = createServer((req, res) => {
+		inFlight.add(req);
+		res.on("close", () => inFlight.delete(req));
+		void runInSpanScope(() => handleRequest(req, res));
+	});
 	async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		// A malformed Host or request target is the caller's error: a 400, not a throw out of this async listener,
 		// which used to take the process down. A Host that is neither loopback on the bound port nor the public
@@ -1027,7 +776,8 @@ export function createHttpServer(
 			// decides after this gate, and reconcile reads no operator authority from the route.
 			"/corpus/status": "corpus_status", "/corpus/plan": "corpus_status", "/corpus/neardup": "corpus_status", "/corpus/gaps": "corpus_status", "/corpus/root": "corpus_status", "/corpus/proof": "corpus_status", "/corpus/anchor": "corpus_status",
 			"/skills/propose": "skills_propose", "/skills/approve": "skills_approve", "/skills": "skills_list",
-			"/session/context": "session_context", "/worktrees": "worktree_list", "/worktrees/report": "worktree_report",
+			"/session/context": "session_context", "/context/append": "context_append", "/worktrees": "worktree_list", "/worktrees/report": "worktree_report",
+			"/presence/publish": "presence_publish", "/nudges": "next_action",
 			"/cross-repo/fanout": "cross_repo_fanout", "/cross-repo/status": "cross_repo_status", "/cross-repo/compensate": "cross_repo_compensate",
 			"/repo-scope/status": "repo_scope_status", "/insights": "insight_list",
 		};
@@ -1074,10 +824,15 @@ export function createHttpServer(
 			}
 		}
 		if (fabric.refuse) {
+			if (await throttledRefusal(substrate.dataplane, res, { address: clientAddress(req), reason: "fabric-refused" })) return;
 			sendJson(res, 401, { error: fabric.refuse.reason });
 			return;
 		}
 		const surface: Surface | null = fabric.surface;
+		// ADR 0036: an untokened caller on this host (or the tailnet) may be admitted to live steering, and to nothing else.
+		const anonymousSteering = surface === null && isAnonymousSteeringRequest(config.steeringAnonymous, { method: req.method ?? "GET", pathname: url.pathname, headers: req.headers, remoteAddress: req.socket.remoteAddress });
+		// The identity a steering route acts as. Admission, audit of everything else and the metrics keep `surface`.
+		const steeringSurface: Surface | null = anonymousSteering ? ANONYMOUS_SURFACE : surface;
 		// Superset's alert webhook, admitted by its own secret. It names no surface and opens no other route. It passes the public
 		// edge on purpose: the twin is another host and Superset can sign in only from the URL. A holder of that secret can publish a
 		// numbers-only alert event and nothing more; docs/runbooks/cloud-accounts.md says where to narrow who can reach the route.
@@ -1086,11 +841,13 @@ export function createHttpServer(
 		// What the transport establishes about the caller, before any request body is
 		// read. A signed handoff's sender and a forced release's authority are decided
 		// from this and never from an argument.
+		const operatorScope = operatorScopeFor(config, surface);
 		const caller: McpCaller = {
 			surface,
-			// FR-19: a scoped operator credential's authority names REST operations; on the
-			// MCP surface it is a plain surface token and no tool inherits operator from it.
-			isOperator: fabric.isOperator && operatorScopeFor(config, surface) === undefined,
+			// FR-19: a scoped operator holds operator authority on a route whose operation is in
+			// its scope. On /mcp and the exempt routes (no operation) it is a plain surface token
+			// and no tool inherits operator from it.
+			isOperator: fabric.isOperator && (operatorScope === undefined || (fabricOperation !== undefined && operatorScope.has(fabricOperation))),
 			...(fabric.attribution ? { fabric: fabric.attribution } : {}),
 			// Only while the bridge is on. A bare local run keeps the MCP defaults.
 			...(anonymousBridge(config) ? { tokenedSurfaces: new Set([...tokenedSurfaces(config), ...(surface !== null ? [surface] : [])]) } : {}),
@@ -1136,6 +893,7 @@ export function createHttpServer(
 				const anonRoute = anonymousRoute(url.pathname);
 				observability.instruments.recordAnonymous({ route: anonRoute, claimedSurface: claim.surface });
 				anonymousLog.record(anonRoute, claim.surface);
+				if (substrate.dataplane?.runs("identity") === true) IDENTITY.anonymous.seen(anonRoute, claim.surface, new Date());
 			}
 		});
 
@@ -1173,12 +931,13 @@ export function createHttpServer(
 			!supersetWebhook &&
 			(unmappedBearer(config, authorization) ||
 				publicEdgeNeedsBearer(req.headers[PUBLIC_EDGE_HEADER], req.method, url.pathname, surface) ||
-				(!openHealth && !config.allowAnonymous && surface === null))
+				(!openHealth && !config.allowAnonymous && !anonymousSteering && surface === null))
 		) {
 			if (req.method === "POST" && url.pathname === "/events") eventRefusal = "auth";
 			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`];
 			// Off, the routes do not exist (404 to a known caller), so there is nothing to record a denial of.
 			if (supersetTool !== undefined && substrate.superset !== null) recordSupersetDenial(supersetTool);
+			if (await throttledRefusal(substrate.dataplane, res, { address: clientAddress(req), reason: unmappedBearer(config, authorization) ? "unknown-bearer" : "missing-bearer" })) return;
 			sendJson(res, 401, { error: "unknown or missing bearer token" });
 			return;
 		}
@@ -1187,9 +946,25 @@ export function createHttpServer(
 		if (isGuestSurface(surface)) {
 			const refusal = guestRouteRefusal(config.guests, surface, url.pathname);
 			if (refusal !== null) {
+				if (await throttledRefusal(substrate.dataplane, res, { address: clientAddress(req), reason: "guest-refused", surface, tool: url.pathname })) return;
 				sendJson(res, 403, refusal);
 				return;
 			}
+		}
+		// CF-IDENTITY: a throttled source, a revoked bearer or an ended seat is stopped here, and a live elevation raises this route.
+		const identity = identityContext(substrate.dataplane);
+		if (identity !== null && !supersetWebhook && !openHealth) {
+			const throttle = await IDENTITY.failures.admit(identity, { address: clientAddress(req), surface });
+			if (throttle !== null) {
+				sendThrottled(res, throttle);
+				return;
+			}
+			const token = bearerOf(authorization);
+			if (surface !== null && token !== null && (await refusesBearer(identity, surface, token, route))) {
+				sendJson(res, 401, { error: "unknown or missing bearer token" });
+				return;
+			}
+			if (!caller.isOperator && fabricOperation !== undefined && (await elevated(substrate.dataplane, surface, [fabricOperation]))) caller.isOperator = true;
 		}
 		// Every POST that parses a JSON body answers 415 to any other media type. This runs after the bearer, so a
 		// caller with none still gets its 401, and before admission, so a refused request spends no budget.
@@ -1217,6 +992,14 @@ export function createHttpServer(
 				sendBudgetRefusal(res, verdict);
 				return;
 			}
+		}
+		// CF-IDENTITY-01: who this call was, from authentication alone. `/mcp` records each tool call in `handleMcp`.
+		if (identity !== null && klass !== null && fabricOperation !== undefined && !fabricOperation.startsWith("rest:")) {
+			void IDENTITY.attributions.record(identity, { requestId: randomUUID(), tool: fabricOperation, surface, ...(caller.fabric === undefined ? {} : { fabric: caller.fabric }) });
+		}
+		// A collector's or capture hook's own post, and a replay of one, is reporting rather than a tool call.
+		if (substrate.serverReceipts && surface !== null && !isGuestSurface(surface) && req.headers[REPORT_HEADER] === undefined && req.headers["x-substrate-replay"] === undefined) {
+			restReceipts.set(res, substrate.serverReceipts);
 		}
 		try {
 			if (req.method === "GET" && url.pathname === "/healthz") {
@@ -1343,7 +1126,7 @@ export function createHttpServer(
 				const planes = observability.evaluatePlanes(substrate.planesConfigured());
 				// The admission refusal rate (uplift-3 N3) rides beside the catalogue
 				// the same way: one objective, `insufficient-data` under 100 decisions.
-				const admissionSlo = evaluateAdmissionSlo(observability.snapshot());
+				const admissionSlo = observability.evaluateAdmission();
 				// The docs-search latency objective (uplift-3 N5) rides beside it too:
 				// one row, `docs.search.p95`, in the catalogue's entry shape, never
 				// folded into `breached`.
@@ -1484,7 +1267,7 @@ export function createHttpServer(
 					sendJson(res, 403, { error: cardRefusal });
 					return;
 				}
-				sendJson(res, 200, buildAgentCard(cardSurface, await substrate.teachablesForSurface(cardSurface)));
+				sendJson(res, 200, await substrate.agentCard(cardSurface));
 				return;
 			}
 
@@ -1518,6 +1301,8 @@ export function createHttpServer(
 				// Phase 98 U1: explicit chain params (`last_trace_id` + `past_trace_ids`). An `If-None-Match`-style header was
 				// rejected — that header is the ETag cache validator, and a 304 still mints and links a fresh trace.
 				const body = LIVE_BRIEF_INPUT.omit({ session_binding: true, if_none_match: true }).extend({ surface: z.string().optional(), last_trace_id: z.string().optional(), past_trace_ids: z.array(z.string()).optional() }).parse(raw ? JSON.parse(raw) : {});
+				// Phase 98 U1: one fresh trace id per answer (304s included), linked to the chain the caller offered.
+				const trace = chainBriefTrace({ last_trace_id: body.last_trace_id, past_trace_ids: body.past_trace_ids });
 				rememberClaim(claim, body);
 				// A tokened caller's brief is its own surface's: a body naming another is refused, not served as theirs.
 				const briefRefusal = surfaceClaimRefusal(surface, body.surface);
@@ -1539,7 +1324,7 @@ export function createHttpServer(
 					sendJson(res, 400, { error: requested.error });
 					return;
 				}
-				const { detail: brief, notModified } = await substrate.briefConditional(
+				const { detail: brief, notModified, mode } = await substrate.briefConditional(
 					{
 						...(typeof body.repo === "string" ? { repo: body.repo } : {}),
 						...(typeof body.branch === "string" ? { branch: body.branch } : {}),
@@ -1553,14 +1338,13 @@ export function createHttpServer(
 					// The profile follows the resolved bearer, never the body's `surface` (attribution only).
 					surface,
 					{ caller: { surface, isOperator: caller.isOperator }, sessionBinding: sessionBindingOf(req), invocationArgs: { repo: body.repo, branch: body.branch, graph_id: body.graph_id, session_id: body.session_id, steering_session_id: body.steering_session_id, surface: body.surface, profile: body.profile }, transport: "rest" },
+					{ traceId: trace.trace_id, sinceTraceId: body.since_trace_id },
 				);
 				// uplift-2 R1: the caller can tell a degraded or snapshot brief from a
 				// complete one and skip one it already holds. A degraded answer is still
 				// 200 — the fail-open contract is unchanged; only the headers say so.
 				// `no-cache` means revalidate, not "do not store": the ETag is the validator.
-				// Phase 98 U1: one fresh trace id per answer (304s included), linked to the chain the caller offered. It rides
-				// headers only — the markdown body (and so the ETag) is untouched, so caching semantics are unchanged.
-				const trace = chainBriefTrace({ last_trace_id: body.last_trace_id, past_trace_ids: body.past_trace_ids });
+				// The trace rides headers only — the markdown body (and so the ETag) is untouched, so caching semantics are unchanged.
 				const headers: Record<string, string> = {
 					etag: brief.etag,
 					"cache-control": "no-cache",
@@ -1570,6 +1354,7 @@ export function createHttpServer(
 					// uplift-4 S4: additive; present only when the text is a last-good served inside the stale window.
 					...(brief.ageS !== undefined ? { "x-substrate-brief-age": String(brief.ageS) } : {}),
 					[BRIEF_TRACE_HEADER]: trace.trace_id,
+					...(mode === undefined ? {} : { "x-substrate-brief-mode": mode }),
 					...(trace.past_trace_ids.length > 0 ? { [BRIEF_TRACE_PAST_HEADER]: trace.past_trace_ids.join(",") } : {}),
 				};
 				if (notModified) {
@@ -1641,7 +1426,7 @@ export function createHttpServer(
 						surface: attribution.surface,
 					} as Parameters<Substrate["emit"]>[0],
 					{
-						emit: (input: Parameters<Substrate["emit"]>[0]) => substrate.emit(input, { replay: req.headers["x-substrate-replay"] === "1", gate: true }),
+						emit: (input: Parameters<Substrate["emit"]>[0]) => substrate.emit(input, { replay: req.headers["x-substrate-replay"] === "1", gate: true, ...(surface === null ? {} : { writer: surface }) }),
 						writers: loopFanoutStubWriters,
 					},
 				);
@@ -1796,7 +1581,7 @@ export function createHttpServer(
 						idleMs: options.streamIdleMs ?? STREAM_IDLE_MS,
 						batch: STREAM_BATCH,
 						maxBacklogBytes: options.streamMaxBacklogBytes ?? STREAM_MAX_BACKLOG_BYTES,
-					}, substrate.eventBus);
+					}, substrate.eventBus, streamShutdown.signal);
 				} catch (cause) {
 					// Setup failed before the stream opened, so an ordinary error response
 					// is still available — fail-open here means the caller learns the
@@ -1836,6 +1621,60 @@ export function createHttpServer(
 		// A read inside an agent's turn: fail-open, so anonymous callers reach
 		// the audit gate like every other read and an unreachable plane
 		// answers degraded rather than refusing the turn.
+		// The door for a client hook with no MCP session; the same service `context_append` calls.
+		if (req.method === "POST" && url.pathname === "/context/append") {
+			if (surface === null) {
+				sendJson(res, 401, { error: "the context window needs an authenticated surface" });
+				return;
+			}
+			const input = APPEND_INPUT.safeParse(JSON.parse(await readBody(req)));
+			if (!input.success) {
+				sendJson(res, 400, { error: input.error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`).join("; ") });
+				return;
+			}
+			// The text is never audited: the record names the session and the kind only.
+			if (!(await auditedRest(res, observability, surface, "context_append", { session_id: input.data.session_id, kind: input.data.kind ?? "output" }))) return;
+			const result = await contextWindowFor(substrate.config).append(surface, input.data);
+			sendJson(res, result.ok ? 200 : result.reason === CONTEXT_WINDOW_DISABLED ? 503 : 403, result);
+			return;
+		}
+
+		// The work board's door for a client hook with no MCP session; the same service `presence_publish` calls.
+		if (req.method === "POST" && url.pathname === "/presence/publish") {
+			if (surface === null) {
+				sendJson(res, 401, { error: "publishing presence needs an authenticated surface" });
+				return;
+			}
+			const body: unknown = JSON.parse(await readBody(req));
+			if (body === null || typeof body !== "object" || Array.isArray(body)) {
+				sendJson(res, 400, { error: "request body must be a JSON object" });
+				return;
+			}
+			const session = "session_id" in body && typeof body.session_id === "string" ? body.session_id : null;
+			// Files, intent and item text are never audited: the record names the session and repository only.
+			if (!(await auditedRest(res, observability, surface, "presence_publish", { session_id: session, ...("repo" in body && typeof body.repo === "string" ? { repo: body.repo } : {}) }))) return;
+			const reply = await substrate.presencePublish(surface, body as Record<string, unknown>);
+			sendJson(res, reply.status, reply.status === 200 ? { ok: true } : reply.body);
+			return;
+		}
+
+		if (req.method === "POST" && url.pathname === "/nudges") {
+			if (surface === null) {
+				sendJson(res, 401, { error: "nudges need an authenticated surface" });
+				return;
+			}
+			const body: unknown = JSON.parse(await readBody(req));
+			if (body === null || typeof body !== "object" || Array.isArray(body)) {
+				sendJson(res, 400, { error: "request body must be a JSON object" });
+				return;
+			}
+			const session = "session_id" in body && typeof body.session_id === "string" ? body.session_id : null;
+			if (!(await auditedRest(res, observability, surface, "next_action", { session_id: session, ...("repo" in body && typeof body.repo === "string" ? { repo: body.repo } : {}) }))) return;
+			const reply = await substrate.nextAction(surface, body as Record<string, unknown>);
+			sendJson(res, reply.status, reply.body);
+			return;
+		}
+
 		if (req.method === "POST" && url.pathname === "/memory/recall") {
 			const parsed: unknown = JSON.parse(await readBody(req));
 			if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -1847,7 +1686,7 @@ export function createHttpServer(
 				return;
 			}
 			const repo = "repo" in parsed && typeof parsed.repo === "string" ? parsed.repo : undefined;
-			const fields: Record<string, unknown> = { query: parsed.query };
+			const fields: Record<string, unknown> = { query: parsed.query, ...("session_id" in parsed && typeof parsed.session_id === "string" ? { session_id: parsed.session_id } : {}) };
 			if (!(await auditedRest(res, observability, surface, "memory_recall", repo === undefined ? fields : { ...fields, repo }))) return;
 			const memoryScope = await substrate.scopedRepoRefusal("memory_recall", surface, repo ?? null, true);
 			if (memoryScope !== null) {
@@ -2023,40 +1862,19 @@ export function createHttpServer(
 				// SPE-19388: the REST search reports into the same process-wide
 				// RAG machine as the MCP tool. Replies are unchanged.
 				const searchBackend = config.docsBackend;
-				const admission = fields.steering_session_id === undefined ? ragMachine.admitQuery(config.ragMachine.halfOpenMs) : "serve";
-				const report = { probe: admission === "probe" };
-				try {
-					// Admission as docs_lightrag_query: after the cooldown one search is the half-open probe and leaves ERROR
-					// through STEERING and CONTEXT_REFRESH. A refused search runs but reports nothing, so it cannot clear ERROR
-					// or disturb a probe in flight.
-					if (admission === "probe") {
-						ragMachine.transition("STEERING", `docs_search:${searchBackend}`);
-						ragMachine.transition("CONTEXT_REFRESH", `docs_search:retrieve:${searchBackend}`);
-					} else if (admission === "serve" && fields.steering_session_id === undefined) {
-						ragMachine.enterRefresh(`docs_search:${searchBackend}`, `docs_search:retrieve:${searchBackend}`);
-					}
-					const reply = await substrate.searchDocs({ ...fields, probe: admission === "probe", cooling: admission === "refuse" }, surface, { caller: { surface, isOperator: caller.isOperator }, sessionBinding: sessionBindingOf(req), invocationArgs: fields, transport: "rest" });
-					if (admission !== "refuse") {
-						if (primaryDidNotServe(reply, searchBackend)) {
-							ragMachine.recordFailure(config.ragMachine, fields.steering_session_id === undefined ? `docs_search: ${reply.reason ?? "degraded"}` : "docs_search: degraded", report);
-						} else {
-							ragMachine.recordSuccess("docs_search:served", report);
-						}
-					}
-					sendJson(res, 200, reply);
-				} catch (cause) {
-					if (cause instanceof LiveSessionBoundaryError) throw cause;
-					if (admission !== "refuse") {
-						ragMachine.recordFailure(
-							config.ragMachine,
-							"docs_search failed",
-							report,
-						);
-					}
-					throw cause;
-				} finally {
-					if (admission === "probe") ragMachine.settleProbe();
-				}
+				const live = fields.steering_session_id !== undefined;
+				const retrieve = `docs_search:retrieve:${searchBackend}`;
+				await searchThroughRag({
+					settings: config.ragMachine,
+					backend: searchBackend,
+					live,
+					reasons: { probeSteer: `docs_search:${searchBackend}`, steer: `docs_search:${searchBackend}`, retrieve },
+					refreshAfterLiveReply: false,
+					degradedReason: (reply) => (live ? "docs_search: degraded" : `docs_search: ${reply.reason ?? "degraded"}`),
+					failedReason: "docs_search failed",
+					search: (probe, cooling) => substrate.searchDocs({ ...fields, probe, cooling }, surface, { caller: { surface, isOperator: caller.isOperator }, sessionBinding: sessionBindingOf(req), invocationArgs: fields, transport: "rest" }),
+					respond: (reply) => sendJson(res, 200, reply),
+				});
 				return;
 			}
 
@@ -2118,15 +1936,9 @@ export function createHttpServer(
 				if (!(await auditedRest(res, observability, surface, "docs_ingest", ingestFields))) return;
 				// SPE-19388: the REST ingest reports into the same process-wide
 				// RAG machine as the MCP tool. Outcomes are unchanged.
-				ragMachine.enterRefresh(`docs_ingest:${config.docsBackend}`, `docs_ingest:upload:${config.docsBackend}`);
-				const outcome = await substrate.ingestDocs(ingestFields, surface);
-				if (outcome.ok) {
-					ragMachine.recordSuccess("docs_ingest:served");
-				} else if (!ingestRefusalIsGate(outcome.reason)) {
-					// A refused request never reached the plane, so it says nothing about the plane's health. A request that
-					// throws is a bad request, not a plane outcome, so it is not counted either.
-					ragMachine.recordFailure(config.ragMachine, `docs_ingest: ${outcome.reason}`);
-				}
+				const outcome = await ingestThroughRag(config.ragMachine, { steer: `docs_ingest:${config.docsBackend}`, upload: `docs_ingest:upload:${config.docsBackend}` }, () =>
+					substrate.ingestDocs(ingestFields, surface),
+				);
 				if (!outcome.ok) {
 					sendJson(res, outcome.reason === "vm-guest" ? 403 : outcome.reason === "version.stale" ? 409 : 400, outcome);
 					return;
@@ -2420,94 +2232,20 @@ export function createHttpServer(
 				const relationList = Array.isArray(relations)
 					? (relations as Array<{ source: string; target: string; kind: string }>)
 					: [];
-				const key = lightragReplayKey(
+				const result = await queryLightragThroughRag(
+					substrate,
 					surface,
+					config,
 					{
 						question: record.question as string,
-						...(typeof mode === "string" ? { mode } : {}),
+						...(isLightragQueryMode(mode) ? { mode } : {}),
 						...(typeof topK === "number" ? { topK } : {}),
 						entities: entityList,
 						relations: relationList,
 					},
 					typeof idempotencyKey === "string" ? idempotencyKey : undefined,
 				);
-				const replayed = getCachedRagResult(key);
-				if (replayed !== undefined) {
-					process.stderr.write(
-						`${JSON.stringify({ source: "substrate", event: "rag-state", from: replayed.state.state, to: replayed.state.state, reason: "idempotent-replay", duplicate: true })}\n`,
-					);
-					sendJson(res, 200, withLightragNotice(replayed));
-					return;
-				}
-				const admission = ragMachine.admitQuery(config.ragMachine.halfOpenMs);
-				if (admission === "refuse") {
-					const held = await hindsightRagFallback(substrate, surface, record.question as string, entityList, relationList, "rag breaker open");
-					setCachedRagResult(key, held);
-					sendJson(res, 200, withLightragNotice(held));
-					return;
-				}
-				const report = { probe: admission === "probe" };
-				// A probe's attempt ends here, whatever it found: until then no other query reaches the plane.
-				try {
-					ragMachine.transition("STEERING", `lightrag_query:${config.docsBackend}`);
-					const lightrag = config.lightrag;
-					if (!substrate.docsBackendReady()) {
-						ragMachine.transition("CONTEXT_REFRESH", "lightrag_query:unconfigured");
-						const degraded = await hindsightRagFallback(
-							substrate,
-							surface,
-							record.question as string,
-							entityList,
-							relationList,
-							"lightrag-not-configured",
-						);
-						setCachedRagResult(key, degraded);
-						sendJson(res, 200, withLightragNotice(degraded));
-						return;
-					}
-					const augmented = augmentRagQuery(record.question as string, entityList, relationList);
-					ragMachine.transition("CONTEXT_REFRESH", "lightrag_query:retrieve");
-					let lastReason = "lightrag unreachable";
-					for (let attempt = 0; attempt <= config.ragMachine.maxRetries; attempt += 1) {
-						if (attempt > 0) await ragRetryDelay(config.ragMachine.retryBaseMs, attempt);
-						const answered = await substrate.lightragQuery(lightrag, {
-							question: augmented,
-							...(isLightragQueryMode(mode) ? { mode } : {}),
-							...(typeof topK === "number" ? { topK } : {}),
-						});
-						if (answered.ok) {
-							const state = ragMachine.recordSuccess("lightrag_query:served", report);
-							const result = {
-								backend: config.docsBackend,
-								chunks: answered.chunks,
-								graph: ragGraphCounts(answered.chunks, entityList, relationList),
-								state,
-								...(answered.partial === undefined ? {} : { degraded: true as const, reason: answered.partial }),
-							};
-							// A partial answer is not kept for replay: the next call may have the whole ranking.
-							if (answered.partial === undefined) setCachedRagResult(key, result);
-							sendJson(res, 200, withLightragNotice(result));
-							return;
-						}
-						lastReason = answered.reason;
-						// An open plane breaker refused the call without reaching LightRAG: another attempt would be refused too, so it is not retried.
-						// A call that consumed the whole query budget is not retried either: the budget already priced one cold graph query.
-						if (answered.reason === LIGHTRAG_CIRCUIT_OPEN || answered.timedOut === true) break;
-					}
-					ragMachine.recordFailure(config.ragMachine, `lightrag_query: ${lastReason}`, report);
-					const degraded = await hindsightRagFallback(
-						substrate,
-						surface,
-						record.question as string,
-						entityList,
-						relationList,
-						lastReason,
-					);
-					setCachedRagResult(key, degraded);
-					sendJson(res, 200, withLightragNotice(degraded));
-				} finally {
-					if (admission === "probe") ragMachine.settleProbe();
-				}
+				sendJson(res, 200, withLightragNotice(result));
 				return;
 			}
 
@@ -2607,12 +2345,20 @@ export function createHttpServer(
 				// refusal under `?wait=1` is an outage of the docs plane, not a
 				// permission decision about the caller: 503 with the reason. A checkout that
 				// cannot be read fails the job the same way and the pinned version keeps serving.
+				// A durable job survives a restart; the corpus sweep runs it.
+				// `?wait=1` asks for the outcome on this reply, which only the in-process run can give.
+				const wait = url.searchParams.get("wait") === "1";
+				const durable = wait ? { durable: false as const } : await substrate.acceptDocsRefresh({ dataset, commit: fields.commit, contentSha256: fields.content_sha256 });
+				if (durable.durable) {
+					sendJson(res, 202, { accepted: true, job: durable.jobId, dataset, commit: fields.commit, durable: true });
+					return;
+				}
 				const accepted = await substrate.startDocsRefresh(
 					{ ...fields, roots: source.roots, pages: source.pages, ...(source.head === undefined ? {} : { head: source.head }) },
 					surface,
-					{ wait: url.searchParams.get("wait") === "1" },
+					{ wait },
 				);
-				sendJson(res, accepted.status, accepted.body);
+				sendJson(res, accepted.status, accepted.status === 202 && substrate.dataplane?.runs("corpus") ? { ...accepted.body, durable: false } : accepted.body);
 				return;
 			}
 
@@ -2720,73 +2466,73 @@ export function createHttpServer(
 			}
 
 			// ── live steering GA (phase 67): the steering tools as REST routes, running the tools' own functions with the tools' own
-			// audit class, admission class (`ROUTE_CLASSES`) and operator rule. Each needs a bearer that names a surface, and answers
+			// audit class, admission class (`ROUTE_CLASSES`) and operator rule. Each needs a bearer that names a surface, or an admitted anonymous steering caller (ADR 0036), and answers
 			// 404 while SUBSTRATE_PLANNING_STEERING is off, as the tools are not registered then. The author of a directive is the
 			// bearer's surface and only an operator may write: no route takes an author field.
 			if (req.method === "POST" && url.pathname === "/steering/sessions") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const input = LIVE_SESSION_UPDATE_INPUT.omit({ session_binding: true, session_id: true, previous_state: true }).parse(JSON.parse(await readBody(req)));
-				sendJson(res, 200, await substrate.updateLiveSession({ surface, isOperator: caller.isOperator }, input, { transport: "rest" }));
+				sendJson(res, 200, await substrate.updateLiveSession({ surface: steeringSurface, isOperator: caller.isOperator }, input, { transport: "rest" }));
 				return;
 			}
 			if (req.method === "POST" && (url.pathname === "/steering/sessions/heartbeat" || url.pathname === "/steering/sessions/close")) {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const input = LIVE_SESSION_TARGET_INPUT.omit({ session_binding: true }).parse(JSON.parse(await readBody(req)));
 				const options = { sessionBinding: sessionBindingOf(req), transport: "rest" as const };
 				const result = url.pathname === "/steering/sessions/close"
-					? await substrate.closeLiveSession({ surface, isOperator: caller.isOperator }, input, options)
-					: await substrate.heartbeatLiveSession({ surface, isOperator: caller.isOperator }, input, options);
+					? await substrate.closeLiveSession({ surface: steeringSurface, isOperator: caller.isOperator }, input, options)
+					: await substrate.heartbeatLiveSession({ surface: steeringSurface, isOperator: caller.isOperator }, input, options);
 				sendJson(res, 200, result);
 				return;
 			}
 			if (req.method === "GET" && url.pathname === "/steering/sessions") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const query = parseSessionsQuery(url.searchParams);
 				if (!query.ok) {
 					sendJson(res, 400, { error: query.error });
 					return;
 				}
-				sendJson(res, 200, await substrate.listLiveSessions({ surface, isOperator: caller.isOperator }, query.value));
+				sendJson(res, 200, await substrate.listLiveSessions({ surface: steeringSurface, isOperator: caller.isOperator }, query.value));
 				return;
 			}
 
 			if (req.method === "GET" && url.pathname === "/steering/directives") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const query = parseDirectivesQuery(url.searchParams);
 				if (!query.ok) {
 					sendJson(res, 400, { error: query.error });
 					return;
 				}
-				const listed = await substrate.readLiveDirectives({ surface, isOperator: caller.isOperator }, query.value, sessionBindingOf(req));
+				const listed = await substrate.readLiveDirectives({ surface: steeringSurface, isOperator: caller.isOperator }, query.value, sessionBindingOf(req));
 				sendJson(res, 200, listed);
 				return;
 			}
 
 			if (req.method === "POST" && url.pathname === "/steering/queue") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const input = parseQueueBody(JSON.parse(await readBody(req)));
 				if (!input.ok) {
 					sendJson(res, 400, { error: input.error });
 					return;
 				}
-				const queued = await queueSteering(substrate.steering, { surface, isOperator: caller.isOperator }, { ...input.value, session_binding: sessionBindingOf(req) }, undefined, "rest");
+				const queued = await queueSteering(substrate.steering, { surface: steeringSurface, isOperator: caller.isOperator }, { ...input.value, session_binding: sessionBindingOf(req) }, undefined, "rest");
 				sendSteeringResult(res, queued);
 				return;
 			}
 
 			if (req.method === "POST" && url.pathname === "/steering/acknowledge") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const input = parseAcknowledgeBody(JSON.parse(await readBody(req)));
 				if (!input.ok) {
 					sendJson(res, 400, { error: input.error });
 					return;
 				}
-				sendSteeringResult(res, await acknowledgeSteeringWithState(substrate.steering, { surface, isOperator: caller.isOperator }, { ...input.value, session_binding: sessionBindingOf(req) }, substrate.sessionState, undefined, "rest"));
+				sendSteeringResult(res, await acknowledgeSteeringWithState(substrate.steering, { surface: steeringSurface, isOperator: caller.isOperator }, { ...input.value, session_binding: sessionBindingOf(req) }, substrate.sessionState, undefined, "rest"));
 				return;
 			}
 
 			if (req.method === "GET" && url.pathname === "/steering/wait") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const query = parseWaitQuery(url.searchParams, config.steeringWaitMaxMs);
 				if (!query.ok) {
 					sendJson(res, 400, { error: query.error });
@@ -2803,7 +2549,7 @@ export function createHttpServer(
 					const gone = new AbortController();
 					res.on("close", () => gone.abort());
 					const { timeoutMs } = query.value;
-					const waited = await substrate.waitLiveDirectives({ surface, isOperator: caller.isOperator }, query.value, sessionBindingOf(req), gone.signal);
+					const waited = await substrate.waitLiveDirectives({ surface: steeringSurface, isOperator: caller.isOperator }, query.value, sessionBindingOf(req), gone.signal);
 					switch (waited.status) {
 						case "directive":
 							sendJson(res, 200, { directive: restDirective(waited.record, substrate.steering.inbox?.sequenceOf(waited.record.directive.id) ?? null), wait_ms: timeoutMs });
@@ -2853,7 +2599,7 @@ export function createHttpServer(
 					sendJson(res, contextScope.status, contextScope.body);
 					return;
 				}
-				sendJson(res, 200, await substrate.sessionContext(parsed.value));
+				sendJson(res, 200, await substrate.sessionContext(parsed.value, undefined, surface));
 				return;
 			}
 
@@ -2938,7 +2684,10 @@ export function createHttpServer(
 			}
 
 			if (url.pathname === "/mcp") {
-				await handleMcp(req, res, substrate, caller, observability, claim, admission);
+				// With the bridge off, an admitted anonymous caller reaches the steering tools and nothing else; with it on, it keeps the
+				// bridge's reach and is `anonymous` only for a request made of steering calls.
+				const mcpCaller: McpCaller = anonymousSteering ? { ...caller, anonymousSteering: config.allowAnonymous ? "steering-calls" : "confined" } : caller;
+				await handleMcp(req, res, substrate, mcpCaller, observability, claim, admission);
 				return;
 			}
 
@@ -2982,344 +2731,25 @@ export function createHttpServer(
 		leaseSweeper?.stop();
 		// A held `GET /steering/wait` would keep `close` waiting for its connection: end every waiter so none outlives the server.
 		substrate.steeringWaiters.closeAll();
+		streamShutdown.abort();
+		// `close` waits for every connection. One still open after the grace is cut, so the caller's callback (the
+		// shutdown drain in `index.ts`) runs inside systemd's stop timeout instead of being SIGKILLed with it.
+		let force: ReturnType<typeof setTimeout> | undefined;
 		// A request still in flight can finish after the timers stop. Flush once more when
 		// the server has actually closed, so its count still reaches stderr.
-		return close((err?: Error) => {
+		const closing = close((err?: Error) => {
+			clearTimeout(force);
 			anonymousLog.flush();
 			refusalLog.flush();
 			callback?.(err);
 		});
+		force = setTimeout(() => {
+			server.closeAllConnections();
+			// Bun 1.4.0: `close` drops the native server handle, so `closeAllConnections` returns without doing
+			// anything. Destroying the sockets is what ends those requests and runs the callback.
+			for (const req of inFlight) req.socket.destroy();
+		}, options.closeGraceMs ?? CLOSE_GRACE_MS);
+		return closing;
 	}) as typeof server.close;
 	return server;
-}
-
-/**
- * The body of one stream frame: the same event shape `/events/query` returns for
- * a read without payload. Mirrors `rowToEvent` in `service.ts` — Greptime hands
- * back loosely typed rows and epoch millis — and adds no redaction of its own,
- * because these rows were redacted on the write path, exactly as for every other
- * read of them. `payload` is not selected, the read path's default.
- */
-function ledgerEventFrame(row: Record<string, unknown>): string {
-	const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
-	return JSON.stringify({
-		id: String(row.id),
-		ts: new Date(Number(row.ts)).toISOString(),
-		surface: String(row.surface),
-		session_id: text(row.session_id),
-		graph_id: text(row.graph_id),
-		node_id: text(row.node_id),
-		linear_identifier: text(row.linear_identifier),
-		step: row.step === null || row.step === undefined ? null : Number(row.step),
-		repo: text(row.repo),
-		branch: text(row.branch),
-		actor: String(row.actor),
-		kind: String(row.kind),
-		summary: String(row.summary),
-		hash: String(row.hash),
-		prev: text(row.prev),
-	});
-}
-
-/**
- * Open one Server-Sent Events response: resolve the cursor, then hand the
- * response to a poll loop that writes one `id:`/`data:` frame per ledger event,
- * in (ingested_at, id) order, until the client goes away or the stream idles out.
- *
- * Everything before the response headers is setup: a failure there throws, and
- * the route answers an ordinary error — fail-open means the caller learns the
- * stream did not open, not that it silently got nothing. Once the headers are
- * written the failure rule inverts: a ledger that will not answer skips its tick
- * and the connection stays open, because tearing down every consumer on one
- * blip would make the stream less reliable than the polling it replaces.
- *
- * The ledger is the buffer. No fan-out list, no queue beyond the socket's own,
- * and no shared state an emit path could touch: each connection's whole
- * footprint is its cursor, one unref'd interval, and whatever it has not yet
- * flushed.
- */
-/**
- * The position an empty ledger starts a cursorless stream at: before every
- * record the ledger can ever hold, so the first later event is strictly after
- * it and is delivered. A null with no boundary would mean "read the tip at the
- * first tick" — and the tip would then name the very event that arrived first.
- */
-const LEDGER_START: CursorPosition = { id: "", ingestedAt: 0 };
-
-async function openEventStream(
-	res: ServerResponse,
-	greptime: GreptimeClient,
-	cursorId: string,
-	bounds: { pollMs: number; idleMs: number; batch: number; maxBacklogBytes: number },
-	bus: EventBus | null,
-): Promise<void> {
-	// The connection-life listeners go on before any await, because the setup
-	// reads below are the first async steps and a cursorless client can vanish
-	// while `latestPosition()` is still pending — before the headers, and
-	// before anything else would notice. Ending the socket during setup has to
-	// leave no timer behind.
-	let timer: ReturnType<typeof setInterval> | null = null;
-	let closed = false;
-	let unsubscribe: (() => void) | null = null;
-
-	const cleanup = (): void => {
-		if (closed) return;
-		closed = true;
-		if (timer !== null) {
-			clearInterval(timer);
-			timer = null;
-		}
-		if (unsubscribe !== null) {
-			unsubscribe();
-			unsubscribe = null;
-		}
-	};
-	// Both ends of the connection's life — a normal end, a client that vanished,
-	// a socket error — land here, and the timer never outlives any of them.
-	res.on("close", cleanup);
-	res.on("error", cleanup);
-
-	// Setup. An id the ledger does not know replays nothing: the stream starts
-	// live from the tip, which is also the honest answer for a cursor older than
-	// the ledger's memory — there is nothing behind it left to replay.
-	let resolved: CursorPosition | null = null;
-	if (cursorId !== "") {
-		try {
-			resolved = await greptime.cursorPosition(cursorId);
-		} catch (cause) {
-			throw new Error(`the ledger would not resolve the stream cursor: ${redact(String(cause))}`);
-		}
-	}
-	// The live start is captured before the response opens, not on the first
-	// tick: a tip read after the first poll would adopt the events that arrived
-	// between connect and that tick as the starting cursor — sent to no one —
-	// and an empty ledger read late would swallow its first event. "Live" means
-	// everything after the position the ledger already had when the caller
-	// connected, or from the very first event when it was empty.
-	let cursor: CursorPosition;
-	if (resolved !== null) {
-		cursor = resolved;
-	} else {
-		try {
-			cursor = (await greptime.latestPosition()) ?? LEDGER_START;
-		} catch (cause) {
-			throw new Error(`the ledger would not resolve the stream start: ${redact(String(cause))}`);
-		}
-	}
-	// The socket died during those reads: the response has nobody left to open
-	// for, and a setup that went on to write headers and start the interval
-	// would create a timer whose cleanup had already fired. Returning here is
-	// the whole point of the listeners sitting above the setup.
-	if (closed || res.destroyed) return;
-
-	res.writeHead(200, {
-		"content-type": "text/event-stream; charset=utf-8",
-		"cache-control": "no-cache, no-transform",
-		// The stream *is* the response; when it ends the connection has no further
-		// use, and closing it lets a server shutdown wait on no idle socket.
-		connection: "close",
-	});
-	// A reconnect hint an EventSource honours; custom consumers ignore it.
-	res.write("retry: 5000\n\n");
-
-	let polling = false;
-	let wakeAgain = false;
-	let lastActivity = Date.now();
-
-	const tick = (): void => {
-		if (closed || polling) return;
-		polling = true;
-		void (async () => {
-			try {
-				// Checked after the read on purpose, not before it: a client that
-				// vanished mid-poll still made its last read, which is what keeps a
-				// leaked timer observable — the disconnect test counts ledger reads,
-				// and a timer nobody cleared would keep counting after the socket
-				// closed.
-				if (res.destroyed || res.writableEnded) return;
-				if (Date.now() - lastActivity >= bounds.idleMs) {
-					// Idle close. The client reconnects with Last-Event-ID and resumes
-					// exactly where this cursor stopped; the ledger held the gap, not
-					// this process.
-					res.end();
-					cleanup();
-					return;
-				}
-				const positions = await greptime.eventIdsAfter(cursor, bounds.batch);
-				if (positions.length === 0) return;
-				// Positions, not ids: each carries `eventTs`, which bounds the row read in time (uplift-2 R5).
-				const rows = await greptime.eventsByIds(positions);
-				const byId = new Map(rows.map((row) => [String(row.id), row]));
-				for (const position of positions) {
-					const row = byId.get(position.id);
-					// The event row is written before its ingest record, so a position
-					// without a row is not a state storage reaches; if it ever lies,
-					// stop on it and retry the same cursor rather than skip a frame in
-					// silence.
-					if (!row || !Number.isFinite(Number(row.ts))) return;
-					res.write(`id: ${position.id}\ndata: ${ledgerEventFrame(row)}\n\n`);
-					cursor = position;
-					lastActivity = Date.now();
-					// Slow consumer: the unflushed backlog is the memory this one
-					// connection costs the server, and past the cap the connection is
-					// worth less than the memory. Destroying it fires `close`, clears
-					// the timer, and the client replays from its Last-Event-ID.
-					if (res.writableLength > bounds.maxBacklogBytes) {
-						res.destroy();
-						cleanup();
-						return;
-					}
-				}
-			} catch {
-				// A ledger that will not answer is a skipped tick, not a torn-down
-				// stream: the cursor stays put, and the next poll retries it.
-			} finally {
-				polling = false;
-				if (wakeAgain) {
-					wakeAgain = false;
-					tick();
-				}
-			}
-		})();
-	};
-
-	// Phase 50: a hint reads the ledger now instead of at the next poll. It only wakes the loop; the ledger
-	// decides what is sent, so a lost or late hint costs latency and nothing else.
-	const wake = (): void => {
-		if (polling) wakeAgain = true;
-		else tick();
-	};
-
-	// The subscription lives as long as the response: cleanup releases it on close, error and idle close alike.
-	if (bus !== null) unsubscribe = bus.subscribe(() => wake());
-	// Unref'd, like every other timer this server holds: an open stream must not
-	// be the thing keeping a closing process alive.
-	timer = setInterval(tick, bounds.pollMs);
-	timer.unref?.();
-}
-
-/**
- * The SDK's Node transport in stateless mode (no session id generator), behind the `Transport` interface.
- *
- * The SDK declares that transport's three callbacks as accessors typed `T | undefined`, which the interface's
- * optional fields refuse under `exactOptionalPropertyTypes`. This holds the callbacks as plain optional fields
- * and forwards each callback and each call to the SDK transport one for one, so the wire behaviour is the SDK's.
- */
-class StatelessHttpTransport implements Transport {
-	onclose?: () => void;
-	onerror?: (error: Error) => void;
-	onmessage?: <T extends JSONRPCMessage>(message: T, extra?: MessageExtraInfo) => void;
-	readonly inner = new StreamableHTTPServerTransport({});
-
-	constructor() {
-		this.inner.onclose = () => this.onclose?.();
-		this.inner.onerror = (error) => this.onerror?.(error);
-		this.inner.onmessage = (message, extra) => this.onmessage?.(message, extra);
-	}
-
-	start(): Promise<void> {
-		return this.inner.start();
-	}
-
-	send(message: JSONRPCMessage, options?: TransportSendOptions): Promise<void> {
-		return this.inner.send(message, options);
-	}
-
-	close(): Promise<void> {
-		return this.inner.close();
-	}
-}
-
-/**
- * Stateless MCP: a fresh server and transport per request. The substrate holds
- * no per-session state of its own — everything it knows lives in Postgres and
- * Greptime — so there is nothing for a long-lived session to protect.
- *
- * The audit gate runs here, between reading the body and connecting the transport.
- * Putting it in front of the dispatcher rather than inside each tool is what makes
- * "a fail-closed tool cannot run unaudited" structural instead of a rule every
- * future tool has to remember — the same reasoning as `assertAppendOnly` living in
- * the ledger client rather than at each call site.
- */
-async function handleMcp(
-	req: IncomingMessage,
-	res: ServerResponse,
-	substrate: Substrate,
-	caller: McpCaller,
-	observability: Observability,
-	claim: { surface: string },
-	admission: Admission,
-): Promise<void> {
-	if (req.method !== "POST") {
-		// Stateless mode has no server-initiated stream to attach to.
-		res.writeHead(405, { allow: "POST" }).end();
-		return;
-	}
-	// Refused on the declared size before a byte of the body is read. `readBody`'s cap still holds for a body
-	// that declares less than it sends.
-	const declared = Number(req.headers["content-length"] ?? 0);
-	if (declared > DOCS_MAX_BODY_BYTES) {
-		send(res, 413, JSON.stringify({ error: `request body is over ${DOCS_MAX_BODY_BYTES} bytes` }), "application/json", { connection: "close" });
-		return;
-	}
-	const raw = await readBody(req, DOCS_MAX_BODY_BYTES);
-	const body: unknown = raw ? JSON.parse(raw) : undefined;
-	rememberClaim(claim, body);
-
-	// uplift-3 N3: the batch is costed here, where its members are known — one
-	// token per `tools/call` of each member's class — and refused whole before
-	// any member runs and before the audit, which records actions, not refusals.
-	// One request token alone would let a batch of fifty calls cost one.
-	const calls = toolCallsIn(body);
-	// Refused before admission and the audit, and with a reply that says why: the registry alone would answer "not found".
-	if (isGuestSurface(caller.surface)) {
-		const answer = guestMcpRefusal(body);
-		if (answer !== undefined) {
-			sendLiveRefusal(res, answer);
-			return;
-		}
-	}
-	// Phase 72, default deny: under scoping a tool no declaration names is refused before any member of the batch runs.
-	if (substrate.config.repoScope.enforced) {
-		for (const call of calls) {
-			if (toolDeclaration(call.tool) === undefined) {
-				if (caller.surface === null) await auditRest(observability, null, "not-declared-for-scope", { tool_sha256: refusalDigest(call.tool) });
-				const refusal = await substrate.refuseUndeclared(call.tool, caller.surface);
-				sendJson(res, refusal.status, refusal.body);
-				return;
-			}
-		}
-	}
-	const refused = await admitBatch(admission, caller.surface, calls);
-	if (refused !== null) {
-		sendBudgetRefusal(res, refused, budgetRefusal(body, refused));
-		return;
-	}
-
-	const prepared = await settleLiveStep(res, body, () => substrate.prepareLiveBatch(caller, calls));
-	if (prepared === undefined) return;
-	if (!prepared.ok) {
-		const retry: Record<string, string> = prepared.refusal.status === "refused" && prepared.refusal.error.code === "principal-rate-limited" ? { "retry-after": String(prepared.refusal.error.retry_after_s) } : {};
-		sendLiveRefusal(res, liveBatchRefusal(body, prepared.refusal), retry);
-		return;
-	}
-	let preparedLiveDispatch: PreparedLiveDispatch | undefined;
-	if (prepared.live) {
-		const batch = prepared.batch;
-		const audited = await settleLiveStep(res, body, () => substrate.auditPreparedBatch(batch, calls, "mcp"));
-		if (audited === undefined) return;
-		if (!audited.ok) { sendJson(res, 200, auditRefusal(body, audited.denials)); return; }
-		preparedLiveDispatch = audited.dispatch;
-	} else {
-		const { denials } = await auditToolCalls(observability, caller.surface, calls);
-		if (denials.size > 0) { sendJson(res, 200, auditRefusal(body, denials)); return; }
-	}
-	const server = createMcpServer(substrate, caller, { preparedLiveDispatch });
-	const transport = new StatelessHttpTransport();
-	res.on("close", () => {
-		void transport.close();
-		void server.close();
-	});
-	await server.connect(transport);
-	await measureToolDispatch(observability, caller.surface, calls, () => transport.inner.handleRequest(req, res, body));
 }

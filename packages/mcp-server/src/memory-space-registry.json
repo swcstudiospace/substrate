@@ -222,9 +222,24 @@
       "space": "sub-corpus"
     },
     {
+      "surface": "delta",
+      "bank": "sub-delta",
+      "space": "sub-delta"
+    },
+    {
       "surface": "substrate",
       "bank": "sub-substrate",
       "space": "sub-substrate"
+    },
+    {
+      "surface": "muse-agent",
+      "bank": "sub-muse-agent",
+      "space": "sub-muse-agent"
+    },
+    {
+      "surface": "anonymous",
+      "bank": "sub-anonymous",
+      "space": "sub-anonymous"
     },
     {
       "surface": "guest-01",

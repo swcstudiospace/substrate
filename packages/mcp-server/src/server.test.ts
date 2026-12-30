@@ -8,26 +8,23 @@ import { homedir, tmpdir } from "node:os";
 import { request as httpRequest } from "node:http";
 import { scanIngestPages } from "./docs-ingest.ts";
 import type { EventQuery } from "./greptime.ts";
-import { memoryToolWriter, resetRagMachine, surfaceClaimRefusal } from "./mcp.ts";
+import { resetRagMachine } from "./rag-machine.ts";
+import { memoryToolWriter, surfaceClaimRefusal } from "./mcp-attribution.ts";
 import { createObservability } from "./observe.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
 import { DocsPlaneFake } from "./docs-plane-fake.ts";
 import { FakeTree } from "./planning/tree.fixtures.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import {
-	STREAM_BATCH,
-	STREAM_MAX_PER_SURFACE,
-	STREAM_MAX_TOTAL,
-	StreamSlots,
 	createHttpServer,
 	healthStatus,
-	isLoopbackRemote,
 	publicEdgeNeedsBearer,
 	memoryWriteStatus,
 	memoryWriter,
-	streamRefusal,
 	type HttpServerOptions,
 } from "./server.ts";
+import { STREAM_BATCH, STREAM_MAX_PER_SURFACE, STREAM_MAX_TOTAL, StreamSlots, streamRefusal } from "./events-stream.ts";
+import { isLoopbackRemote } from "./http-io.ts";
 import { Substrate } from "./service.ts";
 import { SWARM_SURFACES, type MemoryEntry, type SubstrateEvent, type Surface } from "./types.ts";
 import type { EventBus, EventHint } from "./event-bus.ts";
@@ -1384,7 +1381,7 @@ describe("routes", () => {
 
 				planeHealthy = true;
 				const probed = (await (await post("/docs/search", { question: "the probe" }, auth)).json()) as Record<string, unknown>;
-				expect(probed.degraded).toBeUndefined();
+				expect(probed.degraded).toBe(false);
 				expect(await (await get("/rag/state", auth)).json()).toMatchObject({ state: "IDLE" });
 			} finally {
 				await stop();
@@ -1566,8 +1563,8 @@ describe("routes", () => {
 				healthy = true;
 				const served = await jsonOf(post("/docs/lightrag/query", request, auth));
 				expect(served).toMatchObject({ backend: "lightrag", chunks: [expect.objectContaining({ content: "A LightRAG chunk." })] });
-				expect(served.degraded).toBeUndefined();
-				expect(await jsonOf(post("/docs/lightrag/query", request, auth))).toMatchObject({ backend: "lightrag" });
+				expect(served.degraded).toBe(false);
+				expect(await jsonOf(post("/docs/lightrag/query", request, auth))).toMatchObject({ backend: "lightrag", degraded: false });
 				expect(planeCalls).toBe(2);
 			} finally {
 				await stop();
@@ -1749,7 +1746,8 @@ describe("GET /events/stream", () => {
 			expect(Number(refused.headers.get("retry-after"))).toBeGreaterThan(0);
 
 			defined(controllers[0], "first stream").abort();
-			const deadline = Date.now() + 2_000;
+			// The server frees the slot when it sees the socket close, which a loaded suite can delay by seconds.
+			const deadline = Date.now() + 8_000;
 			let status = 429;
 			while (status === 429 && Date.now() < deadline) {
 				await delay(5);
@@ -1760,7 +1758,7 @@ describe("GET /events/stream", () => {
 			for (const controller of controllers) controller.abort();
 			await stop();
 		}
-	});
+	}, 15_000);
 
 	test("the public edge requires a bearer except for GET /healthz", () => {
 		expect(publicEdgeNeedsBearer("public", "POST", "/memory", null)).toBe(true);

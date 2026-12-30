@@ -20,9 +20,13 @@ import { resolveBearer } from "../../cli/src/token.ts";
 import { redact } from "../../mcp-server/src/redact.ts";
 import type { MemoryWriteRequest, Surface } from "../../mcp-server/src/types.ts";
 import { ClaudeMemDb, type RowHead } from "./claude-mem-db.ts";
-import { type FeedName, mapRow, parseProjectMap, parseRow, repoFor, routeFor } from "./claude-mem-map.ts";
+import { backfillProjects, flagWithheld, followWrite, reconcileClaudeMem, type PlaneFor } from "./claude-mem-plane.ts";
+import { httpPlane, syncIdentities } from "./plane.ts";
+import { type FeedName, mapRow, parseProjectMap, parseRow, repoFor, routeFor, setApprovedPlatforms } from "./claude-mem-map.ts";
 
 const POLL_MS = 30_000;
+/** The surface whose token carries the collector's own data plane calls. */
+const COLLECTOR_SURFACE: Surface = "claude-code";
 const TIMEOUT_MS = 10_000;
 /** Rows read, sent and saved at a time. */
 const BATCH = 200;
@@ -63,6 +67,8 @@ export interface Deps {
 	bearer: (surface: Surface) => string | null;
 	/** Called after each batch, so progress survives the process. */
 	checkpoint?: () => void;
+	/** The data plane per surface; absent or null keeps the collector as it was. */
+	planes?: PlaneFor;
 }
 
 export interface PassReport {
@@ -198,6 +204,7 @@ async function write(settings: Settings, deps: Deps, token: string, request: Mem
 class StopPass extends Error {}
 
 interface Run {
+	database: string;
 	settings: Settings;
 	deps: Deps;
 	db: ClaudeMemDb;
@@ -277,6 +284,11 @@ async function forward(run: Run, feed: FeedName, table: TableState, batch: reado
 		const { head } = prepared;
 		if (prepared.kind === "skip") {
 			report.skipped[prepared.reason] = (report.skipped[prepared.reason] ?? 0) + 1;
+			// The flag is retried every pass until the server holds it, so the row waits like a turned-away write.
+			if (!dryRun && prepared.reason === "withheld-type" && feed === "observations" && deps.planes && !(await flagWithheld(deps.planes, run.database, head))) {
+				if (!keep(run, feed, table, head)) return false;
+				continue;
+			}
 			settle(table, head);
 			continue;
 		}
@@ -305,6 +317,7 @@ async function forward(run: Run, feed: FeedName, table: TableState, batch: reado
 		} else {
 			report[verdict.kind] += 1;
 			settle(table, head);
+			if (verdict.kind === "stored" && deps.planes) await followWrite(deps.planes, run.database, surface, repo, head, request);
 		}
 		// Saved after every answer, so a killed process does not send the batch again.
 		deps.checkpoint?.();
@@ -351,6 +364,29 @@ async function forwardTable(run: Run, feed: FeedName, table: TableState): Promis
  * One pass over both tables. Updates `state` in place as rows are answered for (a dry run works on a copy). A row
  * the gate turns away waits without holding up the rows after it; a server that cannot take writes ends the pass.
  */
+/** Skipped names, rows gone since they were sent, and approved backfills. */
+async function planeDuties(run: Run, planes: PlaneFor): Promise<void> {
+	const { db, settings, deps, database } = run;
+	const skippedProjects = new Set<string>();
+	const unknownPlatforms = new Map<string, number>();
+	for (const feed of FEEDS) {
+		for (const head of db.headsAfter(feed, Math.max(0, db.maxId(feed) - BATCH), BATCH)) {
+			const project = textOf(head.record["project"]);
+			const platform = textOf(head.record["platform_source"]).toLowerCase();
+			const route = routeFor({ project, mergedInto: textOf(head.record["merged_into_project"]) || null, platform, type: textOf(head.record["type"]) }, settings.projects);
+			if (route.kind !== "skip") continue;
+			if (route.reason === "unmapped-project" && project) skippedProjects.add(project);
+			if (route.reason === "unknown-platform" && platform) unknownPlatforms.set(platform, (unknownPlatforms.get(platform) ?? 0) + 1);
+		}
+	}
+	const platforms = await reconcileClaudeMem(planes, COLLECTOR_SURFACE, db, settings.projects, { database, skippedProjects, unknownPlatforms });
+	if (platforms !== null) setApprovedPlatforms(platforms);
+	await backfillProjects(planes, COLLECTOR_SURFACE, db, database, async (surface, request) => {
+		const token = deps.bearer(surface);
+		return token !== null && (await write(settings, deps, token, request)).kind === "stored";
+	});
+}
+
 export async function pass(settings: Settings, deps: Deps, state: CollectorState, options: { dryRun?: boolean } = {}): Promise<PassReport> {
 	const report: PassReport = { stored: 0, quarantined: 0, refused: 0, skipped: {}, planned: 0, waiting: 0, blocked: [], notes: [], unreadable: false };
 	const dryRun = options.dryRun === true;
@@ -366,11 +402,19 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 			report.notes.push("claude-mem's database was replaced; starting after what the new one holds (--backfill sends that too)");
 		}
 		working.database = identity;
-		const run: Run = { settings, deps: dryRun ? { fetch: deps.fetch, bearer: deps.bearer } : deps, db, report, dryRun, turnedAway: new Set() };
+		const run: Run = { database: identity, settings, deps: dryRun ? { fetch: deps.fetch, bearer: deps.bearer } : deps, db, report, dryRun, turnedAway: new Set() };
+		if (!dryRun && deps.planes) {
+			// Before any row is read: a withheld row of an approved platform is flagged under its surface.
+			const plane = deps.planes(COLLECTOR_SURFACE);
+			const approved = plane === null ? null : await syncIdentities(plane, "claude-mem-platform", new Map());
+			if (approved !== null) setApprovedPlatforms(approved);
+		}
 		for (const feed of FEEDS) await forwardTable(run, feed, working[feed]);
+		if (!dryRun && deps.planes) await planeDuties(run, deps.planes);
 	} catch (cause) {
 		if (!(cause instanceof StopPass)) report.unreadable = true;
-		report.blocked.push(cause instanceof StopPass ? cause.message : `claude-mem database ${settings.dbPath}: ${describeError(cause)}`);
+		// The path comes from the environment, so the whole line is redacted, not only the error's text.
+		report.blocked.push(cause instanceof StopPass ? cause.message : redact(`claude-mem database ${settings.dbPath}: ${describeError(cause)}`));
 	} finally {
 		db?.close();
 	}
@@ -411,6 +455,7 @@ async function main(): Promise<number> {
 	const deps: Deps = {
 		fetch: (url, init) => fetch(url, init),
 		bearer: (surface) => resolveBearer(surface),
+		planes: (surface) => httpPlane(surface),
 		checkpoint: () => saveState(settings.stateFile, state),
 	};
 	/** What was last printed, so a standing problem is said once rather than every poll. */

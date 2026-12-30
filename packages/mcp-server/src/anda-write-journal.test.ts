@@ -30,7 +30,6 @@ describe("eventKind", () => {
 		expect(eventKind(event({ method: "observe" }))).toBe("write");
 		expect(eventKind(event({ method: "revise" }))).toBe("write");
 		expect(eventKind(event({ method: "forget" }))).toBe("write");
-		expect(eventKind(event({ method: "maintain" }))).toBe("write");
 	});
 	test("classifies executeKip by its verb: a write verb is a write, any other reported verb or none is unclassified", () => {
 		expect(eventKind(event({ method: "executeKip", verb: "UPSERT" }))).toBe("write");

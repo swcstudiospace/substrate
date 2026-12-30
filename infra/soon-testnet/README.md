@@ -41,5 +41,37 @@ data availability or fraud proofs.
   trusted. The faucet gives at most 10 SOL a request and 600 SOL a minute, and the ledger is capped at
   50 million shreds.
   `l1` and `node` sit on an internal network with no route out.
-- `setup.sh`: keys, L1 stand-ins, genesis (with the L1 block info account and program), then the stack.
+- `setup.sh`: keys, L1 stand-ins, genesis (with the L1 block info account and program, and the SPL Memo programs), then the stack.
+- `programs/fetch-memo.sh`: the SPL Memo programs (`MemoSq4…`, and `Memo4…`, which the v4 Solana CLI sends to) as deployed on
+  Solana devnet, checked against `programs/memo.sha256`.
 - `programs/build.sh`: builds the L1 block info program from `soonlabs/kona-soon` at a pinned commit.
+
+## Second witness of the hourly anchor
+
+With `SUBSTRATE_SOON_ANCHOR=on` the anchor job sends each hour's devnet memo, byte for byte and with the same key, to this
+chain too (`anchors_soon` table), and `checkpoint_verify` reports it as `soon` with `trust: "operator-run"`. We run the only
+validator and hold its keys, so it is a second copy that survives a devnet outage or reset, not third-party evidence: it
+never counts toward the quorum or the top-level `status`. It is also where the zk verifier program can be staged by hand
+(`solana program deploy --url http://127.0.0.1:8899 --use-rpc`).
+
+| Setting | Value |
+| --- | --- |
+| `SUBSTRATE_SOON_ANCHOR` | `on` (default off) |
+| `SUBSTRATE_SOON_RPC_URL` | unset for `http://127.0.0.1:8899` |
+| `SUBSTRATE_SOON_GENESIS` | the genesis hash `setup.sh` printed; another genesis is refused |
+
+The job tops the anchor key up from the faucet when it holds under 1 SOL, and backfills the last 7 days, 24 hours a run.
+
+### Regenerating an existing genesis
+
+A chain made before both Memo programs were loaded cannot take the anchor job's memos. The data is test-only; move it aside
+rather than delete it. Keys in `data/keys` are kept.
+
+    docker compose stop node rpc
+    sudo mv data/store data/store.pre-memo
+    sudo mv data/rollup.json data/rollup.json.pre-memo
+    ./setup.sh    # prints the new genesis hash
+
+Then stop `chain-bridge`, delete `/var/lib/chain-bridge/state.json` and start it again (the slot restarts at zero, which its
+health tracker would otherwise read as a stall). A later reset needs a new `SUBSTRATE_SOON_GENESIS`; rows of the old
+genesis stop being read.

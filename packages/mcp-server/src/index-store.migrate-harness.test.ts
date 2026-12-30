@@ -15,16 +15,14 @@
  */
 import type { SQL } from "bun";
 import { describe, expect, test } from "bun:test";
+import { MIGRATION_STEPS, applicableMigrationSteps, migrationStatements } from "./index-migrations.ts";
+import { PLANNING_HASH_TABLE_REPAIR } from "./index-store.ts";
 import {
 	INDEX_MIGRATE_LOCK_TIMEOUT_MS,
 	INDEX_MIGRATE_DDL_LOCK_TIMEOUT_MS,
 	INDEX_MIGRATE_STATEMENT_TIMEOUT_MS,
 	IndexStore,
-	MIGRATION_STEPS,
-	PLANNING_HASH_TABLE_REPAIR,
-	applicableMigrationSteps,
 	indexMigrateLockKey,
-	migrationStatements,
 } from "./index-store.ts";
 
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
@@ -233,7 +231,7 @@ describe("IndexStore.migrate() against a fake connection", () => {
 		expect(reason?.down).toBe("alter table planning_steering_audit drop column if exists reason");
 		const { store, events, ledger, tables, columns, reserved } = fakeIndex({ migrationOptIns: { "steering-audit": true } });
 		await store.migrate();
-		expect(ALL_WITH_STEERING_AUDIT).toEqual([...ALL, 33, 34, 44, 45].sort((a, b) => a - b));
+		expect(ALL_WITH_STEERING_AUDIT).toEqual([...ALL, 33, 34, 44, 45, 78].sort((a, b) => a - b));
 		expect(events).toEqual(expectedRun(new Set(), ALL_WITH_STEERING_AUDIT));
 		expect(ledger.has(33)).toBe(true);
 		expect(ledger.has(34)).toBe(true);

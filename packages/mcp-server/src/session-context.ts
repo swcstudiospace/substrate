@@ -176,6 +176,10 @@ export interface SessionContext {
 	truncated: Record<SessionContextList, boolean>;
 	/** One line per source that was not configured or did not answer. Empty when every source answered. */
 	notes: string[];
+	/** Handoffs offered to the asking surface and asks open on it (CF-THREADS-16, 17); absent when there are none. */
+	threads?: { handoffs: unknown[]; asks: unknown[] };
+	/** Observation, rollback-point and contention lines of the asking session (CF-SESSIONS-03, 05, 13); absent when there are none. */
+	sessionNotes?: string[];
 }
 
 export interface SessionContextRequest {

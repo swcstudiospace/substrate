@@ -164,6 +164,8 @@ export interface EmbedRouterDeps {
 export interface EmbedRouter extends TeiClient {
 	/** Every member's standing, in preference order. */
 	planesSnapshot(): EmbedPlaneSnapshot[];
+	/** Bars a peer plane from serving, or admits it again. The first member is never barred. */
+	setAdmitted(plane: TeiPlane, admitted: boolean): boolean;
 }
 
 /** The reasons that indict the plane, not the request: the next plane may serve. */
@@ -185,6 +187,7 @@ export function createEmbedRouter(deps: EmbedRouterDeps): EmbedRouter {
 	const healthTtlMs = deps.healthTtlMs ?? EMBED_PLANE_HEALTH_TTL_MS;
 	if (!Number.isFinite(healthTtlMs) || healthTtlMs <= 0) throw new RangeError("embed router healthTtlMs must be a positive finite number");
 	const now = deps.now ?? Date.now;
+	const barred = new Set<TeiPlane>();
 	const health = new Map<TeiPlane, PlaneHealth>(deps.members.map((member) => [member.plane, { state: "unknown", reason: null, at: 0 }]));
 
 	interface PlaneCounters {
@@ -264,7 +267,7 @@ export function createEmbedRouter(deps: EmbedRouterDeps): EmbedRouter {
 	 * `not-configured`, as the bare client did).
 	 */
 	function candidates(): EmbedRouterMember[] {
-		const configured = deps.members.filter((member) => member.client.configured);
+		const configured = deps.members.filter((member) => member.client.configured && !barred.has(member.plane));
 		if (configured.length === 0) return [deps.members[0] as EmbedRouterMember];
 		const eligible = configured.filter((member) => !isDownFresh(member));
 		return eligible.length > 0 ? eligible : configured;
@@ -339,27 +342,24 @@ export function createEmbedRouter(deps: EmbedRouterDeps): EmbedRouter {
 	const healthCall = (timeoutMs?: number): Promise<TeiHealthResult> => attempt((client) => client.health(timeoutMs));
 
 	/**
-	 * Probes every configured member and refreshes each one's health
-	 * from its own verdict; ok when embedding can be relied on from at
-	 * least one plane. With nothing configured, the first member's own
-	 * answer stands (`not-configured`).
+	 * Probes every configured member concurrently, so an unreachable peer
+	 * costs one deadline and not one on top of the others, and refreshes
+	 * each one's health from its own verdict; ok when embedding can be
+	 * relied on from at least one plane. With nothing configured, the
+	 * first member's own answer stands (`not-configured`).
 	 */
 	async function probe(timeoutMs?: number): Promise<{ ok: true } | { ok: false; reason: TeiReason }> {
 		const configured = deps.members.filter((member) => member.client.configured);
 		if (configured.length === 0) return (deps.members[0] as EmbedRouterMember).client.probe(timeoutMs);
-		let firstFailure: { ok: false; reason: TeiReason } | null = null;
-		let anyOk = false;
-		for (const member of configured) {
-			const result = await member.client.probe(timeoutMs);
-			if (result.ok) {
-				markUp(member);
-				anyOk = true;
-			} else {
-				markDown(member, result.reason);
-				if (firstFailure === null) firstFailure = result;
-			}
-		}
-		return anyOk ? { ok: true } : (firstFailure ?? { ok: false, reason: "not-configured" });
+		const verdicts = await Promise.all(
+			configured.map(async (member) => {
+				const result = await member.client.probe(timeoutMs);
+				if (result.ok) markUp(member);
+				else markDown(member, result.reason);
+				return result;
+			}),
+		);
+		return verdicts.some((verdict) => verdict.ok) ? { ok: true } : (verdicts[0] as (typeof verdicts)[number]);
 	}
 
 	function snapshot(): TeiSnapshot {
@@ -396,5 +396,11 @@ export function createEmbedRouter(deps: EmbedRouterDeps): EmbedRouter {
 		probe,
 		snapshot,
 		planesSnapshot,
+		setAdmitted(plane, admitted) {
+			if (plane === deps.members[0]?.plane || !seen.has(plane)) return false;
+			if (admitted) barred.delete(plane);
+			else barred.add(plane);
+			return true;
+		},
 	};
 }

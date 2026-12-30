@@ -32,13 +32,3 @@ updates:
         update-types:
           - "minor"
           - "patch"
-  - package-ecosystem: "cargo"
-    directory: "/tools/expander-ledger-proof"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
-    groups:
-      minor-and-patch:
-        update-types:
-          - "minor"
-          - "patch"

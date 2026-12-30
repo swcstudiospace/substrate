@@ -1,0 +1,22 @@
+slice_name: "Tool calls, error rate and p95 by surface"
+viz_type: table
+params:
+  viz_type: table
+  query_mode: aggregate
+  groupby:
+    - surface
+  metrics:
+    - calls
+    - error_rate
+    - p95_ms
+  adhoc_filters:
+    - clause: WHERE
+      expressionType: SIMPLE
+      subject: at
+      operator: TEMPORAL_RANGE
+      comparator: "Last 7 days"
+  row_limit: 1000
+  order_desc: true
+uuid: 4076d0fa-d392-4360-b77b-7cc121ce56b3
+dataset_uuid: 4394c8aa-84eb-4779-a230-a2144bde1de3
+version: "1.0.0"

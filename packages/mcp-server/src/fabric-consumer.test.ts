@@ -8,7 +8,7 @@ import { SQL } from "bun";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { FabricConsumer } from "./fabric-consumer.ts";
 import { MemoryFabricStore, PostgresFabricStore } from "./fabric-outbox.ts";
-import { MIGRATION_STEPS, migrationStatements } from "./index-store.ts";
+import { MIGRATION_STEPS, migrationStatements } from "./index-migrations.ts";
 import { REDACTED } from "./redact.ts";
 
 const clock = (): number => 5_000;
@@ -107,9 +107,11 @@ describeLive("fabric consumer on Postgres", () => {
 
 	beforeAll(async () => {
 		sql = new SQL(PG_URL);
-		const step = MIGRATION_STEPS.find((candidate) => candidate.name === "fabric_outbox_consumer_kit");
-		if (!step) throw new Error("migration step fabric_outbox_consumer_kit is missing");
-		for (const statement of migrationStatements(step.sql)) await sql.unsafe(statement);
+		for (const name of ["fabric_outbox_consumer_kit", "fabric_dlq_message"]) {
+			const step = MIGRATION_STEPS.find((candidate) => candidate.name === name);
+			if (!step) throw new Error(`migration step ${name} is missing`);
+			for (const statement of migrationStatements(step.sql)) await sql.unsafe(statement);
+		}
 	});
 
 	afterAll(async () => {

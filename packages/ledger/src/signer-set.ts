@@ -212,12 +212,12 @@ export interface RotationPayload {
 /**
  * Validate a rotation payload. Throws `SignerSetError`; returns a fresh object in declared key order.
  * A payload read back from the ledger carries the reserved `_ik` key when it was written under an
- * idempotency mode; pass `stored: true` to drop it. A writer's payload never carries it.
+ * idempotency mode, and `substrate_writer` when the server stamped its writer; pass `stored: true` to drop them.
  */
 export function parseRotationPayload(input: unknown, options: { stored?: boolean } = {}): RotationPayload {
 	let value = input;
-	if (options.stored && isPlainObject(value) && Object.hasOwn(value, "_ik")) {
-		const { _ik: _dropped, ...rest } = value;
+	if (options.stored && isPlainObject(value)) {
+		const { _ik: _key, substrate_writer: _writer, ...rest } = value;
 		value = rest;
 	}
 	if (!isPlainObject(value)) throw new SignerSetError("not_object", "payload", "must be a JSON object");

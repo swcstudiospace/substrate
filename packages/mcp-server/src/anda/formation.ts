@@ -88,6 +88,9 @@ export interface FormationOutbox {
 	size(): number;
 }
 
+/** The idempotency key a memory entry's observation is sent under; a forget addresses the Brain's copy by it. */
+export const formationKey = (id: string): string => `formation:${id}`;
+
 function cloneEntry(entry: FormationEntry): FormationEntry {
 	return { id: entry.id, surface: entry.surface, text: entry.text, attempts: entry.attempts };
 }
@@ -127,7 +130,8 @@ class FormationOutboxImpl implements FormationOutbox {
 		return { status: "queued", entry: cloneEntry(entry) };
 	}
 
-	async drain(port: NexusPort, opts: { max: number }): Promise<DrainResult> {
+	/** `gate` false leaves the entry queued without spending an attempt. */
+	async drain(port: NexusPort, opts: { max: number; gate?: (space: string) => Promise<boolean> }): Promise<DrainResult> {
 		const result: DrainResult = { sent: 0, failed: 0, deadLettered: 0, remaining: this.#queue.length };
 		const max =
 			opts !== null && typeof opts === "object" && typeof opts.max === "number" && Number.isFinite(opts.max)
@@ -143,13 +147,14 @@ class FormationOutboxImpl implements FormationOutbox {
 			if (this.#byId.get(entry.id) !== entry) continue;
 			const space = spaceForSurface(entry.surface);
 			if (space === null) continue;
+			if (opts.gate !== undefined && !(await opts.gate(space))) continue;
 			let ok = false;
 			try {
 				const answer = await port.observe({
 					space,
 					text: entry.text,
 					actor: entry.surface,
-					idempotencyKey: `formation:${entry.id}`,
+					idempotencyKey: formationKey(entry.id),
 				});
 				ok = answer !== null && typeof answer === "object" && answer.ok === true;
 			} catch {

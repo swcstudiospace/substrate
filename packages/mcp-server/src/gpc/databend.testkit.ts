@@ -1,7 +1,7 @@
 /** A fake Databend HTTP endpoint that keeps the continuum ledger's rows, so the real client and ledger run over it. */
 
 export function fakeDatabend() {
-	const rows = new Map<string, { graph_id: string; node_id: string; node_seq: number; to_state: string; at: string; source_key: string; seq: number }>();
+	const rows = new Map<string, { graph_id: string; node_id: string; node_seq: number; event: string; to_state: string; at: string; source_key: string; recorded_at: string; seq: number }>();
 	const statements: string[] = [];
 	const state = { down: false };
 	const reply = (names: string[], data: string[][]) => Response.json({ state: "Succeeded", schema: names.map((name) => ({ name, type: "String" })), data, error: null });
@@ -12,18 +12,22 @@ export function fakeDatabend() {
 		statements.push(sql);
 		if (sql.startsWith("SELECT id")) return reply(["id", "graph_id"], [...rows].filter(([id]) => sql.includes(`'${id}'`)).map(([id, row]) => [id, row.graph_id]));
 		if (sql.startsWith("INSERT INTO")) {
-			for (const match of sql.matchAll(/\('((?:[^'\\]|\\.)*)', '([^']*)', '([^']*)', (\d+), '[^']*', '[^']*', '([^']*)', (?:NULL|'[^']*'), (?:NULL|'[^']*'), '([^']*)', '([^']*)', '(?:[^']*)', (\d+)/g)) {
-				const [, id = "", graph_id = "", node_id = "", seq = "0", to_state = "", at = "", source_key = "", writer_seq = "0"] = match;
-				rows.set(id, { graph_id, node_id, node_seq: Number(seq), to_state, at, source_key, seq: Number(writer_seq) });
+			for (const match of sql.matchAll(/\('((?:[^'\\]|\\.)*)', '([^']*)', '([^']*)', (\d+), '([^']*)', '[^']*', '([^']*)', (?:NULL|'[^']*'), (?:NULL|'[^']*'), '([^']*)', '([^']*)', '([^']*)', (\d+)/g)) {
+				const [, id = "", graph_id = "", node_id = "", seq = "0", event = "", to_state = "", at = "", source_key = "", recorded_at = "", writer_seq = "0"] = match;
+				rows.set(id, { graph_id, node_id, node_seq: Number(seq), event, to_state, at, source_key, recorded_at, seq: Number(writer_seq) });
 			}
 			return reply([], []);
 		}
 		if (sql.includes("arg_max(to_state, tuple(seq, at, source_key, id))")) {
 			const graph = /graph_id = '([^']*)'/.exec(sql)?.[1];
+			const atBound = / AND at <= '([^']*)'/.exec(sql)?.[1];
 			const heads = new Map<string, { count: number; key: string; to_state: string }>();
 			const keyOf = (id: string, row: { at: string; source_key: string; seq: number }) => `${String(row.seq).padStart(12, "0")}\0${row.at}\0${row.source_key}\0${id}`;
+			const cuts = new Map<string, string>();
+			for (const row of rows.values()) if (row.graph_id === graph && row.event === "SUPERSEDE" && row.recorded_at > (cuts.get(row.node_id) ?? "")) cuts.set(row.node_id, row.recorded_at);
 			for (const [id, row] of rows) {
-				if (row.graph_id !== graph) continue;
+				if (row.graph_id !== graph || row.event === "SUPERSEDE" || row.recorded_at < (cuts.get(row.node_id) ?? "")) continue;
+				if (atBound !== undefined && row.at > atBound) continue;
 				const head = heads.get(row.node_id);
 				const key = keyOf(id, row);
 				if (head === undefined) heads.set(row.node_id, { count: 1, key, to_state: row.to_state });

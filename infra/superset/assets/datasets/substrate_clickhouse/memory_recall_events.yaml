@@ -1,0 +1,38 @@
+table_name: memory_recall_events
+description: "One row per memory recall: time, surface, latency and whether it was degraded."
+main_dttm_col: at
+schema: default
+sql: "SELECT at, surface, latency_ms, degraded FROM substrate_recall_events FINAL"
+uuid: 63a30f97-b5c3-4319-8a7d-5e52de2b3a80
+database_uuid: a188c589-c8c1-4d91-ba7c-2ab4466aa6d0
+version: "1.0.0"
+columns:
+  - column_name: at
+    type: TIMESTAMP
+    is_dttm: true
+    groupby: true
+    filterable: true
+  - column_name: surface
+    type: VARCHAR
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: latency_ms
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: degraded
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+metrics:
+  - metric_name: recalls
+    expression: "count()"
+  - metric_name: p50_ms
+    expression: "quantile(0.5)(latency_ms)"
+  - metric_name: p95_ms
+    expression: "quantile(0.95)(latency_ms)"
+  - metric_name: degraded_rate
+    expression: "countIf(degraded = 1) / count()"

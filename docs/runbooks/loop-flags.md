@@ -5,17 +5,17 @@
 | Question | A loop feature flag is being enabled (or disabled) one at a time. What do we measure before the flip, what do we never do, and how do we roll back? |
 | Trigger | Any of: enabling one `SUBSTRATE_LOOP_*` toggle during a staged rollout; investigating whether a loop phase's gated path is responsible for drift, backlog, or telemetry noise |
 | Who | An operator. **Automation measures and prepares plans only; flipping a flag is an operator action (HITL-approved).** No agent flips or unflips a flag on its own. |
-| Scope | The nine `SUBSTRATE_LOOP_*` toggles in `packages/mcp-server/src/flag-registry.ts` and their phase producers/consumers. Other substrate planes (brief, recall, index, ledger) are out of scope. |
-| Blast radius | One flag at a time. The flip changes only that flag's code path; the other eight stay exactly as they were. |
+| Scope | The eight `SUBSTRATE_LOOP_*` toggles in `packages/mcp-server/src/flag-registry.ts` and their phase producers/consumers. Other substrate planes (brief, recall, index, ledger) are out of scope. |
+| Blast radius | One flag at a time. The flip changes only that flag's code path; the other seven stay exactly as they were. |
 
 ## The stance (read this first)
 
 - **One flag at a time, never a batch.** Every `SUBSTRATE_LOOP_*` flag gates a different producer/consumer pair. Flipping two at once makes a regression impossible to attribute, so the order is strictly: measure, flip one, measure, roll back-or-keep, then the next.
 - **Every flag is a toggle that fails open.** Each gated path returns its pre-flag answer when the flag is off and returns an error name (never throws) when its own work fails. A flip therefore cannot break the loop; the worst case is a no-op path answering as before, and the worst case of the flipped path is the same no-op answer.
 - **Flips happen in the unit env or drop-in, not in a shell export.** The value lives in the substrate-mcp unit environment (or a systemd drop-in) and takes effect on restart. A value exported in one shell affects no running process.
-- **Rollback is setting the flag back and restarting.** The values in the table below are the registry's recorded defaults; restoring them restores the exact code path from before the flip. What the flipped path already wrote (clock rows, anchors, fanout deliveries) is not reverted — rollback stops future work, it does not rewrite history (see `docs/runbooks/loop-rollback.md`).
+- **Rollback is setting the flag back and restarting.** The values in the table below are the registry's recorded defaults; restoring them restores the exact code path from before the flip. What the flipped path already wrote (anchors, fanout deliveries) is not reverted — rollback stops future work, it does not rewrite history (see `docs/runbooks/loop-rollback.md`).
 
-## The nine flags
+## The eight flags
 
 Names, defaults, and allowed values are transcribed from `packages/mcp-server/src/flag-registry.ts`; the same rows are generated into `docs/config-reference.md`.
 
@@ -26,12 +26,11 @@ Names, defaults, and allowed values are transcribed from `packages/mcp-server/sr
 | `SUBSTRATE_LOOP_GRAPHSEARCH` | on | `1 \| true \| yes \| on` (case- and space-insensitive; anything else is off) | `searchGraphGated`: `blastRadius`/`shortestPath` over the loop graph (`mcp-server/loop-graph-search-wire.ts`). Off: `searched: false` without running the search. On: the search runs, fail-open with the error name on any throw. |
 | `SUBSTRATE_LOOP_WAVES` | on | `1 \| true \| yes \| on` (case- and space-insensitive; anything else is off) | `planWavesGated`: layering the graph into waves, each wave run in order through the injected `execute` (`mcp-server/loop-wave-wire.ts`). Off: plans nothing, never calls `execute`. On: fail-open on a cycle. |
 | `SUBSTRATE_LOOP_ANCHOR` | on | `1 \| true \| yes \| on` (case-insensitive; anything else is off) | `submitAnchorBatch`: anchoring one gate batch per call through the memo path (`mcp-server/loop-anchor-submit.ts`). Off: the submitter is never called and the answer is `dryRun: true`. On: one submission per call. |
-| `SUBSTRATE_LOOP_CLOCK` | on | `on \| off` (`1/0`, `true/false`, `yes/no`; anything else is off) | Live `loop.transition` writes into the `loop_transitions` Timescale hypertable (`mcp-server/loop-clock-write.ts`). Off: `insertClockEvent` returns `applied: false` without touching the store. On: parameterized insert, store errors fail open as `applied: false` with the error name. |
 | `SUBSTRATE_LOOP_CACHE` | on | `on \| off` (case- and space-insensitive; anything else is off) | The frontier hint cache in `graph_frontier` (`mcp-server/loop-graph-query.ts`). Off: answers come from the projected truth exactly as before, no cache reads or writes. On: a fresh hint is served and a stale or missing hint is replaced from truth (cache errors fall back to truth). |
 | `SUBSTRATE_LOOP_RECALL` | on | `on \| off` (`1/0`, `true/false`, `yes/no`; anything else is off) | The loop recall section in briefs (`mcp-server/brief-loop-recall.ts`). Off: no loop recall section, brief byte-identical to before. On: discuss and plan briefs carry the section built from the injected recall pack. |
-| `SUBSTRATE_LOOP_FIREHOSE` | on | `on \| off` | Span and log firehose ingest into Greptime (`mcp-server/loop-firehose-ingest.ts`). Off: `ingestSpanLog` is a no-op that never touches the Greptime client. On: span/log records are ingested as metric samples. |
+| `SUBSTRATE_LOOP_FIREHOSE` | off | `on \| off` | Span and log firehose ingest into Greptime (`mcp-server/loop-firehose-ingest.ts`). Off: `ingestSpanLog` is a no-op that never touches the Greptime client. On: span/log records are ingested as metric samples. Nothing calls it in production yet. |
 
-**Caveat on the defaults.** The registry records `on` for all nine, but every wire parses an unset value as off (`loop-event-order-wire.ts`, `loop-fanout-wire.ts`, `loop-wave-wire.ts`, `loop-graph-search-wire.ts`, `loop-anchor-submit.ts`, `loop-clock-write.ts`, `loop-graph-query.ts`, `brief-loop-recall.ts`, `loop-firehose-ingest.ts` — each reads `1/true/yes/on` or `on` and treats anything else, unset included, as off). So the code behavior is opt-in: a flag that is not explicitly set is off, and "flipping on" means setting it to an allowed on-value in the unit env. If the registry and the wires disagree in a production substrate, the wires are the truth; file the discrepancy against `packages/mcp-server/src/flag-registry.ts` rather than trusting this table alone.
+**Caveat on the defaults.** The registry records `on` for most of them, but every wire parses an unset value as off (`loop-event-order-wire.ts`, `loop-fanout-wire.ts`, `loop-wave-wire.ts`, `loop-graph-search-wire.ts`, `loop-anchor-submit.ts`, `loop-graph-query.ts`, `brief-loop-recall.ts`, `loop-firehose-ingest.ts` — each reads `1/true/yes/on` or `on` and treats anything else, unset included, as off). So the code behavior is opt-in: a flag that is not explicitly set is off, and "flipping on" means setting it to an allowed on-value in the unit env. If the registry and the wires disagree in a production substrate, the wires are the truth; file the discrepancy against `packages/mcp-server/src/flag-registry.ts` rather than trusting this table alone.
 
 ## Tools
 
@@ -50,7 +49,7 @@ Work the flags in dependency order — ordering and fanout first, then the write
    - Roll back: the verdict went `red`, the oracle mismatched, or a step regressed. Go to the rollback steps below now, before flipping anything else.
 5. **Repeat from step 1 for the next flag**, with the baseline re-taken each time (each flag's baseline includes the previous flags kept).
 
-Suggested order (dependency order): `SUBSTRATE_LOOP_EVENTORDER`, `SUBSTRATE_LOOP_FANOUT`, `SUBSTRATE_LOOP_CLOCK`, `SUBSTRATE_LOOP_FIREHOSE`, `SUBSTRATE_LOOP_CACHE`, `SUBSTRATE_LOOP_GRAPHSEARCH`, `SUBSTRATE_LOOP_WAVES`, `SUBSTRATE_LOOP_RECALL`, `SUBSTRATE_LOOP_ANCHOR`. The anchor flag goes last: it is the only one whose on-path touches the chain, and an unreachable chain is a backlog, never an error (see `docs/runbooks/loop-reanchor.md` section 3).
+Suggested order (dependency order): `SUBSTRATE_LOOP_EVENTORDER`, `SUBSTRATE_LOOP_FANOUT`, `SUBSTRATE_LOOP_FIREHOSE`, `SUBSTRATE_LOOP_CACHE`, `SUBSTRATE_LOOP_GRAPHSEARCH`, `SUBSTRATE_LOOP_WAVES`, `SUBSTRATE_LOOP_RECALL`, `SUBSTRATE_LOOP_ANCHOR`. The anchor flag goes last: it is the only one whose on-path touches the chain, and an unreachable chain is a backlog, never an error (see `docs/runbooks/loop-reanchor.md` section 3).
 
 ## Rollback
 
