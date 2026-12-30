@@ -4,6 +4,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { loadConfig } from "./config.ts";
+import type { PlaneGaugeReading } from "@substrate/observability";
 import { FabricOutbox, MemoryFabricStore } from "./fabric-outbox.ts";
 import type { CursorPosition, GreptimeClient } from "./greptime.ts";
 import { Substrate } from "./service.ts";
@@ -42,6 +43,20 @@ async function published(outbox: FabricOutbox) {
 	await outbox.drainOnce({ publish: async (subject, payload, msgId) => void seen.push({ subject, payload, msgId }), deadlineMs: 1000 });
 	return seen;
 }
+
+describe("the outbox gauges (XFD-42)", () => {
+	test("the reading carries the pending and the dead-lettered counts of a wired outbox", async () => {
+		const store = new MemoryFabricStore();
+		const wired = new FabricOutbox(store);
+		const { substrate } = world({}, wired);
+		await wired.transaction((tx) => wired.enqueue(tx, { dedupeKey: "a", subject: "fabric.test", payload: {} }));
+		await wired.transaction(async (tx) => {
+			for (const dedupeKey of ["b", "c"]) await store.writeDeadLetter(tx, { consumer: "worker", dedupeKey, attempts: 5, error: "boom", failedAt: 1 });
+		});
+		const reading = await (substrate as unknown as { planeGaugeReading(): Promise<PlaneGaugeReading> }).planeGaugeReading();
+		expect(reading).toMatchObject({ outboxDepth: 1, dlqDepth: 2 });
+	});
+});
 
 describe("the feed", () => {
 	test("a stored event is announced under its kind's subject with its id, kind and time only, and a repeat is queued once", async () => {

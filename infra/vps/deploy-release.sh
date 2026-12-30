@@ -55,6 +55,19 @@ tmp_link=""
 health_config=""
 health_body=""
 units=()
+# CF-OPERATIONS: what this run reports while SUBSTRATE_DATAPLANE is on. Reporting is fail-open and never changes the exit code.
+FREEZE="${SUBSTRATE_DEPLOY_FREEZE:-off}"
+UNITS_DIR="${SUBSTRATE_PREFLIGHT_INSTALLED_UNITS_DIR:-/etc/systemd/system}"
+ops_open=0
+ops_release=""
+ops_commit=""
+ops_previous=""
+ops_tag=""
+ops_attempt=""
+ops_started=""
+ops_stage=""
+preflight_exit=""
+gate_exit=""
 
 die() {
 	printf '%s\n' "deploy-release: $*" >&2
@@ -87,9 +100,64 @@ EOF
 	exit 2
 }
 
+ops_on() {
+	[[ "${SUBSTRATE_DATAPLANE:-}" =~ ^[[:space:]]*(1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])[[:space:]]*$ ]]
+}
+
+# The host helper from the new release, else the current one, else this checkout. Returns 2 when none can run.
+ops() {
+	local tree
+	for tree in "$ops_release" "$ROOT/current" "$DEFAULT_REPO"; do
+		[[ -n "$tree" && -f "$tree/packages/cli/src/operations-host.ts" && -d "$tree/node_modules" ]] || continue
+		command -v bun > /dev/null 2>&1 || return 2
+		(cd -- "$tree" && bun packages/cli/src/operations-host.ts "$@")
+		return
+	done
+	return 2
+}
+
+ops_host() {
+	hostname 2>/dev/null | tr -cd 'A-Za-z0-9._-'
+}
+
+# ops_report [outcome [failedStage]]: queued on disk first, so a restarting server loses nothing.
+ops_report() {
+	local previous=null json
+	ops_on && [[ -n "$ops_commit" ]] || return 0
+	[[ -z "$ops_previous" ]] || previous="\"${ops_previous}\""
+	json="{\"host\":\"$(ops_host)\",\"commit\":\"${ops_commit}\",\"attemptId\":\"${ops_attempt}\",\"tag\":\"${ops_tag}\",\"previousCommit\":${previous},\"startedAt\":\"${ops_started}\""
+	[[ -z "${1:-}" ]] || json+=",\"outcome\":\"$1\""
+	[[ -z "${2:-}" ]] || json+=",\"failedStage\":\"$2\""
+	[[ -z "$preflight_exit" ]] || json+=",\"preflightExit\":${preflight_exit}"
+	[[ -z "$gate_exit" ]] || json+=",\"gateExit\":${gate_exit}"
+	ops deploy-report "$ROOT/.deploy-reports.jsonl" "${json}}" >&2 || true
+}
+
+ops_start() {
+	ops_tag="$1"
+	ops_commit="$2"
+	ops_previous="$3"
+	ops_attempt="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+	ops_started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	ops_on || return 0
+	ops_open=1
+	ops_report
+}
+
+ops_close() {
+	[[ "$ops_open" -eq 1 ]] || return 0
+	ops_open=0
+	ops_report "$@"
+}
+
 cleanup() {
+	local status=$?
 	# Command substitutions inherit this trap. Only the main shell holds the lock.
 	[[ "${BASH_SUBSHELL:-0}" -eq 0 ]] || return 0
+	# An attempt still open here was refused before the swap.
+	if [[ "$status" -ne 0 && -n "$ops_stage" ]]; then
+		ops_close refuse "$ops_stage" || true
+	fi
 	if [[ -n "$tmp_link" ]]; then
 		rm -f -- "$tmp_link"
 	fi
@@ -275,15 +343,18 @@ restart_units() {
 	units_settled
 }
 
-# Presence also runs from current. With the default unit list it is restarted
-# only when already active, never started. The dispatcher is left running: a
+# Presence and the steering exporter also run from current. With the default unit
+# list each is restarted only when already active, never started. The dispatcher is left running: a
 # restart would end the sessions it dispatched, and its release is kept while
 # it runs (releases_in_use).
 add_active_units() {
 	[[ "$RESTART" == "1" && -z "${SUBSTRATE_RELEASE_UNITS:-}" ]] || return 0
-	if systemctl is-active --quiet substrate-presence.service; then
-		units+=(substrate-presence.service)
-	fi
+	local unit
+	for unit in substrate-presence.service substrate-steering-exporter.service; do
+		if systemctl is-active --quiet "$unit"; then
+			units+=("$unit")
+		fi
+	done
 }
 
 # Last ExecStart in the unit file and its drop-ins wins, matching systemd.
@@ -707,6 +778,7 @@ cmd_dry_run() {
 validate_hook_modes() {
 	[[ "$PREFLIGHT" == "off" || "$PREFLIGHT" == "report" || "$PREFLIGHT" == "enforce" ]] || die "SUBSTRATE_DEPLOY_PREFLIGHT must be off, report or enforce"
 	[[ "$GATE" == "off" || "$GATE" == "report" || "$GATE" == "enforce" ]] || die "SUBSTRATE_DEPLOY_GATE must be off, report or enforce"
+	[[ "$FREEZE" == "off" || "$FREEZE" == "report" || "$FREEZE" == "enforce" ]] || die "SUBSTRATE_DEPLOY_FREEZE must be off, report or enforce"
 }
 
 # Run one bun script from inside a release tree. Returns the script's exit code,
@@ -749,6 +821,7 @@ run_preflight() {
 	[[ "$PREFLIGHT" != "off" ]] || return 0
 	build_preflight_args "$dest"
 	run_release_script "$dest" scripts/deploy-preflight.ts "${preflight_args[@]}" >&2 || status=$?
+	preflight_exit="$status"
 	if [[ "$status" -eq 0 ]]; then
 		printf '%s\n' "deploy-release: preflight passed (mode ${PREFLIGHT})" >&2
 		return 0
@@ -767,7 +840,13 @@ run_preflight() {
 run_gate() {
 	local dest="$1" status=0 result
 	[[ "$GATE" != "off" ]] || return 0
+	# CF-OPERATIONS-02: a stored receipt that already proves this commit is not run again.
+	if ops_on && ops gate-ok "${dest##*/}" >&2; then
+		printf '%s\n' "deploy-release: gate-receipt mode=${GATE} result=stored release=${dest##*/}" >&2
+		return 0
+	fi
 	run_release_script "$dest" scripts/release-gate.ts >&2 || status=$?
+	gate_exit="$status"
 	case "$status" in
 	0) result="pass" ;;
 	1) result="fail" ;;
@@ -776,6 +855,16 @@ run_gate() {
 	printf '%s\n' "deploy-release: gate-receipt mode=${GATE} result=${result} exit=${status} release=${dest##*/}" >&2
 	if [[ "$status" -ne 0 && "$GATE" == "enforce" ]]; then
 		die "refusing to swap current: the release gate is ${result} (exit ${status}) under SUBSTRATE_DEPLOY_GATE=enforce; current was not changed"
+	fi
+}
+
+# CF-OPERATIONS-05: a deploy freeze refuses the tag under enforce; an unreachable server never does.
+run_freeze_check() {
+	local status=0
+	ops_on && [[ "$FREEZE" != "off" ]] || return 0
+	ops freeze-check "$1" "$FREEZE" >&2 || status=$?
+	if [[ "$status" -eq 1 && "$FREEZE" == "enforce" ]]; then
+		die "refusing to swap current: a deploy freeze is active under SUBSTRATE_DEPLOY_FREEZE=enforce; current was not changed"
 	fi
 }
 
@@ -817,15 +906,31 @@ restore_current() {
 cmd_deploy() {
 	local tag="$1" sha old="" keep_prev="" prev_rel=""
 	validate_hook_modes
+	local running="" failed=""
+	running=$(read_rel "$ROOT/current") && running=$(sha_of "$running") || running=""
 	if ! sha=$(resolve_tag "$tag"); then
+		# A tag that resolves but is refused is still an attempt.
+		if sha=$(git -C "$REPO" rev-parse --verify --quiet "refs/tags/${tag}^{commit}"); then
+			ops_start "$tag" "$sha" "$running"
+			ops_stage="resolve"
+		fi
 		exit 1
 	fi
+	ops_start "$tag" "$sha" "$running"
+	ops_stage="disk"
 	load_units
 	require_free_space
+	ops_stage="build"
 	build_release "$sha"
+	ops_release="$ROOT/releases/$sha"
 	require_release_entries "$ROOT/releases/$sha"
+	ops_stage="preflight"
 	run_preflight "$ROOT/releases/$sha"
+	ops_stage="gate"
 	run_gate "$ROOT/releases/$sha"
+	ops_stage="freeze"
+	run_freeze_check "$tag"
+	ops_stage="preflight"
 	prepare_health
 	add_active_units
 	if [[ -L "$ROOT/current" ]]; then
@@ -834,10 +939,23 @@ cmd_deploy() {
 		fi
 	fi
 	swap_link "$ROOT/current" "releases/$sha"
-	if ! restart_units || ! health_ok || ! stores_ok; then
+	ops_stage=""
+	if ! restart_units; then
+		failed="restart"
+	elif ! health_ok; then
+		failed="health"
+	elif ! stores_ok; then
+		failed="stores"
+	fi
+	if [[ -n "$failed" ]]; then
 		printf '%s\n' "deploy-release: health check failed; rolling back" >&2
 		restore_current "$old"
+		ops_close revert "$failed"
 		exit 1
+	fi
+	ops_close publish
+	if ops_on; then
+		ops unit-digests "$(ops_host)" "$ROOT/releases/$sha" "$UNITS_DIR" "$sha" >&2 || true
 	fi
 	if [[ -n "$old" && "$old" != "releases/$sha" ]]; then
 		swap_link "$ROOT/previous" "$old"
@@ -868,12 +986,25 @@ cmd_rollback() {
 			die "refusing current symlink"
 		fi
 	fi
+	# CF-OPERATIONS-03: what the target tree lacks is assessed before the swap; it informs and never blocks.
+	if ops_on && [[ -n "$cur" ]]; then
+		ops rollback-check "$ROOT/$cur" "$ROOT/$prev" "$UNITS_DIR" >&2 || true
+	fi
+	ops_start rollback "$(sha_of "$prev")" "${cur#releases/}"
 	swap_link "$ROOT/current" "$prev"
-	if ! restart_units || ! health_ok; then
+	local failed=""
+	if ! restart_units; then
+		failed="restart"
+	elif ! health_ok; then
+		failed="health"
+	fi
+	if [[ -n "$failed" ]]; then
 		printf '%s\n' "deploy-release: rollback health check failed; restoring current" >&2
 		restore_current "$cur"
+		ops_close revert "$failed"
 		exit 1
 	fi
+	ops_close publish
 	if [[ -n "$cur" && "$cur" != "$prev" ]]; then
 		swap_link "$ROOT/previous" "$cur"
 	fi

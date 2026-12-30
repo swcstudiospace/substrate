@@ -5,7 +5,7 @@
  * the history is caught up on the next sync; a store that disagrees with it is alerted and never rewritten.
  */
 import { createHash } from "node:crypto";
-import { SPAN_KIND, SPAN_STATUS, type SpanRecord } from "@substrate/observability";
+import { SPAN_KIND, SPAN_STATUS, type ExportResult, type SpanRecord } from "@substrate/observability";
 import { type ReceiptEvent, resolveEvidence } from "./evidence.ts";
 import type { GpcFlow } from "./flow.ts";
 import type { GpcHead, GpcLedger } from "./ledger.ts";
@@ -28,7 +28,8 @@ export interface GpcRuntimeDeps {
 	ledger: GpcLedger;
 	/** Null while NATS is off; the flow then reads `unavailable`. */
 	flow: GpcFlow | null;
-	exportSpans?: ((spans: SpanRecord[]) => Promise<unknown>) | undefined;
+	/** `ok: false` and a rejection both mean the spans were not taken: they are counted and offered again. */
+	exportSpans?: ((spans: SpanRecord[]) => Promise<Pick<ExportResult, "ok">>) | undefined;
 	log(line: string): void;
 	/** A store holds a node's history differently; called once per node and store in a process's life. */
 	alert(graphId: string, nodeId: string, store: "ledger" | "flow"): void;
@@ -50,6 +51,8 @@ export interface GpcNodeReport {
 	node_seq: number;
 	refusals: GpcRefusal[];
 	ledger: GpcAgreement;
+	/** The ledger's own head, sent when it contradicts the history. */
+	ledger_head?: GpcHead;
 	flow: GpcAgreement;
 	agreement: GpcAgreement;
 }
@@ -60,6 +63,44 @@ export interface GpcReport {
 	truncated: boolean;
 	agreement: GpcAgreement;
 	nodes: GpcNodeReport[];
+	/** The instant an as-of report folded to (GAP-T02); absent from a present report. */
+	as_of?: string;
+}
+
+export interface GpcWindowReport {
+	graph_id: string;
+	mode: GpcMode;
+	/** The caller-named window, as given; a null bound is open. */
+	window: { since: string | null; until: string | null };
+	truncated: boolean;
+	/** Stored transitions whose `wall_ts` falls inside the window. */
+	transitions_in_window: number;
+	refusals: {
+		/** Fold refusals inside the window, all codes. */
+		total: number;
+		/** The same refusals counted by refusal code. */
+		by_code: Record<string, number>;
+		/** The same refusals, per node. */
+		by_node: Array<{ node_id: string; total: number; by_code: Record<string, number> }>;
+		/**
+		 * Refusals no window can hold: stored history refusals carry no transition time (the GAP-T02
+		 * finding), so they are counted apart and never placed inside a window by guess.
+		 */
+		unattributed: number;
+	};
+	/** The present agreement view (the same readings `report` returns): overall, and counted per state. */
+	agreement: GpcAgreement;
+	nodes_by_agreement: Record<GpcAgreement, number>;
+	nodes: Array<{ node_id: string; state: string; ledger: GpcAgreement; flow: GpcAgreement; agreement: GpcAgreement }>;
+}
+
+/** A stored event's producing node, found through the graph's own record (GAP-T05). */
+export interface GpcAttribution {
+	node_id: string;
+	/** The node's current folded state. */
+	state: string;
+	/** `evidence`: a transition of the node cites the event as a receipt, and the receipt resolves for the graph. */
+	via: "evidence";
 }
 
 const RETRY_MS = 30_000;
@@ -116,7 +157,7 @@ export class GpcRuntime {
 	private readonly publishedIds = new Map<string, Set<string>>();
 	private readonly exportedAttempts = new Set<string>();
 	private readonly alerted = new Set<string>();
-	private readonly counts = { refused: 0, recorded: 0, sync_failed: 0, diverged: 0 };
+	private readonly counts = { refused: 0, recorded: 0, sync_failed: 0, diverged: 0, export_failed: 0 };
 	private timer: ReturnType<typeof setInterval> | null = null;
 
 	constructor(private readonly deps: GpcRuntimeDeps) {}
@@ -166,7 +207,7 @@ export class GpcRuntime {
 		}
 	}
 
-	stats(): { mode: GpcMode; refused: number; recorded: number; sync_failed: number; diverged: number; awaiting_retry: number } {
+	stats(): { mode: GpcMode; refused: number; recorded: number; sync_failed: number; diverged: number; export_failed: number; awaiting_retry: number } {
 		return { mode: this.deps.mode, ...this.counts, awaiting_retry: this.failed.size };
 	}
 
@@ -295,16 +336,20 @@ export class GpcRuntime {
 		// attempt an inserted transition creates, whose closing record is already stored. Gate on attempts
 		// already exported in this process instead, so each (closing record, attempt, start) exports once.
 		// Keyed by the closing record (spanId) alone: a refold can change an attempt's number/start, and re-exporting
-		// the same spanId with a new interval would duplicate it. Marked only after the exporter resolves, so a
-		// rejected export is retried on the next sync instead of being lost behind an in-process set.
+		// the same spanId with a new interval would duplicate it. Marked only after the exporter accepts, so a
+		// refused or rejected export is retried on the next sync instead of being lost behind an in-process set.
 		const spans = [...folds.values()]
 			.flatMap((fold) => attemptSpans(fold, new Set(fold.records.map((record) => record.id))))
 			.filter((span) => !this.exportedAttempts.has(`${graphId}\0${span.spanId}`));
 		if (spans.length > 0 && this.deps.exportSpans !== undefined) {
-			try {
-				await this.deps.exportSpans(spans);
+			const accepted = await this.deps.exportSpans(spans).then(
+				(result) => result.ok,
+				() => false,
+			);
+			if (accepted) {
 				for (const span of spans) this.exportedAttempts.add(`${graphId}\0${span.spanId}`);
-			} catch {
+			} else {
+				this.counts.export_failed += 1;
 				this.deps.log(`continuum: graph ${graphId} attempt spans not exported; retried on next sync`);
 			}
 		} else {
@@ -352,6 +397,28 @@ export class GpcRuntime {
 		this.deps.alert(graphId, nodeId, store);
 	}
 
+	/**
+	 * An approved repair of one node's ledger history: `supplement` appends the records the ledger is missing,
+	 * `supersede` appends the whole fold again so the head is read from it alone. No row is rewritten or deleted.
+	 */
+	appendHistory(graphId: string, nodeId: string, method: "supplement" | "supersede" = "supplement"): Promise<{ ok: boolean; error?: string }> {
+		return this.turn(graphId, async () => {
+			let history: GpcHistory;
+			try {
+				history = await this.deps.history(graphId);
+			} catch {
+				return { ok: false, error: "the stored transitions could not be read" };
+			}
+			if (history.truncated) return { ok: false, error: "the graph's history is longer than one read can verify" };
+			const fold = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions)).get(nodeId);
+			if (fold === undefined) return { ok: false, error: "the history holds no transition of this node" };
+			const done = method === "supersede" ? await this.deps.ledger.supersede(graphId, nodeId, fold.records) : await this.deps.ledger.append(fold.records);
+			if (!done.ok) return { ok: false, error: `ledger ${done.reason}` };
+			this.alerted.delete(`ledger\0${graphId}\0${nodeId}`);
+			return { ok: true };
+		});
+	}
+
 	/** Queues a fresh sync of one graph from seq 0 of the flow's publish cache: the repair path for a lagging store. */
 	resync(graphId: string): void {
 		for (const key of [...this.published.keys()]) if (key.startsWith(`${graphId}\0`)) this.published.delete(key);
@@ -363,24 +430,35 @@ export class GpcRuntime {
 	 * Each node's state from its history, and whether the ledger and the flow agree with it. Pure: a read never
 	 * repairs, publishes or records — `resync` (or the next stored transition) does. Rejects when the history cannot
 	 * be read.
+	 *
+	 * With `at` (GAP-T02) the report is the as-of view: only transitions whose `wall_ts` is at or before the
+	 * instant are folded, and the ledger is read as of the same instant (`headsAt`). Two readings have no as-of
+	 * form and say so rather than borrowing the present: the flow keeps only each node's latest message, so its
+	 * leg reads `unavailable`; and stored history refusals carry no transition time, so they are merged only
+	 * into the present view.
 	 */
-	async report(graphId: string): Promise<GpcReport> {
+	async report(graphId: string, at?: string): Promise<GpcReport> {
 		const history = await this.deps.history(graphId);
-		const folds = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions));
-		for (const { node_id, ...refusal } of history.refusals ?? []) {
-			const fold = folds.get(node_id);
-			if (fold !== undefined) fold.refusals.push(refusal);
-			else folds.set(node_id, { graph_id: graphId, node_id, state: "proposed", hold_origin: null, records: [], refusals: [refusal] });
+		const asOf = at !== undefined;
+		const transitions = asOf ? history.transitions.filter((transition) => transition.wall_ts <= (at as string)) : history.transitions;
+		const folds = foldGraph(graphId, transitions, await this.resolve(graphId, transitions));
+		if (!asOf) {
+			for (const { node_id, ...refusal } of history.refusals ?? []) {
+				const fold = folds.get(node_id);
+				if (fold !== undefined) fold.refusals.push(refusal);
+				else folds.set(node_id, { graph_id: graphId, node_id, state: "proposed", hold_origin: null, records: [], refusals: [refusal] });
+			}
 		}
 		// Read-only: never create the ledger's database/table from a report, and never sync, record, publish or alert here.
-		const heads = await this.deps.ledger.heads(graphId, { ensure: false });
+		const heads = asOf ? await this.deps.ledger.headsAt(graphId, at as string, { ensure: false }) : await this.deps.ledger.heads(graphId, { ensure: false });
 		// Flow heads are read concurrently, each bounded: a slow getMessage on one node must not serially stall a
 		// read-only report for every node behind it.
 		const nodes: GpcNodeReport[] = await Promise.all([...folds.values()].sort((a, b) => a.node_id.localeCompare(b.node_id)).map(async (fold) => {
 			const mine: GpcHead = { node_seq: fold.records.length, state: fold.state };
-			const ledger = compareHead(mine, heads.ok ? (heads.value.get(fold.node_id) ?? null) : "unavailable");
+			const head = heads.ok ? (heads.value.get(fold.node_id) ?? null) : "unavailable";
+			const ledger = compareHead(mine, head);
 			let flowHead: GpcStoreReading = "unavailable";
-			if (this.deps.flow !== null) {
+			if (this.deps.flow !== null && !asOf) {
 				let timer: ReturnType<typeof setTimeout> | undefined;
 				try {
 					const timeout = new Promise<{ ok: false; reason: string }>((resolve) => { timer = setTimeout(() => resolve({ ok: false, reason: "timeout" }), 2_000); timer.unref?.(); });
@@ -393,8 +471,78 @@ export class GpcRuntime {
 				}
 			}
 			const flow = compareHead(mine, flowHead);
-			return { node_id: fold.node_id, state: fold.state, hold_origin: fold.hold_origin, node_seq: fold.records.length, refusals: fold.refusals, ledger, flow, agreement: worstAgreement([ledger, flow]) };
+			const contradicting = ledger === "diverged" && head !== null && head !== "unavailable" ? { ledger_head: head } : {};
+			return { node_id: fold.node_id, state: fold.state, hold_origin: fold.hold_origin, node_seq: fold.records.length, refusals: fold.refusals, ledger, ...contradicting, flow, agreement: worstAgreement([ledger, flow]) };
 		}));
-		return { graph_id: graphId, mode: this.deps.mode, truncated: history.truncated, agreement: worstAgreement(nodes.map((node) => node.agreement)), nodes };
+		return { graph_id: graphId, mode: this.deps.mode, truncated: history.truncated, agreement: worstAgreement(nodes.map((node) => node.agreement)), nodes, ...(asOf ? { as_of: at as string } : {}) };
+	}
+	/**
+	 * The enforce-readiness view (GAP-T04): refusal counts by code and the ledger/flow agreement state of
+	 * one graph over a caller-named window — the aggregate the `SUBSTRATE_GPC=enforce` decision reads.
+	 * A fold refusal is attributed to the transition that produced it, so a window holds exactly the
+	 * refusals whose transition time falls inside it; stored history refusals carry no transition time
+	 * and are counted apart as `unattributed`, never placed in a window by guess. The agreement leg is
+	 * the present view — agreement is a state of the stores now, not a fold — and is the same reading
+	 * `report` returns. Pure: a read never repairs, publishes or records.
+	 */
+	async windowReport(graphId: string, window: { since?: string; until?: string } = {}): Promise<GpcWindowReport> {
+		const history = await this.deps.history(graphId);
+		const folds = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions));
+		const inWindow = (wallTs: string): boolean => (window.since === undefined || wallTs >= window.since) && (window.until === undefined || wallTs <= window.until);
+		const byTime = new Map(history.transitions.map((transition) => [transition.key, transition.wall_ts]));
+		const byCode: Record<string, number> = {};
+		const perNode = new Map<string, { total: number; by_code: Record<string, number> }>();
+		let total = 0;
+		for (const fold of folds.values()) {
+			for (const refusal of fold.refusals) {
+				const wallTs = byTime.get(refusal.key);
+				if (wallTs === undefined || !inWindow(wallTs)) continue;
+				total += 1;
+				byCode[refusal.code] = (byCode[refusal.code] ?? 0) + 1;
+				const node = perNode.get(fold.node_id) ?? { total: 0, by_code: {} };
+				node.total += 1;
+				node.by_code[refusal.code] = (node.by_code[refusal.code] ?? 0) + 1;
+				perNode.set(fold.node_id, node);
+			}
+		}
+		const present = await this.report(graphId);
+		const nodesByAgreement: Record<GpcAgreement, number> = { agreed: 0, lagging: 0, diverged: 0, unavailable: 0 };
+		for (const node of present.nodes) nodesByAgreement[node.agreement] = (nodesByAgreement[node.agreement] ?? 0) + 1;
+		return {
+			graph_id: graphId,
+			mode: this.deps.mode,
+			window: { since: window.since ?? null, until: window.until ?? null },
+			truncated: history.truncated,
+			transitions_in_window: history.transitions.filter((transition) => inWindow(transition.wall_ts)).length,
+			refusals: {
+				total,
+				by_code: byCode,
+				by_node: [...perNode.entries()].map(([node_id, counts]) => ({ node_id, total: counts.total, by_code: counts.by_code })).sort((a, b) => a.node_id.localeCompare(b.node_id)),
+				unattributed: (history.refusals ?? []).length,
+			},
+			agreement: present.agreement,
+			nodes_by_agreement: nodesByAgreement,
+			nodes: present.nodes.map((node) => ({ node_id: node.node_id, state: node.state, ledger: node.ledger, flow: node.flow, agreement: node.agreement })),
+		};
+	}
+
+	/**
+	 * The node a stored event produced, where the graph's own record says so (GAP-T05): a node one of
+	 * whose transitions cites the event as a receipt, where the receipt resolves for this graph (the
+	 * event is a stored event of the graph and not itself a transition — the `resolveEvidence` rule).
+	 * Null when no node's record cites it: an uncited event has no producing node the continuum can name.
+	 */
+	async attributeEvent(graphId: string, eventId: string): Promise<GpcAttribution | null> {
+		const history = await this.deps.history(graphId);
+		const ref = `event:${eventId}`;
+		const resolved = await this.resolve(graphId, history.transitions);
+		if (!resolved.has(ref)) return null;
+		const folds = foldGraph(graphId, history.transitions, resolved);
+		for (const transition of history.transitions) {
+			if (!transition.evidence_refs.includes(ref)) continue;
+			const fold = folds.get(transition.node_id);
+			if (fold !== undefined) return { node_id: transition.node_id, state: fold.state, via: "evidence" };
+		}
+		return null;
 	}
 }

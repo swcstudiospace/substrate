@@ -9,6 +9,7 @@
  * Cross-scope access is default-deny: a surface reaches only its own space and
  * the shared space; an unmapped bank or space reaches nothing.
  */
+import { readFileSync } from "node:fs";
 import { SHARED_SPACE, spaceForSurface } from "./anda/port.ts";
 import { SURFACES } from "./types.ts";
 import { bankForSurface, hindsightBankPrefixFromEnv, type HindsightConfig } from "./planes/hindsight.ts";
@@ -224,4 +225,86 @@ export function canAccessSpace(registry: SpaceRegistry, surface: string, space: 
 	if (sharedRows.length !== 1) return false;
 	const shared = sharedRows[0] as SpaceMapping;
 	return shared.space === SHARED_SPACE && shared.bank === null;
+}
+
+/** The registry file beside this module, resolved the way `client-registry.ts` resolves its own: the release is a git archive of the repo, so the file ships beside the code. */
+const SPACE_REGISTRY_URL = new URL("./memory-space-registry.json", import.meta.url);
+
+/**
+ * The registry file's rows, parsed defensively. An unreadable or unparseable file is `null`, never an
+ * empty registry: "no answer" and "no mappings" are different claims (the client-registry rule).
+ */
+export function readSpaceRegistry(path: string | URL): SpaceRegistry | null {
+	try {
+		return parseSpaceRegistry(JSON.parse(readFileSync(path, "utf8")));
+	} catch {
+		return null;
+	}
+}
+
+let cachedSpaceRegistry: SpaceRegistry | null | undefined;
+
+/** The repo registry's rows, read once per process; `null` when the file cannot be read. */
+export function spaceRegistry(): SpaceRegistry | null {
+	if (cachedSpaceRegistry === undefined) cachedSpaceRegistry = readSpaceRegistry(SPACE_REGISTRY_URL);
+	return cachedSpaceRegistry;
+}
+
+/** One surface's registry-vs-derived comparison: the `memory_space_describe` answer row. */
+export interface MemorySpaceDescription {
+	surface: string;
+	/** The registry file's row for the surface (the first when the file holds several); null when it holds none. */
+	registry: SpaceMapping | null;
+	/** How many rows the registry file holds for this surface; more than one is drift (verdict `duplicate`). */
+	registry_rows: number;
+	/** The mapping the code derives today for the surface; null when the surface derives nothing. */
+	derived: SpaceMapping | null;
+	/** match: the file and the derivation agree. mismatch: both exist and differ. unmapped: the code derives a mapping the file lacks. duplicate: the file holds several rows. stale: the file maps a surface the code no longer derives. unknown: neither side knows the surface. */
+	verdict: "match" | "mismatch" | "unmapped" | "duplicate" | "stale" | "unknown";
+}
+
+/** The `memory_space_describe` answer: per-surface comparisons plus the registry's whole drift report. */
+export interface MemorySpaceReport {
+	registry_version: number;
+	surfaces: MemorySpaceDescription[];
+	drift: SpaceDrift;
+	counts: { registry_rows: number; derived_rows: number; matched: number };
+}
+
+/**
+ * The registry against the derivation, per surface (GAP-T01): what the file claims, what the code derives,
+ * and whether they agree. Pure: the caller supplies the parsed registry; `driftReport` supplies the whole-file
+ * verdicts (observed banks/spaces are an operator input the tool does not have, so those lists stay empty).
+ */
+export function describeMemorySpaces(registry: SpaceRegistry, surfaces: readonly string[], config: Pick<HindsightConfig, "bankPrefix">, surface?: string): MemorySpaceReport {
+	const derived = derivedRegistry(surfaces, config);
+	const derivedBySurface = new Map(derived.mappings.map((row) => [row.surface, row]));
+	const names = new Set<string>([...derivedBySurface.keys(), ...registry.mappings.map((row) => row.surface)]);
+	if (surface !== undefined) names.add(surface);
+	const descriptions: MemorySpaceDescription[] = [];
+	for (const name of names) {
+		if (surface !== undefined && name !== surface) continue;
+		const rows = registry.mappings.filter((row) => row.surface === name);
+		const first = rows[0] ?? null;
+		const derivedRow = derivedBySurface.get(name) ?? null;
+		const verdict: MemorySpaceDescription["verdict"] =
+			rows.length > 1 ? "duplicate"
+			: rows.length === 0 ? (derivedRow === null ? "unknown" : "unmapped")
+			: derivedRow === null ? "stale"
+			: first !== null && first.bank === derivedRow.bank && first.space === derivedRow.space ? "match"
+			: "mismatch";
+		descriptions.push({ surface: name, registry: first, registry_rows: rows.length, derived: derivedRow, verdict });
+	}
+	descriptions.sort((a, b) => a.surface.localeCompare(b.surface));
+	return {
+		registry_version: registry.version,
+		surfaces: descriptions,
+		drift: driftReport(registry, surfaces, config),
+		counts: { registry_rows: registry.mappings.length, derived_rows: derived.mappings.length, matched: descriptions.filter((entry) => entry.verdict === "match").length },
+	};
+}
+
+/** {@link describeMemorySpaces} with the bank prefix read from the environment, the seam the served tool uses. */
+export function describeMemorySpacesFromEnv(registry: SpaceRegistry, surface?: string, env: Record<string, string | undefined> = process.env): MemorySpaceReport {
+	return describeMemorySpaces(registry, SURFACES, { bankPrefix: hindsightBankPrefixFromEnv(env) }, surface);
 }

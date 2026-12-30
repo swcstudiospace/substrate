@@ -75,7 +75,7 @@ const CEILING_MAX_BYTES = 64 * 1024 * 1024;
 const CEILING_TTL_H = 720;
 const CEILING_MAX_ATTEMPTS = 100;
 
-/** The server's `POST /events` body cap (`server.ts` `MAX_BODY_BYTES`). A larger body is a 413 there and is never spooled here. */
+/** The server's `POST /events` body cap (`http-io.ts` `MAX_BODY_BYTES`). A larger body is a 413 there and is never spooled here. */
 export const SPOOL_BODY_CAP_BYTES = 1_000_000;
 
 const BACKOFF_BASE_MS = 30_000;

@@ -21,6 +21,14 @@ export {
   type DispatchContext,
   type DispatchEvent,
 } from './dispatch.machine.ts';
+export {
+  workItemMachine,
+  advanceWorkItem,
+  WORK_ITEM_MACHINE_VERSION,
+  type WorkItemEvent,
+  type WorkItemState,
+  type WorkItemStatus,
+} from './work-item.machine.ts';
 
 export const KERNEL_VERSION = '1.0.0';
 export { createPhaseNode, type PhaseNode, type PhaseState } from './driver.ts';

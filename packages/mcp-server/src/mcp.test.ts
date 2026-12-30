@@ -13,7 +13,8 @@ import { ReadThroughCache, type CacheRedis } from "./cache.ts";
 import { ActionsQueue, InMemoryActionsQueueDriver } from "./loop-actions-queue.ts";
 import { loadConfig } from "./config.ts";
 import type { EventQuery } from "./greptime.ts";
-import { createMcpServer, ingestRefusalIsGate, ragMachine, resetRagMachine } from "./mcp.ts";
+import { createMcpServer } from "./mcp.ts";
+import { getCachedRagResult, ingestRefusalIsGate, ragMachine, resetRagMachine, setCachedRagResult } from "./rag-machine.ts";
 import { Substrate } from "./service.ts";
 import { memoryDocIndexStore, type DocIndexStore } from "./docs-index/store.ts";
 import { auditToolCalls, createObservability } from "./observe.ts";
@@ -25,6 +26,66 @@ import { withoutHindsightEnv } from "./test-support.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import { ProposeFailed, ProposeRefused, type ProposeOptions, type ProposeResult, type SkillProposer } from "./skills/propose.ts";
 import type { SubstrateEvent, Surface } from "./types.ts";
+
+describe("the LightRAG replay cache (F-80)", () => {
+	test("set/get clone nested chunks, graph and state: holder mutation does not persist", () => {
+		const result = {
+			backend: "index" as const,
+			chunks: [{ content: "c", title: "t", sourceUrl: "u", score: 1 }],
+			graph: { entities: 1, relations: 2 },
+			state: { state: "IDLE" as const, updatedAt: "2026-01-01T00:00:00.000Z", consecutiveFailures: 0, consecutiveSuccesses: 1, stateHash: "h" },
+			degraded: false as const,
+		};
+		setCachedRagResult("f80-test-key", result);
+		const storedChunk = result.chunks[0];
+		if (storedChunk !== undefined) storedChunk.title = "mutated-at-store";
+		result.chunks.push({ content: "x", title: "x", sourceUrl: "x", score: 0 });
+		result.graph.entities = 99;
+		result.state.consecutiveFailures = 99;
+		const first = getCachedRagResult("f80-test-key");
+		expect(first?.chunks).toHaveLength(1);
+		expect(first?.chunks[0]?.title).toBe("t");
+		expect(first?.graph.entities).toBe(1);
+		expect(first?.state.consecutiveFailures).toBe(0);
+		if (first === undefined) throw new Error("expected a cached rag result");
+		const readChunk = first.chunks[0];
+		if (readChunk !== undefined) readChunk.title = "mutated-at-read";
+		first.graph.relations = 99;
+		first.state.consecutiveSuccesses = 99;
+		const second = getCachedRagResult("f80-test-key");
+		expect(second?.chunks[0]?.title).toBe("t");
+		expect(second?.graph.relations).toBe(2);
+		expect(second?.state.consecutiveSuccesses).toBe(1);
+		expect(second?.chunks[0]).not.toBe(first?.chunks[0]);
+	});
+
+	test("clone fallback deep-clones non-plain nested values (F-128)", () => {
+		class Box {
+			v: { n: number };
+			constructor(v: { n: number }) {
+				this.v = v;
+			}
+		}
+		const box = new Box({ n: 1 });
+		const result = {
+			backend: "index" as const,
+			// The function forces the top-level structuredClone to throw, exercising the fallback.
+			chunks: [{ content: "c", title: "t", sourceUrl: "u", score: 1, box, fn: () => 1 }],
+			graph: { entities: 1, relations: 2 },
+			state: { state: "IDLE" as const, updatedAt: "2026-01-01T00:00:00.000Z", consecutiveFailures: 0, consecutiveSuccesses: 1, stateHash: "h" },
+			degraded: false as const,
+		} as never;
+		setCachedRagResult("f128-test-key", result);
+		const first = getCachedRagResult("f128-test-key") as unknown as { chunks: Array<{ box: Box }> } | undefined;
+		if (first === undefined) throw new Error("expected a cached rag result");
+		const firstBox = first.chunks[0]?.box;
+		if (firstBox !== undefined) firstBox.v.n = 99;
+		const second = getCachedRagResult("f128-test-key") as unknown as { chunks: Array<{ box: Box }> } | undefined;
+		expect(second?.chunks[0]?.box.v.n).toBe(1);
+		expect(second?.chunks[0]?.box).not.toBe(box);
+		expect(second?.chunks[0]?.box).not.toBe(firstBox);
+	});
+});
 
 /** A ledger stub recording what was appended and what was asked of it. */
 function ledger(rows: Array<Record<string, unknown>> = []) {
@@ -227,7 +288,7 @@ describe("events_query", () => {
 		expect(events).toHaveLength(1);
 		expect(events[0]?.hash).toBe(stub.written[0]?.hash);
 		expect(events[0]?.ts).toBe(stub.written[0]?.ts);
-		expect(events[0]?.payload).toEqual({});
+		expect(events[0]?.payload).toEqual({ substrate_writer: "omp" });
 	});
 
 	test("rejects a filter the ledger has no column value for", async () => {
@@ -1403,7 +1464,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 
 		planeHealthy = true;
 		const probed = (await call(client, "docs_search", { question: "the probe" })).json();
-		expect(probed.degraded).toBeUndefined();
+		expect(probed.degraded).toBe(false);
 		expect((await call(client, "docs_rag_state")).json().state).toBe("IDLE");
 	});
 
@@ -1434,7 +1495,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 		// A zero cooldown has already elapsed, so the search after ERROR is the probe; no timer is needed.
 		const { client } = await connect(ledger().greptime, "omp", LIGHTRAG_QUERY_ENV, { cache: new ReadThroughCache({ redis: new MemoryRedis(), enabled: true, log: () => {} }) });
 		// Populates the cache with a healthy, non-degraded reply for the question the probe repeats.
-		expect((await call(client, "docs_search", { question: "the cached question" })).json().degraded).toBeUndefined();
+		expect((await call(client, "docs_search", { question: "the cached question" })).json().degraded).toBe(false);
 
 		planeHealthy = false;
 		for (const question of ["search one", "search two", "search three"]) {
@@ -1445,7 +1506,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 		planeHealthy = true;
 		const before = planeCalls;
 		const probed = (await call(client, "docs_search", { question: "the cached question" })).json();
-		expect(probed.degraded).toBeUndefined();
+		expect(probed.degraded).toBe(false);
 		expect(planeCalls).toBeGreaterThan(before);
 		expect((await call(client, "docs_rag_state")).json().state).toBe("IDLE");
 	});
@@ -1479,7 +1540,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 		}) as unknown as typeof fetch;
 		const { client } = await connect(ledger().greptime, "omp", LIGHTRAG_BREAKER_ENV, { cache: new ReadThroughCache({ redis: new MemoryRedis(), enabled: true, log: () => {} }) });
 		// Populates the cache with a healthy, non-degraded reply for the question the refused search repeats.
-		expect((await call(client, "docs_search", { question: "the cached question" })).json().degraded).toBeUndefined();
+		expect((await call(client, "docs_search", { question: "the cached question" })).json().degraded).toBe(false);
 
 		planeHealthy = false;
 		for (const question of ["search one", "search two", "search three"]) {
@@ -1489,7 +1550,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 
 		const before = planeCalls;
 		const answered = (await call(client, "docs_search", { question: "the cached question" })).json();
-		expect(answered.degraded).toBeUndefined();
+		expect(answered.degraded).toBe(false);
 		expect(answered.chunks).toHaveLength(1);
 		expect(planeCalls).toBe(before);
 	});

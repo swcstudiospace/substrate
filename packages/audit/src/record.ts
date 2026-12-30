@@ -320,6 +320,26 @@ export function verifyAuditChain(records: AuditRecord[], options: VerifyChainOpt
 }
 
 /**
+ * A break in the chain that has been looked at and accepted. The file is evidence and is
+ * never repaired, so `scripts/audit-custody.ts` carries the list instead. Keys are hashes and
+ * the record's `seq`, never file names or line numbers, so they survive rollover and pruning.
+ *
+ * - `torn`: an unparseable line. `after` is the hash of the last good record before it, `seq`
+ *   that record's seq, `sha256` the digest of the line without its newline.
+ * - `link`: a record whose `prev` or `seq` does not continue the chain. `after` is the hash of
+ *   the record preceding it, `hash` and `seq` are its own.
+ */
+export type KnownBreak =
+	| { kind: "torn"; after: string; sha256: string; seq: number; note: string }
+	| { kind: "link"; after: string; hash: string; seq: number; note: string };
+
+export function knownBreakKey(entry: KnownBreak): string {
+	// `seq` decides whether a listed break that is not found went with a pruned segment, so it
+	// is part of what an anchored entry pins.
+	return `${entry.kind}:${entry.after}:${entry.kind === "torn" ? entry.sha256 : entry.hash}:${entry.seq}`;
+}
+
+/**
  * `verifyAuditChain` as a fold, so a chain can be checked while it is being read.
  *
  * The same rules, in the same order, reached from two directions: `verifyAuditChain`
@@ -354,7 +374,16 @@ export class ChainWalker {
 		return this.broken === null;
 	}
 
-	push(value: unknown): void {
+	/** Hash of the last record whose contents verified, or null before the first. */
+	get tip(): string | null {
+		return this.expectedPrev;
+	}
+
+	/**
+	 * `accept` is asked only about a record that fails the genesis, `prev` or `seq` check,
+	 * before the walk advances past it. It can never excuse a shape or a content-hash failure.
+	 */
+	push(value: unknown, accept?: (record: AuditRecord) => boolean): void {
 		this.count++;
 		// Shape first: every check below reads fields off the record, and a line holding
 		// `null` or a bare array would throw rather than produce a verdict.
@@ -368,17 +397,17 @@ export class ChainWalker {
 			this.fail(record.seq, "hash does not match contents");
 			return;
 		}
+		let fault: string | null = null;
 		if (this.expectedSeq === null && this.requireGenesis && (record.seq !== 1 || record.prev !== null)) {
-			this.fail(
-				record.seq,
+			fault =
 				`the chain does not open at seq 1 with no predecessor: its first record is seq ${record.seq} ` +
-					`with prev ${record.prev === null ? "null" : "set"}, so records before it are missing`,
-			);
+				`with prev ${record.prev === null ? "null" : "set"}, so records before it are missing`;
 		} else if (this.expectedPrev !== null && record.prev !== this.expectedPrev) {
-			this.fail(record.seq, "prev does not match the preceding record");
+			fault = "prev does not match the preceding record";
 		} else if (this.expectedSeq !== null && record.seq !== this.expectedSeq) {
-			this.fail(record.seq, `seq jumped: expected ${this.expectedSeq}`);
+			fault = `seq jumped: expected ${this.expectedSeq}`;
 		}
+		if (fault !== null && !accept?.(record)) this.fail(record.seq, fault);
 		this.expectedPrev = hash;
 		this.expectedSeq = record.seq + 1;
 	}

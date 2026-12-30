@@ -27,11 +27,30 @@
  * queued/claimed/running/hitl_wait/completed/failed/cancelled); a parity test
  * holds these reducers to the same transition table.
  *
- * Module version: 0.3.0. FR-28 (2026-12-27): cp_seam_request.ref is appended with a default,
+ * Module version: 0.4.0 adds the live steering tables (live.ts) and the export outbox (seam-export.ts); both only add
+ * tables, views and reducers. FR-28 (2026-12-27): cp_seam_request.ref is appended with a default,
  * BOOTSTRAP_OWNER and bootstrap_owner seed the owner on an upgrade publish over the live SF-019 schema.
  */
 import { table, t, schema, SenderError, Headers, type InferSchema, type ReducerCtx } from 'spacetimedb/server';
 import { claimBootstrapOwner } from './bootstrap.js';
+import {
+  advanceDirective,
+  appendTail,
+  bindSubscriber,
+  closeTail,
+  cpLiveWriter,
+  isLiveWriter,
+  liveDirective,
+  ownDirectives,
+  publishDirective,
+  publishLiveness,
+  requireLiveWriter,
+  sessionLiveness,
+  sessionSubscriber,
+  sessionTail,
+  sessionTailState,
+} from './live.js';
+import { claimExport, completeExport, EXPORT_KIND, failExport, replayExport } from './seam-export.js';
 
 // ---------------------------------------------------------------------------
 // Tables (control plane only — references and hashes, never payloads/vectors)
@@ -67,9 +86,9 @@ const cpDispatch = table(
     payload_ref: t.string(),
     /** Hash of the payload, for integrity checks across the seam. */
     payload_hash: t.string(),
-    /** Open HITL question while in hitl_wait; "" otherwise. */
+    /** Reference and hash of the open HITL question while in hitl_wait ({@link reference}); "" otherwise. */
     hitl_question: t.string(),
-    /** Terminal outcome summary / failure reason; "" until terminal. */
+    /** Reference and hash of the outcome or failure reason, or "cancelled"; "" until terminal. */
     outcome: t.string(),
     created_by: t.identity(),
     created_at: t.timestamp(),
@@ -84,7 +103,7 @@ const cpSteeringCommand = table(
     target_session_id: t.string().index(),
     /** pause | resume | redirect | note | kill */
     kind: t.string(),
-    /** JSON payload for the command (small, control-grade only). */
+    /** Reference and hash of the command's body ({@link reference}); the body stays in the data plane. */
     payload: t.string(),
     /** queued | applied | expired | rejected */
     state: t.string(),
@@ -117,7 +136,7 @@ const cpSeamRequest = table(
   { name: 'cp_seam_request' },
   {
     request_id: t.u64().primaryKey().autoInc(),
-    /** plane.publish | ledger.append | anchor.submit | thread.project | hitl.question */
+    /** plane.publish | ledger.append | anchor.submit | thread.project | hitl.question | steering.export */
     kind: t.string(),
     /** JSON body the drain procedure delivers to the plane bridge. */
     payload: t.string(),
@@ -155,6 +174,12 @@ const spacetimedb = schema(
     cpSteeringCommand,
     cpConnectorBinding,
     cpSeamRequest,
+    cpLiveWriter,
+    liveDirective,
+    sessionSubscriber,
+    sessionLiveness,
+    sessionTail,
+    sessionTailState,
   },
   {
     // Installed only through publishing, so only the publisher can name who bootstrap_owner admits.
@@ -242,6 +267,213 @@ export const operatorSteeringCommands = spacetimedb.view(
 );
 
 // ---------------------------------------------------------------------------
+// The live layer (live.ts) and the export outbox (seam-export.ts)
+//
+// The server writes the live tables as a "live writer": a role that can publish derived rows and read command
+// metadata, and nothing else. The owner grants it.
+// ---------------------------------------------------------------------------
+
+export const grantLiveWriter = spacetimedb.reducer(
+  { identity: t.identity(), label: t.string() },
+  (ctx, { identity, label }) => {
+    requireOwner(ctx);
+    const existing = ctx.db.cpLiveWriter.identity.find(identity);
+    if (existing) ctx.db.cpLiveWriter.identity.update({ ...existing, label });
+    else ctx.db.cpLiveWriter.insert({ identity, label });
+  },
+);
+
+export const revokeLiveWriter = spacetimedb.reducer({ identity: t.identity() }, (ctx, { identity }) => {
+  requireOwner(ctx);
+  if (!ctx.db.cpLiveWriter.identity.delete(identity)) throw new SenderError('unknown live writer');
+});
+
+export const ping = spacetimedb.reducer({}, (ctx) => requireLiveWriter(ctx));
+
+export const publishLiveDirective = spacetimedb.reducer(
+  {
+    directive_id: t.string(),
+    session_id: t.string(),
+    sequence: t.u64(),
+    body_hash: t.string(),
+    queued_at_ms: t.u64(),
+    expires_at_ms: t.u64(),
+  },
+  (ctx, row) => publishDirective(ctx, row),
+);
+
+export const advanceLiveDirective = spacetimedb.reducer(
+  { directive_id: t.string(), state: t.string() },
+  (ctx, { directive_id, state }) => advanceDirective(ctx, directive_id, state),
+);
+
+export const bindSessionSubscriber = spacetimedb.reducer(
+  { identity: t.string(), session_id: t.string() },
+  (ctx, { identity, session_id }) => bindSubscriber(ctx, identity, session_id),
+);
+
+export const publishSessionLiveness = spacetimedb.reducer(
+  {
+    session_id: t.string(),
+    surface: t.string(),
+    repo: t.string(),
+    verdict: t.string(),
+    observed_at_ms: t.u64(),
+    lease_expires_at_ms: t.u64(),
+    presence_seen_at_ms: t.u64(),
+    missing: t.string(),
+  },
+  (ctx, row) => publishLiveness(ctx, row),
+);
+
+export const appendSessionTail = spacetimedb.reducer(
+  {
+    session_id: t.string(),
+    receipt_id: t.string(),
+    at_ms: t.u64(),
+    tool: t.string(),
+    outcome: t.string(),
+    args_keys: t.string(),
+    summary: t.string(),
+  },
+  (ctx, entry) => appendTail(ctx, entry),
+);
+
+export const closeSessionTail = spacetimedb.reducer({ session_id: t.string() }, (ctx, { session_id }) =>
+  closeTail(ctx, session_id),
+);
+
+export const claimSeamExport = spacetimedb.reducer(
+  { request_id: t.u64(), attempts_seen: t.u32() },
+  (ctx, { request_id, attempts_seen }) => {
+    requireOperator(ctx);
+    claimExport(ctx, request_id, attempts_seen);
+  },
+);
+
+export const completeSeamExport = spacetimedb.reducer({ request_id: t.u64() }, (ctx, { request_id }) => {
+  requireOperator(ctx);
+  completeExport(ctx, request_id);
+});
+
+export const failSeamExport = spacetimedb.reducer(
+  { request_id: t.u64(), attempt: t.u32(), error: t.string() },
+  (ctx, { request_id, attempt, error }) => {
+    requireOperator(ctx);
+    failExport(ctx, request_id, attempt, error);
+  },
+);
+
+export const replaySeamExport = spacetimedb.reducer({ request_id: t.u64() }, (ctx, { request_id }) => {
+  requireOperator(ctx);
+  replayExport(ctx, request_id);
+});
+
+/** A subscribing client's own directives: ids and hashes; it fetches each body from the server. */
+export const myLiveDirectives = spacetimedb.view(
+  { name: 'my_live_directives', public: true },
+  t.array(liveDirective.rowType),
+  (ctx) => ownDirectives(ctx),
+);
+
+export const operatorSessionLiveness = spacetimedb.view(
+  { name: 'operator_session_liveness', public: true },
+  t.array(sessionLiveness.rowType),
+  (ctx) => (ctx.db.cpOperator.identity.find(ctx.sender) ? [...ctx.db.sessionLiveness.iter()] : []),
+);
+
+export const operatorSessionTail = spacetimedb.view(
+  { name: 'operator_session_tail', public: true },
+  t.array(sessionTail.rowType),
+  (ctx) => (ctx.db.cpOperator.identity.find(ctx.sender) ? [...ctx.db.sessionTail.iter()] : []),
+);
+
+export const operatorSessionTailState = spacetimedb.view(
+  { name: 'operator_session_tail_state', public: true },
+  t.array(sessionTailState.rowType),
+  (ctx) => (ctx.db.cpOperator.identity.find(ctx.sender) ? [...ctx.db.sessionTailState.iter()] : []),
+);
+
+/** Steering command metadata for the server's lifecycle view; no payload, no issuer. */
+export const liveSteeringCommands = spacetimedb.view(
+  { name: 'live_steering_commands', public: true },
+  t.array(
+    t.row('LiveSteeringCommand', {
+      command_id: t.string(),
+      target_session_id: t.string(),
+      kind: t.string(),
+      state: t.string(),
+      created_at_ms: t.u64(),
+    }),
+  ),
+  (ctx) =>
+    isLiveWriter(ctx)
+      ? [...ctx.db.cpSteeringCommand.iter()].map((row) => ({
+          command_id: row.command_id,
+          target_session_id: row.target_session_id,
+          kind: row.kind,
+          state: row.state,
+          created_at_ms: row.created_at.microsSinceUnixEpoch / 1000n,
+        }))
+      : [],
+);
+
+export const liveBoardSessions = spacetimedb.view(
+  { name: 'live_board_sessions', public: true },
+  t.array(t.row('LiveBoardSession', { session_id: t.string(), state: t.string(), last_seen_ms: t.u64() })),
+  (ctx) =>
+    isLiveWriter(ctx)
+      ? [...ctx.db.cpSession.iter()].map((row) => ({
+          session_id: row.session_id,
+          state: row.state,
+          last_seen_ms: row.last_seen_at.microsSinceUnixEpoch / 1000n,
+        }))
+      : [],
+);
+
+export const operatorSeamExports = spacetimedb.view(
+  { name: 'operator_seam_exports', public: true },
+  t.array(
+    t.row('SeamExport', {
+      request_id: t.u64(),
+      payload: t.string(),
+      state: t.string(),
+      attempts: t.u32(),
+      updated_at_ms: t.u64(),
+      last_error: t.string(),
+    }),
+  ),
+  (ctx) =>
+    ctx.db.cpOperator.identity.find(ctx.sender)
+      ? [...ctx.db.cpSeamRequest.iter()]
+          .filter((row) => row.kind === EXPORT_KIND)
+          .map((row) => ({
+            request_id: row.request_id,
+            payload: row.payload,
+            state: row.state,
+            attempts: row.attempts,
+            updated_at_ms: row.updated_at.microsSinceUnixEpoch / 1000n,
+            last_error: row.last_error,
+          }))
+      : [],
+);
+
+/** Queues the durable copy of a steering change: ids and states only, never the command's payload. */
+function enqueueExport(
+  ctx: Pick<Ctx, 'db' | 'timestamp'>,
+  change: 'directive' | 'ack',
+  command: { command_id: string; target_session_id: string; kind: string; state: string },
+) {
+  const { command_id, target_session_id, kind, state } = command;
+  enqueue(
+    ctx,
+    EXPORT_KIND,
+    JSON.stringify({ export: change, command_id, target_session_id, command_kind: kind, state }),
+    `export:${command_id}`,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -264,6 +496,38 @@ function mustOpenSession(ctx: Pick<Ctx, 'db'>, sessionId: string) {
   if (!row) throw new SenderError(`unknown session: ${sessionId}`);
   if (row.state !== 'open') throw new SenderError(`session ${sessionId} is ${row.state}`);
   return row;
+}
+
+const REF = /^[a-z][a-z0-9+.-]*:\/\/\S{1,500}$/;
+const HASH = /^sha256:[0-9a-f]{64}$/;
+
+/** What a row holds instead of words: where the data plane keeps them, and their hash. */
+function reference(what: string, ref: string, hash: string): string {
+  if (!REF.test(ref)) throw new SenderError(`${what} needs a reference (scheme://...)`);
+  if (!HASH.test(hash)) throw new SenderError(`${what} needs a sha256:<hex> hash`);
+  return JSON.stringify({ ref, hash });
+}
+
+/** A stored {@link reference} as `{<prefix>_ref, <prefix>_hash}`; empty strings for "" and for a fixed word. */
+function referenceFields(prefix: 'question' | 'outcome' | 'payload', stored: string) {
+  const { ref = '', hash = '' }: { ref?: string; hash?: string } = stored.startsWith('{') ? JSON.parse(stored) : {};
+  return { [`${prefix}_ref`]: ref, [`${prefix}_hash`]: hash };
+}
+
+const hitlPayload = (dispatchId: string, stored: string) => JSON.stringify({ dispatch_id: dispatchId, ...referenceFields('question', stored) });
+
+/** Queues the durable copy of a finished dispatch: ids, state and the outcome's reference and hash. */
+function enqueueDispatchExport(
+  ctx: Pick<Ctx, 'db' | 'timestamp'>,
+  dispatch: { dispatch_id: string; session_id: string; surface: string; state: string; outcome: string },
+) {
+  const { dispatch_id, session_id, surface, state, outcome } = dispatch;
+  enqueue(
+    ctx,
+    EXPORT_KIND,
+    JSON.stringify({ export: 'dispatch', dispatch_id, session_id, surface, state, ...referenceFields('outcome', outcome) }),
+    `export:${dispatch_id}`,
+  );
 }
 
 function setConfig(ctx: Pick<Ctx, 'db'>, key: string, value: string) {
@@ -310,7 +574,7 @@ function supersededBy(ctx: Pick<Ctx, 'db'>, request: { ref: string; payload: str
     const dispatch = ctx.db.cpDispatch.dispatch_id.find(id);
     const open =
       dispatch?.state === 'hitl_wait' &&
-      request.payload === JSON.stringify({ dispatch_id: id, question: dispatch.hitl_question });
+      request.payload === hitlPayload(id, dispatch.hitl_question);
     return open ? undefined : 'superseded: the question is no longer open';
   }
   return undefined;
@@ -420,10 +684,10 @@ export const startDispatch = spacetimedb.reducer(
 );
 
 export const askHitl = spacetimedb.reducer(
-  { dispatch_id: t.string(), question: t.string() },
-  (ctx, { dispatch_id, question }) => {
+  { dispatch_id: t.string(), question_ref: t.string(), question_hash: t.string() },
+  (ctx, { dispatch_id, question_ref, question_hash }) => {
     requireOperator(ctx);
-    if (question === '') throw new SenderError('a HITL question cannot be empty');
+    const question = reference('a HITL question', question_ref, question_hash);
     const row = mustDispatch(ctx, dispatch_id);
     mustTransition(row, ['running'], 'hitl_wait', dispatch_id);
     ctx.db.cpDispatch.dispatch_id.update({
@@ -432,8 +696,8 @@ export const askHitl = spacetimedb.reducer(
       hitl_question: question,
       updated_at: ctx.timestamp,
     });
-    // The question itself is delivered across the seam by the drain procedure.
-    enqueue(ctx, 'hitl.question', JSON.stringify({ dispatch_id, question }), `hitl:${dispatch_id}`);
+    // The reference is delivered across the seam by the drain procedure; the bridge reads the question itself.
+    enqueue(ctx, 'hitl.question', hitlPayload(dispatch_id, question), `hitl:${dispatch_id}`);
   },
 );
 
@@ -453,10 +717,10 @@ export const answerHitl = spacetimedb.reducer(
 );
 
 export const completeDispatch = spacetimedb.reducer(
-  { dispatch_id: t.string(), outcome: t.string() },
-  (ctx, { dispatch_id, outcome }) => {
+  { dispatch_id: t.string(), outcome_ref: t.string(), outcome_hash: t.string() },
+  (ctx, { dispatch_id, outcome_ref, outcome_hash }) => {
     requireOperator(ctx);
-    if (outcome === '') throw new SenderError('a completion needs an outcome');
+    const outcome = reference('a completion', outcome_ref, outcome_hash);
     const row = mustDispatch(ctx, dispatch_id);
     mustTransition(row, ['running'], 'completed', dispatch_id);
     ctx.db.cpDispatch.dispatch_id.update({
@@ -465,14 +729,15 @@ export const completeDispatch = spacetimedb.reducer(
       outcome,
       updated_at: ctx.timestamp,
     });
+    enqueueDispatchExport(ctx, { ...row, state: 'completed', outcome });
   },
 );
 
 export const failDispatch = spacetimedb.reducer(
-  { dispatch_id: t.string(), reason: t.string() },
-  (ctx, { dispatch_id, reason }) => {
+  { dispatch_id: t.string(), reason_ref: t.string(), reason_hash: t.string() },
+  (ctx, { dispatch_id, reason_ref, reason_hash }) => {
     requireOperator(ctx);
-    if (reason === '') throw new SenderError('a failure needs a reason');
+    const reason = reference('a failure', reason_ref, reason_hash);
     const row = mustDispatch(ctx, dispatch_id);
     mustTransition(row, ['running', 'hitl_wait'], 'failed', dispatch_id);
     ctx.db.cpDispatch.dispatch_id.update({
@@ -482,6 +747,7 @@ export const failDispatch = spacetimedb.reducer(
       hitl_question: '',
       updated_at: ctx.timestamp,
     });
+    enqueueDispatchExport(ctx, { ...row, state: 'failed', outcome: reason });
   },
 );
 
@@ -498,6 +764,7 @@ export const cancelDispatch = spacetimedb.reducer(
       hitl_question: '',
       updated_at: ctx.timestamp,
     });
+    enqueueDispatchExport(ctx, { ...row, state: 'cancelled', outcome: 'cancelled' });
   },
 );
 
@@ -510,10 +777,12 @@ export const issueSteering = spacetimedb.reducer(
     command_id: t.string(),
     target_session_id: t.string(),
     kind: t.string(),
-    payload: t.string(),
+    payload_ref: t.string(),
+    payload_hash: t.string(),
   },
-  (ctx, { command_id, target_session_id, kind, payload }) => {
+  (ctx, { command_id, target_session_id, kind, payload_ref, payload_hash }) => {
     requireOperator(ctx);
+    const payload = reference('a steering command', payload_ref, payload_hash);
     mustOpenSession(ctx, target_session_id);
     ctx.db.cpSteeringCommand.insert({
       command_id,
@@ -528,9 +797,10 @@ export const issueSteering = spacetimedb.reducer(
     enqueue(
       ctx,
       'plane.publish',
-      JSON.stringify({ subject: `kb.steering.${target_session_id}`, command_id, kind, payload }),
+      JSON.stringify({ subject: `kb.steering.${target_session_id}`, command_id, kind, payload_ref, payload_hash }),
       `steering:${command_id}`,
     );
+    enqueueExport(ctx, 'directive', { command_id, target_session_id, kind, state: 'queued' });
   },
 );
 
@@ -551,6 +821,7 @@ export const decideSteering = spacetimedb.reducer(
       state: decision,
       updated_at: ctx.timestamp,
     });
+    enqueueExport(ctx, 'ack', { ...row, state: decision });
   },
 );
 
@@ -667,7 +938,8 @@ export const drainSeamRequests = spacetimedb.procedure(
         const age = now - row.updated_at.microsSinceUnixEpoch;
         const due =
           row.state === 'pending' ? row.attempts === 0 || age >= backoffMicros(row.attempts) : age >= LEASE_MICROS;
-        if (!due) continue;
+        // Export rows are the exporter's to claim (seam-export.ts), never the bridge's.
+        if (!due || row.kind === EXPORT_KIND) continue;
         const dropped = supersededBy(tx, row) ?? (row.attempts >= MAX_ATTEMPTS ? 'abandoned' : undefined);
         if (dropped !== undefined) {
           tx.db.cpSeamRequest.request_id.update({

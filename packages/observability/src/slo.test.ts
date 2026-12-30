@@ -14,6 +14,7 @@ import {
 	PLANE_BUCKET_MS,
 	PLANE_WINDOW_MS,
 	PlaneWindow,
+	ratioSloWindow,
 	breaches,
 	briefBySurfaceObjectives,
 	evaluateAdmissionSlo,
@@ -96,7 +97,7 @@ describe("admission.limited_rate (uplift-3 N3), beside the catalogue", () => {
 	test("limited over everything the bucket decided: shadow refusals count as decisions, not as refusals", () => {
 		const ok = evaluateAdmissionSlo(decided({ allowed: 50, shadow: 49, limited: 1 }).snapshot());
 		expect(ok).toMatchObject({ status: "ok", samples: 100, observed: 0.01 });
-		expect(ok.detail).toBe("1 of 100 (1.000 %); objective is at most 1.000 %");
+		expect(ok.detail).toBe("1 of 100 (1.000 %) over the cumulative history; objective is at most 1.000 %");
 		const breached = evaluateAdmissionSlo(decided({ allowed: 98, limited: 2 }).snapshot());
 		expect(breached).toMatchObject({ status: "breached", samples: 100, observed: 0.02 });
 	});
@@ -112,7 +113,7 @@ describe("admission.limited_rate (uplift-3 N3), beside the catalogue", () => {
 		expect(evaluateAdmissionSlo(decided({ allowed: 90, limited: 2, refused: 500 }).snapshot())).toMatchObject({ status: "insufficient-data", samples: 92 });
 		const judged = evaluateAdmissionSlo(decided({ allowed: 97, limited: 3, refused: 900 }).snapshot());
 		expect(judged).toMatchObject({ status: "breached", samples: 100, observed: 0.03 });
-		expect(judged.detail).toBe("3 of 100 (3.000 %); objective is at most 1.000 %");
+		expect(judged.detail).toBe("3 of 100 (3.000 %) over the cumulative history; objective is at most 1.000 %");
 	});
 });
 
@@ -260,6 +261,35 @@ describe("emit success >= 99.5 %", () => {
 
 	test("too few emits is not yet judged", () => {
 		expect(slo(evaluateSlos(emits(1, 1).snapshot()), "emit.success").status).toBe("insufficient-data");
+	});
+});
+
+describe("the ratio objectives' rolling window", () => {
+	const T0 = 1_700_000_000_000;
+	const MINUTE = 60_000;
+
+	function emit(instruments: SubstrateInstruments, stored: boolean, times: number): void {
+		for (let i = 0; i < times; i++) instruments.recordEmit({ surface: "omp", kind: "shell", stored, durationMs: 1 });
+	}
+
+	test("a burst of failures breaches inside the window and not once it is older than the window", () => {
+		const instruments = new SubstrateInstruments();
+		const window = defined(ratioSloWindow(3600));
+		const at = (now: number) => slo(evaluateSlos(instruments.snapshot(), sloCatalogue(), window, now), "emit.success");
+		at(T0);
+		emit(instruments, false, 100);
+		expect(at(T0 + MINUTE).status).toBe("breached");
+		at(T0 + 30 * MINUTE);
+		emit(instruments, true, 100);
+
+		const inside = at(T0 + 45 * MINUTE);
+		expect(inside).toMatchObject({ status: "breached", samples: 200, observed: 0.5 });
+		expect(inside.detail).toContain("rolling 1 h window");
+
+		expect(at(T0 + 62 * MINUTE)).toMatchObject({ status: "ok", samples: 100, observed: 1 });
+		// SUBSTRATE_SLO_WINDOW_S=0: the cumulative totals still remember it.
+		expect(ratioSloWindow(0)).toBeNull();
+		expect(slo(evaluateSlos(instruments.snapshot()), "emit.success").status).toBe("breached");
 	});
 });
 

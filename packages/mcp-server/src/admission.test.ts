@@ -43,7 +43,8 @@ import {
 	type BucketState,
 } from "./admission.ts";
 import type { CacheRedis, ScriptOutcome } from "./cache.ts";
-import { ConfigError, DEFAULT_BUDGETS, loadAdmissionSettings, loadConfig } from "./config.ts";
+import { DEFAULT_BUDGETS, loadAdmissionSettings, loadConfig } from "./config.ts";
+import { ConfigError } from "./config-error.ts";
 import { defined } from "./test-support.ts";
 import { createTestLiveSessionAuthority, issueLiveSession } from "./planning/live-session.test-support.ts";
 import { LiveSessionBoundary, type LiveSessionInvocation } from "./planning/steering-tools.ts";
@@ -583,7 +584,8 @@ describe("loadAdmissionSettings", () => {
 			const spelled = surface.toUpperCase().replace(/-/g, "_");
 			expect(spelled).toMatch(/^[A-Z0-9_]+$/);
 			const parsed = loadAdmissionSettings({ [`SUBSTRATE_BUDGET_${spelled}_WRITE_BURST`]: "7" });
-			expect(parsed.overrides[surface]?.write).toEqual({ rps: 10, burst: 7 });
+			// Anonymous callers share the one anonymous bucket, so a per-class override for them is not read.
+			expect(parsed.overrides[surface]?.write).toEqual(surface === "anonymous" ? undefined : { rps: 10, burst: 7 });
 		}
 	});
 });

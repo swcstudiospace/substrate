@@ -158,6 +158,7 @@ describe("snapshotCheckpoint / restoreCheckpoint", () => {
 			],
 			planes: {},
 			burn: {},
+			ratios: {},
 			capacity: [],
 			notify: {},
 		});

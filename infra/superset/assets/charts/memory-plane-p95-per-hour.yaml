@@ -1,0 +1,22 @@
+slice_name: "Plane p95 per hour (ms)"
+viz_type: echarts_timeseries_line
+params:
+  viz_type: echarts_timeseries_line
+  x_axis: start_time
+  time_grain_sqla: PT1H
+  metrics:
+    - p95_ms
+  groupby:
+    - plane
+  adhoc_filters:
+    - clause: WHERE
+      expressionType: SIMPLE
+      subject: start_time
+      operator: TEMPORAL_RANGE
+      comparator: "Last 24 hours"
+  row_limit: 1000
+  show_legend: true
+  rich_tooltip: true
+uuid: b65e7cf3-7371-4afe-a432-7133ff12cdb5
+dataset_uuid: b782dbbc-9846-41f9-90bb-fdcd37509b0c
+version: "1.0.0"

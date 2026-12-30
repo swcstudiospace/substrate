@@ -155,7 +155,20 @@ export interface PlaneSnapshot {
 	succeeded: number;
 	failed: number;
 	skipped: number;
+	/** Payload bytes written into the plane by succeeded calls. Absent or null: not measured, never zero. */
+	bytesIn?: number | null;
+	/** Payload bytes read back from the plane by succeeded calls. Absent or null: not measured, never zero. */
+	bytesOut?: number | null;
 }
+
+/** The payload sizes of one call, where the plane knows them cheaply. `out` reads the answer. */
+export interface PlaneCallSizes<T> {
+	in?: number | undefined;
+	out?: ((value: T) => number) | undefined;
+}
+
+/** Told once how each call ended, so the caller can keep an audit record of it. */
+export type PlaneCallAuditor = (plane: string, result: PlaneCallResult<unknown> | PlaneProbeResult) => void;
 
 export type PlaneProbeResult =
 	| { ok: true; outcome: "probed" }
@@ -213,6 +226,7 @@ export interface PlaneCoreOptions {
 	maxInFlight?: number | undefined;
 	now?: (() => number) | undefined;
 	observe?: PlaneCallObserver | undefined;
+	audit?: PlaneCallAuditor | undefined;
 }
 
 /** A caller passed an argument the plane can never send (empty key, size outside its range). Thrown before any mode check. */
@@ -237,6 +251,9 @@ export class PlaneCore implements DataPlane {
 	private readonly probePort: (signal: AbortSignal) => Promise<void>;
 	private readonly closePort: () => Promise<void>;
 	private readonly observe: PlaneCallObserver | null;
+	private readonly audit: PlaneCallAuditor | null;
+	private bytesIn: number | null = null;
+	private bytesOut: number | null = null;
 	private probeOutcome: "ok" | "failed" | null = null;
 	private lastCall: "ok" | "failed" | null = null;
 	private succeeded = 0;
@@ -255,10 +272,17 @@ export class PlaneCore implements DataPlane {
 		this.probePort = options.probePort;
 		this.closePort = options.closePort;
 		this.observe = options.observe ?? null;
+		this.audit = options.audit ?? null;
 	}
 
 	/** Runs one port call under the mode, the in-flight cap, the breaker and the deadline, and records its outcome. `op` is a fixed label for the span, never a caller's value. */
-	protected async run<T>(work: (signal: AbortSignal) => Promise<T>, ms: number = this.deadlineMs, op = "call"): Promise<PlaneCallResult<T>> {
+	protected async run<T>(work: (signal: AbortSignal) => Promise<T>, ms: number = this.deadlineMs, op = "call", sizes?: PlaneCallSizes<T>): Promise<PlaneCallResult<T>> {
+		const result = await this.attempt(work, ms, op, sizes);
+		this.audit?.(this.name, op === "probe" && result.ok ? { ok: true, outcome: "probed" } : result);
+		return result;
+	}
+
+	private async attempt<T>(work: (signal: AbortSignal) => Promise<T>, ms: number, op: string, sizes: PlaneCallSizes<T> | undefined): Promise<PlaneCallResult<T>> {
 		if (this.mode === "off") {
 			this.skipped += 1;
 			return { ok: false, outcome: "skipped", reason: "off" };
@@ -281,6 +305,8 @@ export class PlaneCore implements DataPlane {
 			this.breaker.onSuccess();
 			this.lastCall = "ok";
 			this.succeeded += 1;
+			if (sizes?.in !== undefined) this.bytesIn = (this.bytesIn ?? 0) + sizes.in;
+			if (sizes?.out !== undefined) this.bytesOut = (this.bytesOut ?? 0) + sizes.out(settled.value);
 			return { ok: true, value: settled.value };
 		}
 		this.breaker.onFailure();
@@ -313,6 +339,8 @@ export class PlaneCore implements DataPlane {
 			succeeded: this.succeeded,
 			failed: this.failed,
 			skipped: this.skipped,
+			...(this.bytesIn === null ? {} : { bytesIn: this.bytesIn }),
+			...(this.bytesOut === null ? {} : { bytesOut: this.bytesOut }),
 		};
 	}
 }

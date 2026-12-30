@@ -47,7 +47,16 @@ export const METRIC = {
 	briefRecall: "substrate.brief.recall",
 	recallPrefetch: "substrate.recall.prefetch",
 	eventsReplay: "substrate.events.replay",
+	nudges: "substrate.nudge.total",
+	receiptsCaptured: "substrate.receipts.captured",
+	receiptsDuplicate: "substrate.receipts.duplicate",
+	receiptsRefused: "substrate.receipts.refused",
+	receiptsDropped: "substrate.receipts.dropped",
 } as const;
+
+/** What became of one captured tool receipt; each has its own `substrate.receipts.<result>` counter. */
+export const RECEIPT_RESULTS = ["captured", "duplicate", "refused", "dropped"] as const;
+export type ReceiptResult = (typeof RECEIPT_RESULTS)[number];
 
 /**
  * What a brief was answered with (uplift-3 N7). `complete`: every source
@@ -318,6 +327,8 @@ export class SubstrateInstruments {
 	readonly docsDuration: Histogram;
 	readonly memoryExpired: Counter;
 	readonly eventsReplay: Counter;
+	readonly nudges: Counter;
+	readonly receipts: Readonly<Record<ReceiptResult, Counter>>;
 	readonly briefResult: Counter;
 	readonly briefProfileBytesSaved: Counter;
 	readonly briefProfile: Counter;
@@ -397,10 +408,21 @@ export class SubstrateInstruments {
 			description: "POST /events refusals by reason (auth|validation|attribution|graph_id).",
 			unit: "{event}",
 		});
+		const receipts = (name: string, description: string): Counter => registry.counter(name, { description, unit: "{receipt}" });
+		this.receipts = {
+			captured: receipts(METRIC.receiptsCaptured, "Tool receipts written as a new row, by surface."),
+			duplicate: receipts(METRIC.receiptsDuplicate, "Tool receipts whose row was already held, by surface."),
+			refused: receipts(METRIC.receiptsRefused, "Tool receipt events that make no receipt (invalid capture or no session), by surface."),
+			dropped: receipts(METRIC.receiptsDropped, "Tool receipts lost to a full queue or a failed write, by surface."),
+		};
 		this.eventsReplay = registry.counter(METRIC.eventsReplay, {
 			description:
 				"POST /events idempotency outcomes by result (deduplicated|appended|refused|lookup_failed): a replay (or a keyed request under enforce) that took the lookup, or a request refused on the idempotency rules. Silent while SUBSTRATE_EVENT_IDEMPOTENCY is off.",
 			unit: "{event}",
+		});
+		this.nudges = registry.counter(METRIC.nudges, {
+			description: "Tool nudges by tool, outcome (delivered|followed|expired) and mode (shadow records are never shown; on). Silent while SUBSTRATE_NUDGES is off.",
+			unit: "{nudge}",
 		});
 		this.anonymousRequests = registry.counter(METRIC.anonymousRequests, {
 			description: "Untokened requests accepted while anonymous mode is on, by route and claimed surface.",
@@ -574,9 +596,19 @@ export class SubstrateInstruments {
 		this.eventsRefused.add(1, { reason: sample.reason });
 	}
 
+	/** One captured tool receipt and what became of it. */
+	recordReceipt(sample: { surface: string; result: ReceiptResult }): void {
+		this.receipts[sample.result].add(1, cleanAttributes({ surface: sample.surface }));
+	}
+
 	/** One replay or keyed `POST /events` and what became of it. The result is the closed set in `EVENT_REPLAY_RESULTS`. */
 	recordEventReplay(sample: { result: EventReplayResult }): void {
 		this.eventsReplay.add(1, { result: sample.result });
+	}
+
+	/** One tool nudge. `tool` comes from the engine's closed set, `outcome` from the ledger and `mode` from `SUBSTRATE_NUDGES`. */
+	recordNudge(sample: { tool: string; outcome: "delivered" | "followed" | "expired"; mode: "shadow" | "on" }): void {
+		this.nudges.add(1, { tool: sample.tool, outcome: sample.outcome, mode: sample.mode });
 	}
 
 	recordCache(sample: { result: CacheMetricResult; mode: "off" | "on" | "degraded"; cacheClass?: string }): void {

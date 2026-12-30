@@ -60,8 +60,8 @@ roots); no RPC is required by the hermetic run.
   `receipts/gspl-canary-<date>.json`). The stdout object is the receipt of
   record; there is no other file the run produces.
 - Store table in the receipt: `hindsight` (recall pack), `lightrag`
-  (parse / normalize / project / frontier / replay), `timescale` (clock DDL
-  and phase-duration counts), `greptime` (ingest-lag samples),
+  (parse / normalize / project / frontier / replay), `timescale` (clock
+  phase-duration counts), `greptime` (ingest-lag samples),
   `dragonfly` (hot-cache flush + identical repopulate), `devnet`
   (batch + prove-in).
 

@@ -58,6 +58,11 @@ const DROPPED = new Set([
 ]);
 
 /** `%2Froot%2Fsrc%2Frepos` → `/root/src/repos` */
+const MAPPED = new Set(["tool_completed", "turn_started", "turn_ended", "permission_resolved", "mcp_server_failed", "mcp_tool_call_started", "mcp_tool_call_completed"]);
+
+/** Whether the mapping below names the type; any other becomes a generic note. */
+export const isKnownGrokType = (type: string): boolean => DROPPED.has(type) || MAPPED.has(type);
+
 export function decodeSessionCwd(dirName: string): string | null {
 	try {
 		const decoded = decodeURIComponent(dirName);

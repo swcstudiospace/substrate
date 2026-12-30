@@ -29,6 +29,8 @@
  * `SUBSTRATE_ALERT_WAIT_S` (default 60, 0-60; 0 posts immediately), plus
  * whatever `doctorBearer` reads.
  */
+import { hostname } from "node:os";
+import { envFlag } from "../packages/mcp-server/src/env-flag.ts";
 import { doctorBearer, postEvent } from "./doctor-runtime.ts";
 
 /** systemd's `Result=` words for a service. Anything else is reported as `unknown`. */
@@ -64,7 +66,7 @@ export interface AlertEvent {
 	kind: "warning";
 	summary: string;
 	session_id: string;
-	payload: { action: "alert"; runtime: "alert"; unit: string; result: string };
+	payload: { action: "alert"; runtime: "alert"; unit: string; result: string; host?: string };
 }
 
 export interface AlertIo {
@@ -161,7 +163,8 @@ export async function runAlert(argv: readonly string[], io: AlertIo, stampedAt: 
 		kind: "warning",
 		summary: `unit failed: ${unit} (${result})`,
 		session_id: `alert:${stampedAt}`,
-		payload: { action: "alert", runtime: "alert", unit, result },
+		// CF-OPERATIONS-08 files the incident under its host.
+		payload: { action: "alert", runtime: "alert", unit, result, ...(envFlag(io.env.SUBSTRATE_DATAPLANE) ? { host: hostname() } : {}) },
 	};
 	let stored = false;
 	try {

@@ -38,7 +38,7 @@
  * (SPE-45268, filed as an HTIL item at this phase's close).
  *
  * Storage (ADR 0004, plain Postgres): two index tables created by
- * `index-store.ts` migration steps 61–62, Postgres + InMemory drivers
+ * `index-migrations.ts` migration steps 61–62, Postgres + InMemory drivers
  * behind one facade on the SB-1 registry pattern, a redaction scan on
  * writes, and registration records through the injected emitter
  * (payload actions `loop.train.intake` / `loop.train.run` on the

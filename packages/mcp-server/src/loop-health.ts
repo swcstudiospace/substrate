@@ -184,7 +184,7 @@ export function foldLoopHealth(graphId: string, transitions: readonly HealthTran
 	return { graph_id: graphId, convergence: verdict.convergence, halt: verdict.halt, nodes: list, totals, spend, spend_by_surface: bySurface, policy };
 }
 
-function judge(nodes: readonly NodeHealth[], idleMs: number | null, policy: HealthPolicy): Pick<LoopHealth, "convergence" | "halt"> {
+export function judge(nodes: readonly NodeHealth[], idleMs: number | null, policy: HealthPolicy): Pick<LoopHealth, "convergence" | "halt"> {
 	const none = { advised: false, reason: null, node_id: null };
 	if (nodes.length === 0) return { convergence: "empty", halt: none };
 	const open = nodes.filter((node) => !node.landed);

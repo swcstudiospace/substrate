@@ -19,7 +19,8 @@
  *               not installed that is not a release unit); exit 0, never a false drift.
  *
  * Invariants:
- * - Read-only. Every external command goes through one injectable `run(argv)`
+ * - Read-only, apart from executing an operator-approved disk reclaim order when
+ *   the data plane is on (`doctor-operations.ts`). Every external command goes through one injectable `run(argv)`
  *   (fixed argv, never a shell string), so tests feed fixture output.
  * - Env files are never opened by this process. Legacy keys are checked by
  *   NAME through `grep -q '^NAME=.'` exactly as `deploy-release.sh` does, and
@@ -37,7 +38,9 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveBearer } from "../packages/cli/src/token.ts";
+import { envFlag } from "../packages/mcp-server/src/env-flag.ts";
 import { LEGACY_ENV_KEYS, type LegacyEnvKey } from "../packages/mcp-server/src/legacy-env.ts";
+import { operationsHostName, reportOperations } from "./doctor-operations.ts";
 import { gatherHardeningRows, type HardeningOptions, hardeningOptionsFromEnv, parseSandboxExample, SANDBOX_EXAMPLE_SUFFIX, type SandboxSpec } from "./doctor-sandbox.ts";
 import { isSubstrateUnit, logicalLines, SHARED_ENV_FILE } from "./doctor-units.ts";
 import {
@@ -122,6 +125,8 @@ export interface ExpectedTimer {
 export const EXPECTED_TIMERS: readonly ExpectedTimer[] = [
 	{ name: "substrate-anchor.timer", periodSeconds: 3600, required: true, why: "BP-7 hourly ledger root" },
 	{ name: "substrate-index-sweep.timer", periodSeconds: 86_400, required: false, why: "opt-in daily retention report" },
+	// Fires 10 min after the last run ended and a proof runs for hours: the period is the unit's 6 h start timeout.
+	{ name: "substrate-zk.timer", periodSeconds: 6 * 3600, required: false, why: "opt-in zk proof of anchored hours" },
 	{ name: "substrate-doctor.timer", periodSeconds: 6 * 3600, required: false, why: "opt-in runtime doctor" },
 	{ name: "substrate-cross-layer-reconcile.timer", periodSeconds: 86_400, required: false, why: "opt-in daily cross-layer reconcile" },
 ];
@@ -1239,6 +1244,20 @@ export async function main(
 			post: io.post,
 			stderr: io.stderr,
 		});
+	}
+	// CF-OPERATIONS: the timer's run also reports the host to the data plane.
+	if (parsed.emit && envFlag(env.SUBSTRATE_DATAPLANE)) {
+		const df = host.run(["df", "-Pk", RELEASE_ROOT]);
+		const freeKb = df === null || df.code !== 0 ? null : parseDfAvailableKb(df.out);
+		await reportOperations({
+			host: operationsHostName(),
+			infraDir: parsed.infraDir,
+			releaseRoot: RELEASE_ROOT,
+			floorBytes: minFreeGbFromEnv(env) * 1024 ** 3,
+			freeBytes: freeKb === null ? null : freeKb * 1024,
+			releaseUnits: RELEASE_UNITS,
+			run: host.run,
+		}).catch((cause: unknown) => io.stderr(`runtime doctor: operations report failed: ${cause instanceof Error ? cause.message : String(cause)}\n`));
 	}
 	if (parsed.json) io.stdout(`${JSON.stringify({ rows, drift: driftClasses(rows), emitted }, null, "\t")}\n`);
 	else io.stdout(formatTable(rows));

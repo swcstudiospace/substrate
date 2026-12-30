@@ -11,8 +11,9 @@
  *   - An observation with `sensitive` in its type is never forwarded, and neither is the summary of its session.
  *   - A row that reads as an instruction to whoever recalls it is withheld, whatever `SUBSTRATE_WRITE_GUARD` says:
  *     tool output an attacker wrote can reach claude-mem's model and come back as an observation.
- *   - Invisible and control characters are removed from what is sent, and the check also runs with compatibility
- *     characters folded. A word mixing Latin with Cyrillic or Latin-looking Greek letters is withheld as disguised.
+ *   - Invisible and control characters are removed from what is sent. The instruction and `sensitive` checks also run
+ *     on a skeleton with compatibility forms, accents and common look-alike letters folded to ASCII, and a word
+ *     mixing Latin with Cyrillic or Latin-looking Greek letters is withheld as disguised.
  *   - Only a project the operator mapped to a repository is written, at that repository's scope.
  *   - The text goes to `POST /memory`; redaction, quarantine and RBAC stay with the gate.
  */
@@ -51,9 +52,6 @@ export const PLATFORM_SURFACES: Readonly<Record<string, Surface>> = {
 	pi: "pi",
 };
 
-/** claude-mem marks what is not for sharing `sensitive`. Any type containing the word counts, as in the summary check. */
-const isSensitiveType = (type: string): boolean => type.toLowerCase().includes("sensitive");
-
 /** Epoch values below this are seconds: claude-mem's older rows stored seconds, newer ones milliseconds. */
 const SECONDS_CEILING = 100_000_000_000;
 
@@ -69,7 +67,43 @@ const LATIN = /\p{Script=Latin}/u;
 /** A word with both Latin and look-alike letters is a disguise, not a language. */
 const isDisguised = (text: string): boolean => (text.match(/\p{L}+/gu) ?? []).some((word) => LATIN.test(word) && LOOKALIKE.test(word));
 
+/**
+ * Letters that read as a Latin one, by the letter they read as. Capitals are listed because the fold maps before it
+ * lowercases. Not exhaustive: it covers the Cyrillic, Greek, Armenian, dotless and Latin small-capital forms a reader would not notice.
+ */
+const CONFUSABLES: Readonly<Record<string, string>> = {
+	a: "\u0430\u0410\u03b1\u0391\u1d00",
+	b: "\u0432\u0412\u03b2\u0392\u0299",
+	c: "\u0441\u0421\u03f2\u1d04",
+	d: "\u0501\u1d05",
+	e: "\u0435\u0415\u03b5\u0395\u1d07",
+	f: "\ua730",
+	g: "\u0261\u0581\u0262",
+	h: "\u043d\u041d\u04bb\u0397\u0570\u029c",
+	i: "\u0456\u0406\u03b9\u0399\u0131\u0269\u026a\ua7ae",
+	j: "\u0458\u0408\u03f3\u1d0a",
+	k: "\u043a\u041a\u03ba\u039a\u1d0b",
+	l: "\u04cf\u029f",
+	m: "\u043c\u041c\u039c\u1d0d",
+	n: "\u03b7\u039d\u0578\u0274",
+	o: "\u043e\u041e\u03bf\u039f\u0585\u1d0f",
+	p: "\u0440\u0420\u03c1\u03a1\u1d18",
+	q: "\u051b\ua7af",
+	r: "\u0280",
+	s: "\u0455\u0405\ua731",
+	t: "\u0442\u0422\u03c4\u03a4\u1d1b",
+	u: "\u03c5\u03bc\u057d\u1d1c",
+	v: "\u03bd\u1d20",
+	w: "\u051d\u1d21",
+	x: "\u0445\u0425\u03c7\u03a7",
+	y: "\u0443\u0423\u03b3\u03a5\u028f",
+	z: "\u0396\u1d22",
+};
+const LATIN_FOR: ReadonlyMap<string, string> = new Map(Object.entries(CONFUSABLES).flatMap(([latin, letters]) => [...letters].map((letter) => [letter, latin] as const)));
+
 export interface FeedRow {
+	/** The table the row came from. A summary distils a whole session, so it is checked against that session. */
+	feed: FeedName;
 	id: number;
 	/** Epoch milliseconds. */
 	at: number;
@@ -100,6 +134,28 @@ export const MAX_TEXT_CHARS = 16_000;
 /** Format characters (zero-width, bidirectional, BOM) and control characters other than newline and tab. */
 const INVISIBLE = /\p{Cf}|(?![\n\t])\p{Cc}/gu;
 
+/**
+ * What a text reads as: compatibility forms, accents, invisible characters and look-alike letters folded away, then
+ * lowercased. Only ever matched against; the text that is sent keeps the letters it was written with.
+ */
+export function skeleton(text: string): string {
+	const bare = text.normalize("NFKD").replace(/\p{M}/gu, "").replace(INVISIBLE, "");
+	return Array.from(bare, (char) => LATIN_FOR.get(char) ?? char).join("").toLowerCase();
+}
+
+/** The longest type judged. The database is asked for one character more, so a longer one is seen as longer. */
+export const MAX_TYPE_CHARS = 500;
+
+/**
+ * claude-mem marks what is not for sharing `sensitive`, and its types are plain ASCII words. So a type is withheld
+ * when it reads as containing that word, and also when it cannot be judged: it still holds a non-ASCII character
+ * after folding (no list of look-alike letters is complete), or it is longer than what was read.
+ */
+export function isSensitiveType(type: string): boolean {
+	const read = skeleton(type);
+	return read.includes("sensitive") || /\P{ASCII}/u.test(read) || Array.from(type).length > MAX_TYPE_CHARS;
+}
+
 const textOf = (value: unknown): string => (typeof value === "string" ? value.trim().slice(0, MAX_FIELD_CHARS) : "");
 
 /** claude-mem stores `facts`, `concepts` and the file lists as JSON array text. Anything else is no list. */
@@ -126,6 +182,7 @@ export function parseRow(feed: FeedName, value: unknown): FeedRow | null {
 	const at = Math.round(epoch < SECONDS_CEILING ? epoch * 1000 : epoch);
 	if (at > MAX_EPOCH_MS) return null;
 	return {
+		feed,
 		id,
 		at,
 		project,
@@ -146,12 +203,17 @@ export function parseRow(feed: FeedName, value: unknown): FeedRow | null {
  */
 export function parseProjectMap(raw: string | undefined): ReadonlyMap<string, string> | string {
 	const map = new Map<string, string>();
+	const spellings = new Map<string, string>();
 	for (const entry of (raw ?? "").split(",").map((part) => part.trim())) {
 		if (!entry) continue;
 		const split = entry.lastIndexOf("=");
 		const project = entry.slice(0, split).trim();
 		const repo = entry.slice(split + 1).trim();
 		if (split < 1 || !project || (repo !== EXCLUDED && !REPO_SLUG.test(repo))) return `"${entry}" is not project=owner/repo or project=-`;
+		// Repository names are one repository however they are capitalised, and a scope split by case hides memory.
+		const spelled = spellings.get(repo.toLowerCase());
+		if (spelled !== undefined && spelled !== repo) return `repository "${repo}" is also written "${spelled}"`;
+		spellings.set(repo.toLowerCase(), repo);
 		const known = map.get(project.toLowerCase());
 		if (known !== undefined && known !== repo) return `project "${project}" is mapped twice`;
 		map.set(project.toLowerCase(), repo);
@@ -235,6 +297,21 @@ export function idempotencyKeyFor(row: FeedRow, repo: string, surface: Surface):
 export type Route = { kind: "route"; repo: string; surface: Surface } | { kind: "skip"; reason: "unmapped-project" | "unknown-platform" | "withheld-type" };
 
 /** Where a row may go, from its routing columns alone, so a row that goes nowhere is never read further. */
+/** Platform mappings an operator approved (CF-COLLECTORS-14), over the built-in table. */
+let approvedPlatforms: ReadonlyMap<string, string> = new Map();
+export function setApprovedPlatforms(mappings: ReadonlyMap<string, string>): void {
+	approvedPlatforms = mappings;
+}
+
+/** The surface a claude-mem platform is written as: an operator-approved mapping over the built-in table. */
+export function surfaceOfPlatform(platform: string): Surface | undefined {
+	const name = platform.trim().toLowerCase();
+	return (approvedPlatforms.get(name) as Surface | undefined) ?? (Object.hasOwn(PLATFORM_SURFACES, name) ? PLATFORM_SURFACES[name] : undefined);
+}
+
+/** Every surface claude-mem rows are written as. */
+export const forwardingSurfaces = (): Set<Surface> => new Set([...Object.values(PLATFORM_SURFACES), ...(approvedPlatforms.values() as Iterable<Surface>)]);
+
 export function routeFor(row: Pick<FeedRow, "project" | "mergedInto" | "platform" | "type">, projects: ReadonlyMap<string, string>): Route {
 	if (isSensitiveType(row.type)) return { kind: "skip", reason: "withheld-type" };
 	// Only a mapped origin is written, however claude-mem has since labelled it: an unmapped (not merely excluded)
@@ -243,15 +320,14 @@ export function routeFor(row: Pick<FeedRow, "project" | "mergedInto" | "platform
 	// The symmetric case: a row merged into a project that is excluded or not mapped is not written at the origin's repo.
 	const repo = repoFor(row.mergedInto ?? row.project, projects);
 	if (repo === null) return { kind: "skip", reason: "unmapped-project" };
-	const platform = row.platform.trim().toLowerCase();
-	const surface = Object.hasOwn(PLATFORM_SURFACES, platform) ? PLATFORM_SURFACES[platform] : undefined;
+	const surface = surfaceOfPlatform(row.platform);
 	return surface === undefined ? { kind: "skip", reason: "unknown-platform" } : { kind: "route", repo, surface };
 }
 
 export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>, withheldSessions?: ReadonlySet<string>): Mapping {
 	// A summary of a session that produced a sensitive observation distils that content, so it is withheld too.
 	// A summary with no session linkage cannot be checked at all, so it is withheld the same way (fail closed).
-	if (withheldSessions !== undefined && "request" in row.fields && (row.sessionId === null || withheldSessions.has(row.sessionId))) return { kind: "skip", reason: "withheld-type" };
+	if (withheldSessions !== undefined && row.feed === "summaries" && (row.sessionId === null || withheldSessions.has(row.sessionId))) return { kind: "skip", reason: "withheld-type" };
 	const route = routeFor(row, projects);
 	if (route.kind === "skip") return route;
 	const { repo, surface } = route;
@@ -259,7 +335,7 @@ export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>, with
 	if (!raw) return { kind: "skip", reason: "empty" };
 	const text = raw.replace(INVISIBLE, "").slice(0, MAX_TEXT_CHARS);
 	const folded = text.normalize("NFKC");
-	if (detectInjection(raw).flagged || detectInjection(folded).flagged || isDisguised(folded)) return { kind: "skip", reason: "instruction-like" };
+	if ([raw, folded, skeleton(folded)].some((view) => detectInjection(view).flagged) || isDisguised(folded)) return { kind: "skip", reason: "instruction-like" };
 	return {
 		kind: "write",
 		surface,
@@ -272,6 +348,8 @@ export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>, with
 			// Said outright: a model's reading of a session has not been confirmed by anyone.
 			trust: "agent-claimed",
 			...(row.sessionId ? { session_id: row.sessionId } : {}),
+			// The claude-mem row the text was imported from.
+			source_event: `claude-mem:${row.feed}:${row.id}`,
 			idempotency_key: idempotencyKeyFor(row, repo, surface),
 		},
 	};

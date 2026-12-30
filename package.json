@@ -26,6 +26,7 @@
     "test-stack": "bun scripts/test-stack.ts",
     "mcp": "bun packages/mcp-server/src/index.ts",
     "substrate": "bun packages/cli/src/index.ts",
+    "catalogue:waves": "bun scripts/catalogue-waves.ts",
     "ledger:coverage": "bun packages/cli/src/index.ts ledger coverage",
     "ledger:verify-archive": "bun packages/cli/src/index.ts ledger verify-archive",
     "smoke:superset": "bun scripts/superset-smoke.ts",
@@ -42,6 +43,7 @@
     "smoke:dispatcher": "bun scripts/dispatcher-smoke.ts",
     "smoke:host": "bun scripts/host-smoke.ts",
     "check:phase-close": "bun scripts/phase-close-check.ts",
+    "hindsight:bank-tree": "bun packages/mcp-server/src/hindsight-bank-tree-run.ts",
     "check:resources": "bun packages/mcp-server/src/cross-resource-run.ts",
     "check:dedupe-keys": "bun scripts/dedupe-key-scan.ts",
     "verify": "bun scripts/verify.ts",
@@ -51,6 +53,8 @@
     "probe:anda": "bun scripts/anda-probe.ts",
     "setup:anda": "bun scripts/anda-setup.ts",
     "reconcile": "bun scripts/reconcile.ts",
+    "residency:inventory": "bun scripts/residency-inventory.ts",
+    "expiry:dry-run": "bun scripts/expiry-dry-run.ts",
     "databend:sync": "bun scripts/databend-sync.ts",
     "doctor:runtime": "bun scripts/doctor-runtime.ts",
     "advisor:promote": "bun scripts/promote-advisor.ts",
@@ -69,8 +73,8 @@
     "lint": "biome lint ."
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.3",
-    "@types/bun": "1.4.2",
+    "@biomejs/biome": "2.6.12",
+    "@types/bun": "1.5.0",
     "typescript": "5.9.3"
   },
   "engines": {

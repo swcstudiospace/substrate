@@ -346,6 +346,8 @@ export class PgWorktreeRegistry implements WorktreeRegistryStore {
 	constructor(
 		private readonly sql: SQL,
 		private readonly run: RunUnderGate,
+		/** Also keep one `worktree_sessions` row per attributed session (migration 81, `SUBSTRATE_DATAPLANE`). */
+		private readonly perSession = false,
 	) {}
 
 	async report(input: WorktreeStoreReport): Promise<{ stored: number; removed: number }> {
@@ -377,9 +379,17 @@ export class PgWorktreeRegistry implements WorktreeRegistryStore {
 						    session_id = excluded.session_id, graph_id = excluded.graph_id,
 						    changed_files = excluded.changed_files, files_truncated = excluded.files_truncated,
 						    last_seen_at = excluded.last_seen_at, reported_at = excluded.reported_at`;
+					if (this.perSession && worktree.session_id !== undefined) {
+						await tx`
+							insert into worktree_sessions (host, path, session_id, graph_id, changed_files, files_truncated, last_seen_at)
+							values (${input.host}, ${worktree.path}, ${worktree.session_id}, ${worktree.graph_id ?? null}, ${filesJson}::text::jsonb, ${worktree.files_truncated ?? false}, ${seenAt}::timestamptz)
+							on conflict (host, path, session_id) do update
+							set graph_id = excluded.graph_id, changed_files = excluded.changed_files, files_truncated = excluded.files_truncated, last_seen_at = excluded.last_seen_at`;
+					}
 				}
 				const swept = (await tx`delete from worktrees where host = ${input.host} and last_seen_at < ${cutoff}::timestamptz returning path`) as unknown[];
 				removed = swept.length;
+				if (this.perSession) await tx`delete from worktree_sessions where host = ${input.host} and last_seen_at < ${cutoff}::timestamptz`;
 			});
 			return { stored: input.worktrees.length, removed };
 		});

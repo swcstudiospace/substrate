@@ -201,6 +201,11 @@ describe("auditMode", () => {
 		expect(FAIL_CLOSED_TOOLS.has("insight_run")).toBe(true);
 	});
 
+	test("a data plane query is recorded before it runs, since some queries move records", () => {
+		expect(auditMode("dataplane_query")).toBe("fail-closed");
+		expect(auditMode("dataplane_get")).toBe("fail-open");
+	});
+
 	test("every served tool and REST route has an explicit audit decision", () => {
 		// A later phase registering a tool with no decision fails here when the
 		// suite runs, not the first time the tool is called in production.

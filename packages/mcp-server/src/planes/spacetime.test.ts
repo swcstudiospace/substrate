@@ -121,6 +121,28 @@ describe("mirror", () => {
 	});
 });
 
+describe("stale mirror (CDP-163-04)", () => {
+	test("a lost write marks the mirror stale from the first loss until a write lands", async () => {
+		let up = false;
+		const service = fakeService(async () => new Response(null, { status: up ? 200 : 503 }));
+		const plane = new SpacetimePlane({ settings: settings(), fetch: service.fetch });
+		expect(plane.snapshot().staleSince).toBeUndefined();
+		plane.holdHuddle({ graphId: "g1", huddleId: "h1" });
+		await plane.drain();
+		const since = plane.snapshot().staleSince;
+		expect(since).toBeString();
+		plane.clearPresence({ surface: "omp", sessionId: "s1" });
+		await plane.drain();
+		expect(plane.snapshot().staleSince).toBe(since);
+		up = true;
+		plane.clearPresence({ surface: "omp", sessionId: "s1" });
+		await plane.drain();
+		expect(plane.snapshot().staleSince).toBeUndefined();
+		expect(service.calls[0]?.url.endsWith("/call/huddle_hold")).toBe(true);
+		expect(JSON.parse(service.calls[0]?.body ?? "[]")).toEqual(["g1", "h1"]);
+	});
+});
+
 describe("review regressions", () => {
 	test("the probe calls the writer-only reducer, so a refused token reads as down", async () => {
 		const service = fakeService(async () => new Response(null, { status: 403 }));

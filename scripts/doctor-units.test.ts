@@ -285,7 +285,10 @@ describe("repo units", () => {
 			"substrate-databend-backup.service",
 			"substrate-databend-prune.service",
 			"substrate-databend-sync.service",
+			"substrate-delta-app.service",
+			"substrate-delta-waker.service",
 			"substrate-dispatcher.service",
+			"substrate-doc-graph-feed.service",
 			"substrate-docs-canary.service",
 			"substrate-doctor.service",
 			"substrate-host.service",
@@ -299,12 +302,17 @@ describe("repo units", () => {
 			"substrate-offline-restore-drill.service",
 			"substrate-openwiki-ingest.service",
 			"substrate-presence.service",
+			"substrate-prod-clickhouse.service",
 			"substrate-prod-databend.service",
 			"substrate-prod-dragonfly.service",
+			"substrate-prod-lightrag.service",
+			"substrate-prod-redpanda.service",
 			"substrate-prod-tei.service",
 			"substrate-replay.service",
 			"substrate-skills-bridge.service",
 			"substrate-skills-sync.service",
+			"substrate-steering-exporter.service",
+			"substrate-zk.service",
 		]);
 		for (const unit of units) {
 			expect(unit.workingDirectory).toBe(RELEASE_CURRENT);

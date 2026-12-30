@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { CORPUS_PROTOCOL, corpusDocumentName, type CorpusDocument, type CorpusIngestRequest } from "@substrate/corpus";
 import { IngestLagTracker, readIngestLag } from "@substrate/observability";
-import { toFileProvenance, type FileProvenanceClass } from "../index-store.ts";
+import { toFileProvenance, type FileProvenanceClass } from "../index-row-mappers.ts";
 import type { EventInput } from "../types.ts";
 import { defined } from "../test-support.ts";
 import { PROVENANCE_RETRY_ATTEMPTS, chunkByLimits, clearDriftGraph, corpusGate, driftedFiles, driftStatusOf, ingestCorpus, parseProjectionHeader, type CorpusIngestSettings } from "./ingest.ts";

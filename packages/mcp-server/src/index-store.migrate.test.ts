@@ -15,7 +15,8 @@ import { SQL } from "bun";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { IndexStore, INDEX_MIGRATE_DDL_LOCK_TIMEOUT_MS, MIGRATION_STEPS, applicableMigrationSteps, indexMigrateLockKey } from "./index-store.ts";
+import { MIGRATION_STEPS, applicableMigrationSteps } from "./index-migrations.ts";
+import { IndexStore, INDEX_MIGRATE_DDL_LOCK_TIMEOUT_MS, indexMigrateLockKey } from "./index-store.ts";
 import { defined } from "./test-support.ts";
 
 const PG_URL = process.env.SUBSTRATE_TEST_PG_URL?.trim();

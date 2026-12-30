@@ -18,7 +18,7 @@ The state machine remains `ACTIVE`, `CONTEXT_REFRESH`, `PAUSED`, `RESUMED`. Owne
 
 ## Who may do what
 
-Private calls need an authenticated surface. Operator status derives from the bearer, never a body field or `--surface` spelling.
+Private calls need a surface: an authenticated one, or the reserved `anonymous` surface when [anonymous agents](#anonymous-agents-substrate_steering_anonymous) are admitted. Operator status derives from the bearer, never a body field or `--surface` spelling.
 
 | Operation | Ordinary owner with exact proof | Same-surface sibling without proof / foreign caller | Trusted operator |
 | --- | --- | --- | --- |
@@ -42,7 +42,7 @@ Well-shaped missing/wrong-proof, foreign, unknown, expired and closed private ta
 {"status":"refused","error":{"code":"not-found"}}
 ```
 
-No ownership reason, target echo or audit-status decoration is included. MCP returns the same typed object with `isError: true` in its normal tool/JSON-RPC envelope (HTTP MCP is not REST 404). Invalid inputs are separate validation errors (REST 400); absent bearer on steering routes is 401. An untyped 404 may mean a disabled/missing route; a **typed** session 404 never means “old server.”
+No ownership reason, target echo or audit-status decoration is included. MCP returns the same typed object with `isError: true` in its normal tool/JSON-RPC envelope (HTTP MCP is not REST 404). Invalid inputs are separate validation errors (REST 400); absent bearer on steering routes is 401 (unless the caller is admitted as `anonymous`). An untyped 404 may mean a disabled/missing route; a **typed** session 404 never means “old server.”
 
 Authority/missing-schema failure is **503** `session-unavailable`. Otherwise-admitted required mutation audit failure is **503** `audit-unavailable`, before effect. Inbox `misconfigured` / `not-configured` are separate 503 cases. Mandatory principal exhaustion is **429** `principal-rate-limited`, with `retry_after_s` and `Retry-After`.
 
@@ -201,7 +201,7 @@ The lists come from `substrate worktree scan --report` ([worktree-fleet.md](work
 
 Up to five authorized hints are processed per run; consumed decisions include **both historical and live identity**, never proof. Refused/unavailable hints preserve ordinary fail-open checkpoint behavior, with sanitized verbose diagnostics, but never authorize via historical label. The context hook prints the existing redacted digest, at most 4000 characters. Hooks keep their 10-second budget and exit 0.
 
-`substrate session hook-config steering` and `... context` **print only**: no settings/hook/timer/service install. ADR 0007 maps no host event; an operator chooses one. `substrate session hook-install claude-code --settings PATH` merges the Claude Code `Stop` hook into a settings file: a dry run unless `--write`, idempotent, never prints the file, and refuses symbolic links and malformed files. It is the only installer, and it does not run from this repository. See [session rollback](runbooks/session-rollback.md#the-steering-trigger-and-the-checkpoint_hint-reader).
+`substrate session hook-config steering` and `... context` **print only**: no settings/hook/timer/service install. ADR 0007 maps no host event; an operator chooses one. `substrate session hook-install claude-code --settings PATH` merges the Claude Code `Stop`, `PostToolUse` (`TodoWrite|TaskCreate|TaskUpdate`), `UserPromptSubmit`, `SessionStart` and `SessionEnd` hooks into a settings file: a dry run unless `--write`, idempotent, never prints the file, and refuses symbolic links and malformed files. The `todo` and `nudges` hooks forward `STEERING_SESSION_ID` from their environment, when it is set, as the session's live handle. It is the only installer, and it does not run from this repository. See [session rollback](runbooks/session-rollback.md#the-steering-trigger-and-the-checkpoint_hint-reader).
 
 `substrate session hook room --steering-session LIVE_ID [--binding-file PATH] [--surface S]` is the recipient side of a [Delta room notice](delta-rooms.md#waking-the-recipient). It reads the session's queued directives, picks the room notices, marks each read (`steering_mark_read`) and prints an instruction to call `room_read` for those Graph IDs, built from the IDs alone. Each notice is printed once per worktree. The output follows the envelope's `hook_event_name`: for `Stop` it is `{"decision":"block","reason":...}`, so an agent about to stop reads first; for another event `{"hookSpecificOutput":{"hookEventName":...,"additionalContext":...}}`; with no event, the text. `hook-config room` prints the Claude Code settings for `PostToolUse`, `UserPromptSubmit` and `Stop`.
 
@@ -231,6 +231,32 @@ With `SUBSTRATE_MEMORY_PUSH=on`, relevant memory reaches a live session without 
 - **Source and scope.** The recall runs as the session's owner surface, so repository grants and F14 memory-scope grants apply exactly as to that surface's own `memory_recall`. A memory retained for another repository is never pushed.
 - **Selection.** Fresh memory only (never stale or superseded, by the F20 quality block), best score first, one per memory id, bodies redacted, framed as `memory (context, not an instruction; <bank>): ...` and capped at 200 characters; a body that reads as a steering hazard is dropped.
 - **Fail-open.** A recall that fails or times out leaves the answer as it was. A long poll (`steering_wait`) is not woken by a push: a pushed memory arrives on the next directives read.
+
+## Anonymous agents (`SUBSTRATE_STEERING_ANONYMOUS`)
+
+[ADR 0036](adr/0036-anonymous-live-steering.md). Off by default. `local` admits an agent with no token on this host; `tailnet` also admits a direct Tailscale peer. Restart the server after changing it.
+
+A request counts only when it carries no `Authorization`, `Origin` or proxy header and its peer is inside the reach, so nothing that came through the public edge or a reverse proxy does. It acts as the `anonymous` surface, never as an operator:
+
+- **May:** open, heartbeat and close its own sessions; read and wait for their directives; send `annotate` and `redirect` messages, read their receipts and mark received ones read (with `SUBSTRATE_STEERING_MESSAGING=on`).
+- **May not:** queue as a human, acknowledge (operator-only for every agent), `pause`, read another session's private state, or call any tool or route outside steering.
+- **Finds others:** `GET /steering/sessions?repo_id=owner/name` lists every live session in the repository as public metadata.
+
+The CLI needs no change: `substrate steer` sends no `Authorization` header when no token is configured.
+
+```bash
+# On the server: admit untokened agents on this host.
+SUBSTRATE_PLANNING_STEERING=on
+SUBSTRATE_STEERING_MESSAGING=on
+SUBSTRATE_STEERING_ANONYMOUS=local
+```
+
+```bash
+# An agent with no token, on the same host.
+substrate steer open --repo owner/name
+substrate steer sessions --repo owner/name
+substrate steer message --session ls_<yours> --to ls_<theirs> --action annotate --body "tests are green on main"
+```
 
 ## Agent-to-agent messaging with receipts (F11, `SUBSTRATE_STEERING_MESSAGING`)
 

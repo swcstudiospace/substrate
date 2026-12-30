@@ -10,7 +10,8 @@ import type { Pattern } from "../failure-modes.ts";
 import type { PrecedentRow } from "../gate-precedent.ts";
 import { canonicalMemoryScope } from "../memory-scope.ts";
 import { redact } from "../redact.ts";
-import type { Substrate, EventQueryInput, EventQueryResult } from "../service.ts";
+import type { Substrate } from "../service.ts";
+import type { EventQueryInput, EventQueryResult } from "../service/event-query.ts";
 import type { Forecast } from "../slo-forecast.ts";
 import { MESSAGE_QUEUED_ACTION } from "../steering-messaging.ts";
 import type { EventKind, Surface } from "../types.ts";
@@ -733,7 +734,7 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 				return { ok: true, data: list.skills.map((skill) => ({ name: skill.name, proposed_by: skill.proposed_by })), ...(list.truncated ? { partial: "list-truncated" } : {}) };
 			}),
 		skillLends: () => bounded(async () => {
-			const read = fromReply(host.skillLendStatus(caller.isOperator), lendBody);
+			const read = fromReply(await host.skillLendStatus(caller.isOperator), lendBody);
 			return read.ok ? { ok: true, data: read.data.grants } : read;
 		}),
 		events: (window) =>
