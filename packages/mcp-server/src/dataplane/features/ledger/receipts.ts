@@ -238,6 +238,14 @@ export const receipts: FeatureModule = feature<ReceiptData>({
 
 // --- CF-LEDGER-02 ---
 
+/**
+ * The start of the last successful gaps sweep. The first run after a process start (or after a failed run, since it
+ * only advances on success) walks the whole DAY_MS window. Later runs start REORDER_WINDOW_MS before the previous
+ * sweep, because a receipt whose check first matures at cutoff = now - REORDER_WINDOW_MS may lie that far back; the
+ * 60 s period is well below that window. Sessions with open gaps are always walked.
+ */
+let sweptTo: number | null = null;
+
 const callSeq = (event: SubstrateEvent): number | null => {
 	const seq = event.payload["call_seq"];
 	return typeof seq === "number" && Number.isInteger(seq) && seq > 0 ? seq : null;
@@ -338,11 +346,15 @@ export const gaps: FeatureModule = feature<SequenceGap>({
 	sweep: {
 		everySeconds: 60,
 		run: async (context) => {
-			const since = new Date(context.deps.now().getTime() - DAY_MS).toISOString();
+			const now = context.deps.now().getTime();
+			const floor = now - DAY_MS;
+			const from = sweptTo === null ? floor : Math.max(floor, sweptTo - REORDER_WINDOW_MS);
+			const since = new Date(from).toISOString();
 			const sessions = new Set<string | null>();
 			for await (const event of walkLedger(context.deps, { action: TOOL_RECEIPT_ACTION, since })) sessions.add(event.session_id);
 			for await (const gap of walkRecords<SequenceGap>(context, "CF-LEDGER-02", { state: "open" })) sessions.add(gap.data.sessionId);
 			for (const session of sessions) if (session !== null) await detect(context, session);
+			sweptTo = now;
 		},
 	},
 });

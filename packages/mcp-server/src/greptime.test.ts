@@ -831,6 +831,50 @@ describe("probeDialect", () => {
 });
 
 describe("migrate", () => {
+	/** A realistic `SHOW CREATE TABLE` DDL for a ledger table, indexing only the listed columns. */
+	function liveIndexDdl(table: "agent_events" | "event_ingest", indexed: readonly string[] = []): string {
+		const column = (name: string, type: string) =>
+			`  "${name}" ${type}${indexed.includes(name) ? " INVERTED INDEX" : ""}`;
+		if (table === "agent_events") {
+			return [
+				`CREATE TABLE "agent_events" (`,
+				[
+					column("ts", "TIMESTAMP(3) NOT NULL TIME INDEX"),
+					column("id", "STRING NULL"),
+					column("surface", "STRING NULL"),
+					column("session_id", "STRING NULL"),
+					column("graph_id", "STRING NULL"),
+					column("kind", "STRING NULL"),
+				].join(",\n") + ",",
+				`  PRIMARY KEY ("surface", "graph_id", "kind")`,
+				`) ENGINE=mito WITH( append_mode = 'true' )`,
+			].join("\n");
+		}
+		return [
+			`CREATE TABLE "event_ingest" (`,
+			[
+				column("ingested_at", "TIMESTAMP(3) NOT NULL TIME INDEX"),
+				column("event_id", "STRING NULL"),
+				column("event_ts", "TIMESTAMP(3) NULL"),
+				column("graph_id", "STRING NULL"),
+			].join(",\n"),
+			`) ENGINE=mito WITH( append_mode = 'true' )`,
+		].join("\n");
+	}
+
+	/** A stub that answers `SHOW CREATE TABLE` with {@link liveIndexDdl}, indexed as named. */
+	function liveIndexes(indexed: { agent_events?: readonly string[]; event_ingest?: readonly string[] } = {}) {
+		return (statement: string): unknown => {
+			if (statement.includes("SHOW CREATE TABLE")) {
+				const table = /SHOW CREATE TABLE "([^"]+)"/.exec(statement)?.[1];
+				if (table === "agent_events" || table === "event_ingest") {
+					return records(["Table", "Create Table"], [[table, liveIndexDdl(table, indexed[table] ?? [])]]);
+				}
+			}
+			return defaultReply(statement);
+		};
+	}
+
 	test.each([
 		["unquoted, as Greptime prints it", "... WITH( append_mode = 'true' )"],
 		["quoted, as the DDL we send writes it", "... WITH ('append_mode' = 'true')"],
@@ -879,10 +923,14 @@ describe("migrate", () => {
 			statement.includes("SHOW CREATE TABLE") ? new Response("nope", { status: 500 }) : defaultReply(statement),
 		);
 		const { warnings } = await new GreptimeClient(config).migrate();
-		expect(warnings).toEqual([
+		expect(warnings).toHaveLength(4);
+		expect(warnings.slice(0, 2)).toEqual([
 			"could not confirm agent_events is in append_mode",
 			"could not confirm event_ingest is in append_mode",
 		]);
+		for (const table of ["agent_events", "event_ingest"]) {
+			expect(warnings.some((warning) => warning.includes(table) && warning.includes("inverted indexes"))).toBe(true);
+		}
 	});
 
 	test("warns at boot when the quoting dialect could not be determined", async () => {
@@ -912,6 +960,63 @@ describe("migrate", () => {
 		expect(sql[1]).toContain('CREATE TABLE IF NOT EXISTS "agent_events"');
 		expect(sql[1]).not.toContain("append_mode");
 		expect(warnings.some((warning) => warning.includes("created without append_mode"))).toBe(true);
+	});
+
+	test("creates agent_events and event_ingest with inverted indexes on their filter columns", async () => {
+		const { sql } = stubFetch(liveIndexes());
+		await new GreptimeClient(config).migrate();
+		const agent = sql.find((statement) => statement.startsWith('CREATE TABLE IF NOT EXISTS "agent_events"')) ?? "";
+		const ingest = sql.find((statement) => statement.startsWith('CREATE TABLE IF NOT EXISTS "event_ingest"')) ?? "";
+		for (const column of ["id", "session_id", "graph_id"]) {
+			expect(agent).toMatch(new RegExp(`"${column}"\\s+STRING INVERTED INDEX`));
+		}
+		expect(agent.match(/INVERTED INDEX/g)).toHaveLength(3);
+		for (const column of ["event_id", "graph_id"]) {
+			expect(ingest).toMatch(new RegExp(`"${column}"\\s+STRING INVERTED INDEX`));
+		}
+		expect(ingest.match(/INVERTED INDEX/g)).toHaveLength(2);
+	});
+
+	test("adds missing inverted indexes to live tables once per process", async () => {
+		const { sql } = stubFetch(liveIndexes());
+		const client = new GreptimeClient(config);
+		await client.migrate();
+		const alters = () => sql.filter((statement) => statement.includes("SET INVERTED INDEX"));
+		expect(alters()).toEqual([
+			`ALTER TABLE "agent_events" MODIFY COLUMN "id" SET INVERTED INDEX`,
+			`ALTER TABLE "agent_events" MODIFY COLUMN "session_id" SET INVERTED INDEX`,
+			`ALTER TABLE "agent_events" MODIFY COLUMN "graph_id" SET INVERTED INDEX`,
+			`ALTER TABLE "event_ingest" MODIFY COLUMN "event_id" SET INVERTED INDEX`,
+			`ALTER TABLE "event_ingest" MODIFY COLUMN "graph_id" SET INVERTED INDEX`,
+		]);
+		await client.migrate();
+		expect(alters()).toHaveLength(5);
+	});
+
+	test("does not ALTER a column whose live line already carries INVERTED INDEX", async () => {
+		const { sql } = stubFetch(liveIndexes({ agent_events: ["session_id"], event_ingest: ["graph_id"] }));
+		const { warnings } = await new GreptimeClient(config).migrate();
+		expect(warnings).toEqual([]);
+		expect(sql.filter((statement) => statement.includes("SET INVERTED INDEX"))).toEqual([
+			`ALTER TABLE "agent_events" MODIFY COLUMN "id" SET INVERTED INDEX`,
+			`ALTER TABLE "agent_events" MODIFY COLUMN "graph_id" SET INVERTED INDEX`,
+			`ALTER TABLE "event_ingest" MODIFY COLUMN "event_id" SET INVERTED INDEX`,
+		]);
+	});
+
+	test("a failed inverted-index ALTER is a warning and the rest still run", async () => {
+		const { sql } = stubFetch((statement) => {
+			if (statement.includes("SET INVERTED INDEX") && statement.includes('"session_id"')) {
+				return new Response("permission denied", { status: 500 });
+			}
+			return liveIndexes()(statement);
+		});
+		const { warnings } = await new GreptimeClient(config).migrate();
+		expect(sql.filter((statement) => statement.includes("SET INVERTED INDEX"))).toHaveLength(5);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toContain("agent_events");
+		expect(warnings[0]).toContain("session_id");
+		expect(warnings[0]).toContain("inverted index");
 	});
 });
 

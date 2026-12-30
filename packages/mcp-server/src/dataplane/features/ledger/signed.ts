@@ -146,8 +146,16 @@ export function signedReceipts(): FeatureModule {
 		sweep: {
 			everySeconds: 300,
 			run: async (context) => {
-				const { features } = context;
-				for (const record of await allRecords(context, "CF-LEDGER-03", { state: "issued" })) {
+				const { deps, features } = context;
+				const anchored = new Map<number, boolean>();
+				for (const record of await allRecords<SignedData>(context, "CF-LEDGER-03", { state: "issued" })) {
+					const hour = hourStart(Date.parse(record.data.ingestedAt));
+					let isAnchored = anchored.get(hour);
+					if (isAnchored === undefined) {
+						isAnchored = (await anchoredHour(deps, hour)) !== null;
+						anchored.set(hour, isAnchored);
+					}
+					if (!isAnchored) continue;
 					if (!(await features.act("CF-LEDGER-03", record.key, "cover")).ok) await features.act("CF-LEDGER-03", record.key, "break");
 				}
 			},
