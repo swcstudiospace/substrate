@@ -5,17 +5,17 @@ milestone_name: Consolidated data mesh
 current_phase: 167
 current_phase_name: Optimise ClickHouse and Redpanda; memory-fabric dashboard
 status: verifying
-stopped_at: v1.24 applied live; phase 170 passed, 167-169 and 171 human_needed
-last_updated: "2026-12-29T22:45:00.000Z"
-last_activity: 2026-12-29
-last_activity_desc: v1.24 live apply and live checks
-state_head: 971a65ee15b8fdfa765dd0306f0c222e444e309a
+stopped_at: v1.24 live checks done; phases 170 and 171 passed, 167-169 wait on owner steps
+last_updated: "2026-12-30T16:35:00.000Z"
+last_activity: 2026-12-30
+last_activity_desc: v1.24 live checks, ledger overload fixed
+state_head: afc0f5e2d2dca2d98d2289ff5f7b68c9a8e5f140
 progress:
   total_phases: 5
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 5
   completed_plans: 5
-  percent: 20
+  percent: 40
 ---
 
 # State
@@ -49,9 +49,14 @@ Live checks on 2026-12-30 (release `fbec397f`):
 - Fixed in #694, deployed as `faf7c469`: receipts lost for buffered events (25 of 25 parked receipts have rows now),
   recall latency missing from the warehouse (backfilled), two recall charts drawing nothing, and CF-LEDGER-08's
   unbounded run.
-- Open, the ledger is overloaded: it went from 600-1,200 events an hour to 14,000-17,000 from 05:00 UTC, about half one
-  CF-IDENTITY-01 note per tool call and most of the rest a server receipt per collector data-plane call. Greptime's
-  breaker opens repeatedly, parked events wait in a memory-only buffer, and the 09:00 anchor run failed.
+- Ledger overload, fixed: from 05:00 UTC the ledger took 14,000-17,000 events an hour instead of 600-1,200 (a
+  CF-IDENTITY-01 note per tool call, and collectors re-sending unchanged data-plane calls every pass), and GreptimeDB
+  was OOM-killed again and again. The collectors' data plane was off from 14:20 to 15:36 while #697 went out; with it
+  back on the ledger took 276 events in 9 minutes, none of them identity notes, with nothing buffered. The anchor job
+  caught up on 09:00-13:00 at 15:04.
+- #696 reverted #694's four-at-a-time hour read (suspected cause of the crashes; one more followed the revert). #698:
+  CF-LEDGER-08 no longer reads hours too large for its record; the flooded hours get no late-event record.
+- GreptimeDB still uses about 10 cores with few queries running; not investigated.
 - GitHub Actions is locked for billing, so CI has not run; Greptile has no active review subscription.
 
 Still the owner's: a session-shadow grant (`context_peek` answers not-found until one exists); a `substrate_operator`
