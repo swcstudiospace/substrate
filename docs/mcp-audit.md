@@ -515,13 +515,11 @@ so a caller that trusted the status shipped an unverified document as a verified
 document is still written in that case, because an operator investigating the outage needs
 it, and it says **unverified** on its face.
 
-### It is a stub, and says so
+### It is partial, and says so
 
 The bundle carries `"stub": true` and a `pending` list naming what it cannot yet
 attest to:
 
-- the Solana devnet Merkle anchor and signature over the hour containing these
-  events — **Phase 6**;
 - the per-node cross-check against the Linear issue and Notion page states —
   **Phase 2**;
 - model spend reconciled against the provider's own billing, rather than as
@@ -1086,13 +1084,11 @@ so a caller that trusted the status shipped an unverified document as a verified
 document is still written in that case, because an operator investigating the outage needs
 it, and it says **unverified** on its face.
 
-### It is a stub, and says so
+### It is partial, and says so
 
 The bundle carries `"stub": true` and a `pending` list naming what it cannot yet
 attest to:
 
-- the Solana devnet Merkle anchor and signature over the hour containing these
-  events — **Phase 6**;
 - the per-node cross-check against the Linear issue and Notion page states —
   **Phase 2**;
 - model spend reconciled against the provider's own billing, rather than as

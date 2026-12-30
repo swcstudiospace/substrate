@@ -1,6 +1,6 @@
 /**
  * Core (gsd-pstack) features of the data plane catalogue: run, phase and record lifecycles.
- * Specifications only; nothing here is implemented.
+ * A catalogue entry is a specification, not an implementation; each entry's `status` says how far it got (ADR 0033).
  */
 import type { FeatureSpec } from "./spec.ts";
 

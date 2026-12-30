@@ -283,3 +283,70 @@ describe("as-of report (GAP-T02)", () => {
 		expect(beforeAll.nodes).toEqual([]);
 	});
 });
+
+describe("windowReport (GAP-T04)", () => {
+	test("refusals are counted by code inside the window of their transition, and agreement rides along", async () => {
+		const w = world();
+		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		// An unresolved landing at second 2: the fold refuses it (unresolved-evidence).
+		await w.store(t(2, "PHASE_EXECUTING", "PHASE_AUDITED", ["event:evt-missing"]));
+		w.receipts.add("evt-proof-0001");
+		await w.store(t(3, "PHASE_EXECUTING", "PHASE_AUDITED", ["event:evt-proof-0001"]));
+
+		const full = await w.runtime.windowReport("g1");
+		expect(full.refusals.total).toBe(1);
+		expect(full.refusals.by_code).toEqual({ "unresolved-evidence": 1 });
+		expect(full.refusals.by_node).toEqual([{ node_id: "n1", total: 1, by_code: { "unresolved-evidence": 1 } }]);
+		expect(full.refusals.unattributed).toBe(0);
+		expect(full.transitions_in_window).toBe(3);
+		expect(full.window).toEqual({ since: null, until: null });
+		expect(full.nodes).toEqual([{ node_id: "n1", state: "landed", ledger: expect.any(String), flow: expect.any(String), agreement: expect.any(String) }]);
+		expect(full.nodes_by_agreement[full.agreement]).toBeGreaterThanOrEqual(0);
+
+		// A window starting after the refused transition holds none of it.
+		const after = await w.runtime.windowReport("g1", { since: "2026-12-23T00:00:03.000Z" });
+		expect(after.refusals.total).toBe(0);
+		expect(after.refusals.by_code).toEqual({});
+		expect(after.transitions_in_window).toBe(1);
+
+		// A window ending at the refused transition holds exactly it.
+		const upto = await w.runtime.windowReport("g1", { until: "2026-12-23T00:00:02.000Z" });
+		expect(upto.refusals.total).toBe(1);
+		expect(upto.transitions_in_window).toBe(2);
+	});
+
+	test("stored history refusals carry no transition time and are counted apart, never windowed", async () => {
+		const databend = fakeDatabend();
+		const runtime = new GpcRuntime({
+			mode: "shadow",
+			history: async () => ({ transitions: [], truncated: false, refusals: [{ code: "illegal-transition", key: "judge-1", node_id: "n1", from_state: "PHASE_QUEUED", to_state: "PHASE_AUDITED", detail: "refused at the door" }] }),
+			receiptEvents: async () => [],
+			ledger: createGpcLedger(createDatabendClient(DATABEND, { fetch: databend.fetch }), DATABEND.database),
+			flow: null,
+			exportSpans: async () => ({ ok: true }),
+			log: () => {},
+			alert: () => {},
+		});
+		const report = await runtime.windowReport("g1", { since: "2020-01-01T00:00:00.000Z", until: "2999-01-01T00:00:00.000Z" });
+		expect(report.refusals.total).toBe(0);
+		expect(report.refusals.unattributed).toBe(1);
+	});
+});
+
+describe("attributeEvent (GAP-T05)", () => {
+	test("the node whose transition cites the event as a resolving receipt, with its folded state", async () => {
+		const w = world();
+		w.receipts.add("evt-proof-0001");
+		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		await w.store(t(2, "PHASE_EXECUTING", "PHASE_AUDITED", ["event:evt-proof-0001"]));
+		expect(await w.runtime.attributeEvent("g1", "evt-proof-0001")).toEqual({ node_id: "n1", state: "landed", via: "evidence" });
+	});
+
+	test("an uncited event, and a citation whose receipt does not resolve, attribute nothing", async () => {
+		const w = world();
+		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		await w.store(t(2, "PHASE_EXECUTING", "PHASE_AUDITED", ["event:evt-missing"]));
+		expect(await w.runtime.attributeEvent("g1", "evt-missing")).toBeNull();
+		expect(await w.runtime.attributeEvent("g1", "evt-never-cited")).toBeNull();
+	});
+});

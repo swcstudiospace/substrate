@@ -67,6 +67,42 @@ export interface GpcReport {
 	as_of?: string;
 }
 
+export interface GpcWindowReport {
+	graph_id: string;
+	mode: GpcMode;
+	/** The caller-named window, as given; a null bound is open. */
+	window: { since: string | null; until: string | null };
+	truncated: boolean;
+	/** Stored transitions whose `wall_ts` falls inside the window. */
+	transitions_in_window: number;
+	refusals: {
+		/** Fold refusals inside the window, all codes. */
+		total: number;
+		/** The same refusals counted by refusal code. */
+		by_code: Record<string, number>;
+		/** The same refusals, per node. */
+		by_node: Array<{ node_id: string; total: number; by_code: Record<string, number> }>;
+		/**
+		 * Refusals no window can hold: stored history refusals carry no transition time (the GAP-T02
+		 * finding), so they are counted apart and never placed inside a window by guess.
+		 */
+		unattributed: number;
+	};
+	/** The present agreement view (the same readings `report` returns): overall, and counted per state. */
+	agreement: GpcAgreement;
+	nodes_by_agreement: Record<GpcAgreement, number>;
+	nodes: Array<{ node_id: string; state: string; ledger: GpcAgreement; flow: GpcAgreement; agreement: GpcAgreement }>;
+}
+
+/** A stored event's producing node, found through the graph's own record (GAP-T05). */
+export interface GpcAttribution {
+	node_id: string;
+	/** The node's current folded state. */
+	state: string;
+	/** `evidence`: a transition of the node cites the event as a receipt, and the receipt resolves for the graph. */
+	via: "evidence";
+}
+
 const RETRY_MS = 30_000;
 
 function hex(input: string, length: number): string {
@@ -439,5 +475,74 @@ export class GpcRuntime {
 			return { node_id: fold.node_id, state: fold.state, hold_origin: fold.hold_origin, node_seq: fold.records.length, refusals: fold.refusals, ledger, ...contradicting, flow, agreement: worstAgreement([ledger, flow]) };
 		}));
 		return { graph_id: graphId, mode: this.deps.mode, truncated: history.truncated, agreement: worstAgreement(nodes.map((node) => node.agreement)), nodes, ...(asOf ? { as_of: at as string } : {}) };
+	}
+	/**
+	 * The enforce-readiness view (GAP-T04): refusal counts by code and the ledger/flow agreement state of
+	 * one graph over a caller-named window — the aggregate the `SUBSTRATE_GPC=enforce` decision reads.
+	 * A fold refusal is attributed to the transition that produced it, so a window holds exactly the
+	 * refusals whose transition time falls inside it; stored history refusals carry no transition time
+	 * and are counted apart as `unattributed`, never placed in a window by guess. The agreement leg is
+	 * the present view — agreement is a state of the stores now, not a fold — and is the same reading
+	 * `report` returns. Pure: a read never repairs, publishes or records.
+	 */
+	async windowReport(graphId: string, window: { since?: string; until?: string } = {}): Promise<GpcWindowReport> {
+		const history = await this.deps.history(graphId);
+		const folds = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions));
+		const inWindow = (wallTs: string): boolean => (window.since === undefined || wallTs >= window.since) && (window.until === undefined || wallTs <= window.until);
+		const byTime = new Map(history.transitions.map((transition) => [transition.key, transition.wall_ts]));
+		const byCode: Record<string, number> = {};
+		const perNode = new Map<string, { total: number; by_code: Record<string, number> }>();
+		let total = 0;
+		for (const fold of folds.values()) {
+			for (const refusal of fold.refusals) {
+				const wallTs = byTime.get(refusal.key);
+				if (wallTs === undefined || !inWindow(wallTs)) continue;
+				total += 1;
+				byCode[refusal.code] = (byCode[refusal.code] ?? 0) + 1;
+				const node = perNode.get(fold.node_id) ?? { total: 0, by_code: {} };
+				node.total += 1;
+				node.by_code[refusal.code] = (node.by_code[refusal.code] ?? 0) + 1;
+				perNode.set(fold.node_id, node);
+			}
+		}
+		const present = await this.report(graphId);
+		const nodesByAgreement: Record<GpcAgreement, number> = { agreed: 0, lagging: 0, diverged: 0, unavailable: 0 };
+		for (const node of present.nodes) nodesByAgreement[node.agreement] = (nodesByAgreement[node.agreement] ?? 0) + 1;
+		return {
+			graph_id: graphId,
+			mode: this.deps.mode,
+			window: { since: window.since ?? null, until: window.until ?? null },
+			truncated: history.truncated,
+			transitions_in_window: history.transitions.filter((transition) => inWindow(transition.wall_ts)).length,
+			refusals: {
+				total,
+				by_code: byCode,
+				by_node: [...perNode.entries()].map(([node_id, counts]) => ({ node_id, total: counts.total, by_code: counts.by_code })).sort((a, b) => a.node_id.localeCompare(b.node_id)),
+				unattributed: (history.refusals ?? []).length,
+			},
+			agreement: present.agreement,
+			nodes_by_agreement: nodesByAgreement,
+			nodes: present.nodes.map((node) => ({ node_id: node.node_id, state: node.state, ledger: node.ledger, flow: node.flow, agreement: node.agreement })),
+		};
+	}
+
+	/**
+	 * The node a stored event produced, where the graph's own record says so (GAP-T05): a node one of
+	 * whose transitions cites the event as a receipt, where the receipt resolves for this graph (the
+	 * event is a stored event of the graph and not itself a transition — the `resolveEvidence` rule).
+	 * Null when no node's record cites it: an uncited event has no producing node the continuum can name.
+	 */
+	async attributeEvent(graphId: string, eventId: string): Promise<GpcAttribution | null> {
+		const history = await this.deps.history(graphId);
+		const ref = `event:${eventId}`;
+		const resolved = await this.resolve(graphId, history.transitions);
+		if (!resolved.has(ref)) return null;
+		const folds = foldGraph(graphId, history.transitions, resolved);
+		for (const transition of history.transitions) {
+			if (!transition.evidence_refs.includes(ref)) continue;
+			const fold = folds.get(transition.node_id);
+			if (fold !== undefined) return { node_id: transition.node_id, state: fold.state, via: "evidence" };
+		}
+		return null;
 	}
 }

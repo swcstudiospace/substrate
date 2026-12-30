@@ -293,6 +293,7 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	memory_brief: "read",
 	memory_search: "read",
 	memory_recall: "read",
+	recall_phase_scoped: "read",
 	memory_pending: "read",
 	memory_verify: "read",
 	memory_receipt_verify: "read",
@@ -504,6 +505,7 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	graph_resume: "read",
 	// phase-F21:end
 	graph_continuum: "read",
+	graph_continuum_report: "read",
 	// phase-F22:begin
 	fsm_contract_publish: "write",
 	fsm_contract_status: "read",
@@ -570,6 +572,7 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	next_action: "read",
 	mesh_describe: "read",
 	memory_space_describe: "read",
+	registered_clients_describe: "read",
 	dataplane_describe: "read",
 	dataplane_get: "read",
 	dataplane_query: "write",

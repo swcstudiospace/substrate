@@ -57,6 +57,7 @@ import { ConformanceError } from "./loop-conformance.ts";
 import { BANK_EDGE_KINDS, MAX_BANK_NAME } from "./memory-banks.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
 import { describeMemorySpacesFromEnv, spaceRegistry } from "./memory-space-registry.ts";
+import { clientRegistry, describeClients } from "./client-registry.ts";
 import { ingestThroughRag, queryLightragThroughRag, searchThroughRag } from "./rag-flow.ts";
 import { ragMachine, withLightragNotice } from "./rag-machine.ts";
 import { reservedEmitRefusal } from "./reserved-actions.ts";
@@ -641,6 +642,32 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				return json(export_provenance === true ? { ...answer, provenance_export: exportRecallProvenance(answer.items.map((item) => ({ plane: item.plane, id: item.id, text: item.text }))) } : answer);
 			}
 			return json(withProvenanceExport(await substrate.recallWithAnchorProof({ query, session_id }, callerSurface, repo), export_provenance === true));
+		},
+	);
+
+	server.registerTool(
+		"recall_phase_scoped",
+		{
+			title: "Recall memories, scoped to a continuum phase",
+			description:
+				"GAP-T05: memory_recall's path, with each hit attributed to the Graph Phase Continuum node that produced it where the record carries the attribution — hit → index entry → its source_event → the graph that event belongs to → the node the event names, or the node whose transition cites the event as a receipt that resolves — " +
+				"and the hits filtered to one phase: `landed` by default; `proposed`, `active`, `gated` or `held` keep only hits attributed to a node in that phase; `any` keeps every hit, with unattributed hits marked `attribution: null`. When the continuum, the index or the ledger is not wired, every hit is unattributed and the reply says why (`attribution: unavailable`); the recall itself never fails for attribution. Read-only and fail-open like memory_recall.",
+			inputSchema: {
+				query: z.string().describe("What to recall, in your words."),
+				repo: z
+					.string()
+					.optional()
+					.describe("owner/name of the repo you are working in. Agent-scope memories come back only when written for this repo; without it, none do"),
+				phase: z.enum(["proposed", "active", "gated", "held", "landed", "any"]).optional().describe("The continuum phase to keep. Default landed."),
+				session_id: z.string().optional().describe("your own session id: with the context window on, the hits are also added to that session's window"),
+			},
+			annotations: { readOnlyHint: true },
+		},
+		async ({ query, repo, phase, session_id }) => {
+			const memoryScope = await substrate.scopedRepoRefusal("recall_phase_scoped", callerSurface, repo ?? null, true);
+			if (memoryScope !== null) return { ...json(memoryScope.body), isError: true };
+			const reply = await substrate.recallPhaseScoped({ query, session_id, phase }, callerSurface, repo);
+			return reply.ok === true ? json(reply) : { ...json(reply), isError: true };
 		},
 	);
 
@@ -4224,6 +4251,23 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		},
 	);
 
+	server.registerTool(
+		"graph_continuum_report",
+		{
+			title: "A graph's continuum refusals and agreement over a window",
+			description:
+				"GAP-T04, the enforce-readiness view for ADR 0028: for one graph, the fold's refusal counts by code and per node over a caller-named window (`since`/`until`, ISO 8601 instants; either bound may be omitted), " +
+				"plus the ledger/flow agreement state from the present view — the readings the SUBSTRATE_GPC=enforce decision is made from. A refusal is counted in the window of the transition that produced it; stored history refusals carry no transition time and are counted apart as `unattributed`, never placed in a window by guess. " +
+				"Answers `continuum.disabled` while SUBSTRATE_GPC is off. A read: it records, publishes, exports and alerts nothing.",
+			inputSchema: { graph_id: z.string(), since: z.string().optional().describe("An ISO 8601 instant: count only refusals whose transition time is at or after it."), until: z.string().optional().describe("An ISO 8601 instant: count only refusals whose transition time is at or before it.") },
+			annotations: { readOnlyHint: true, idempotentHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.graphContinuumReport(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
 	// phase-F22:begin
 	server.registerTool(
 		"fsm_contract_publish",
@@ -5302,6 +5346,25 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			annotations: { readOnlyHint: true },
 		},
 		async ({ product }) => json({ ok: true, products: DATA_PRODUCTS.filter((entry) => product === undefined || entry.id === product) }),
+	);
+
+
+	server.registerTool(
+		"registered_clients_describe",
+		{
+			title: "Describe the client registry",
+			description:
+				"GAP-T06: every client registered in infra/identity/clients.json — id, surface and state verbatim, plus its evidence line and delivery kind — with counts over the whole file by state, and an optional exact `state` filter. " +
+				"The /metrics client read serves only live surfaces; this serves the registry as registered, including not-installed and dormant clients, because the gap between the two is exactly what an operator audit needs. " +
+				"A read of the registry file: it installs, activates and delivers nothing. Answers an error when the registry file cannot be read — an unreadable registry is never reported as an empty one.",
+			inputSchema: { state: z.string().optional().describe("Only the clients in this state, verbatim (e.g. live, not-installed, dormant:24). Omit for every client.") },
+			annotations: { readOnlyHint: true, idempotentHint: true },
+		},
+		async ({ state }) => {
+			const registry = clientRegistry();
+			if (registry === null) return { ...json({ ok: false, error: "client-registry.unavailable", problem: "infra/identity/clients.json could not be read or parsed" }), isError: true };
+			return json({ ok: true, ...describeClients(registry, state) });
+		},
 	);
 
 	server.registerTool(
