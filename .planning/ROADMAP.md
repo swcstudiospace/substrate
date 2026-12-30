@@ -28,7 +28,7 @@
 - 🚧 **v1.20 Huddle Continuum and operator programme (Phases 139–144 plus unnumbered programme items, opened 2026-12-24)**: in progress; nothing is verified or complete. Huddle plan: [milestones/v1.20-huddle-continuum.md](milestones/v1.20-huddle-continuum.md). See "v1.20" below.
 - 🚧 **v1.21 New-host parity (Phases 145–151, opened 2026-12-27)**: status line, plane health, live steering and deploy safety after the host migration. Plan and Linear map: [milestones/v1.21-host-parity.md](milestones/v1.21-host-parity.md).
 - 🚧 **v1.23 Continuum data plane v2 (Phases 156–166, opened 2026-12-28)**: tool-call receipts, three-level memory banks, context windows, hypertables, statecharts, live state, lakehouse and the 400-feature catalogue. All eleven phases are built (gap closure 2026-12-29); every VERIFICATION reads `human_needed` on owner steps, so the milestone is not complete. Plan: [milestones/v1.23-continuum-dataplane.md](milestones/v1.23-continuum-dataplane.md).
-- 🚧 **v1.24 Consolidated data mesh (Phases 167–171, opened 2026-12-29)**: ClickHouse and Redpanda tuning with a memory-fabric Superset dashboard, tool-call telemetry, `context_peek`, presence work boards with drift steering, tool nudges, dataset ownership and v1.23 debt. All five phases are built; every VERIFICATION reads `human_needed` on owner steps. Plan: [milestones/v1.24-consolidated-data-mesh.md](milestones/v1.24-consolidated-data-mesh.md).
+- 🚧 **v1.24 Consolidated data mesh (Phases 167–171, opened 2026-12-29)**: ClickHouse and Redpanda tuning with a memory-fabric Superset dashboard, tool-call telemetry, `context_peek`, presence work boards with drift steering, tool nudges, dataset ownership and v1.23 debt. All five phases are built; 170 and 171 passed live, 167-169 read `human_needed` on owner steps. Plan: [milestones/v1.24-consolidated-data-mesh.md](milestones/v1.24-consolidated-data-mesh.md).
 
 <details>
 <summary>⚠️ v1.0 build plan (Phases 0-6, with 0.5) — CLOSED 2026-10-01 with known gaps</summary>
@@ -1836,4 +1836,4 @@ and applied live the same day; 170 passed, the others read `human_needed` on the
 | 168. Agent awareness | v1.24 | 1/1 | Built (#680); human_needed 4/4 | - |
 | 169. Tool nudges into sessions | v1.24 | 1/1 | Built (#680); human_needed 4/4 | - |
 | 170. Data mesh registry and Continuum rules | v1.24 | 1/1 | Built (#680); passed 2/2, live | 2026-12-29 |
-| 171. Backlog debt from v1.23 | v1.24 | 1/1 | Built (#680); human_needed 3/3 | - |
+| 171. Backlog debt from v1.23 | v1.24 | 1/1 | Built (#680); passed 3/3, live | 2026-12-30 |
