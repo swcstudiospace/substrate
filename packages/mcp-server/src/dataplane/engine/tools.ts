@@ -6,6 +6,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { json } from "../../mcp-attribution.ts";
 import { SURFACES, type Surface } from "../../types.ts";
+import type { FeatureSurface } from "../catalogue/spec.ts";
 import type { FeatureEngine } from "./engine.ts";
 import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_CHARS, MAX_SEARCH_LIMIT } from "./search.ts";
 import type { Actor, Refusal } from "./types.ts";
@@ -20,6 +21,39 @@ function reply(outcome: { readonly ok: boolean } | Refusal) {
 	return outcome.ok ? json(outcome) : { ...json(outcome), isError: true };
 }
 
+interface Recipe {
+	/** Every data plane surface the recipe calls: it is told only where all of them run. */
+	readonly surfaces: readonly FeatureSurface[];
+	readonly text: string;
+}
+
+const RECIPES: readonly Recipe[] = [
+	{
+		surfaces: ["swarm"],
+		text: 'Claim files before shared edits: CF-SWARM-20 create {taskId, sessionId, host, repo: "owner/name", regions: [{pathPrefix, mode: "write"}], ttlSeconds}; state held: edit, then action release; contended (data.blockedBy names who): do not edit.',
+	},
+	{
+		surfaces: ["core"],
+		text: "Hand off work: CF-CORE-16 create {runId, packetDigest (sha256), repo, toRole, members, artefacts: [{path, commit}]}; the receiver runs claim {sessionId, role}, then accept {sessionId}.",
+	},
+	{ surfaces: ["operations"], text: "Before a deploy: query CF-OPERATIONS-05 check {tag} (frozen?) and CF-OPERATIONS-01 current {host}." },
+	{ surfaces: ["ultrathink"], text: "Test evidence for a plan criterion: CF-ULTRATHINK-15 create {planSessionId, criterion, repo}, claim {receipts, sessionId}; another surface runs prove." },
+	{ surfaces: ["ultrathink"], text: "Review findings: CF-ULTRATHINK-13 create {reviewId, findingKey, severity, author, path, startLine, endLine, repo}; the author runs dispute {rebuttal}, or fix after committing." },
+];
+
+const BUDGET_RECIPE: Recipe = { surfaces: ["core"], text: "Token budget: loop_budget_set {graph_id, max_tokens}, then CF-CORE-14 create {runId, ordinal, poolKey: graph_id, tokens}; settle {used}." };
+
+/** The MCP server's `instructions`: what the data plane is for, and the calls of the common agent moments. */
+export function dataplaneInstructions(engine: Pick<FeatureEngine, "runs">, loopBudget: boolean): string {
+	const recipes = (loopBudget ? [...RECIPES, BUDGET_RECIPE] : RECIPES).filter((recipe) => recipe.surfaces.every((surface) => engine.runs(surface)));
+	return [
+		"The data plane holds shared records other agents see: claims, handoffs, evidence, budgets, reviews. Before hand-building a tracker or lock file, call dataplane_describe {search: \"what you want to do\"}; you_can says what you may do. " +
+			"dataplane_act creates (action \"create\") and moves records, dataplane_query asks, dataplane_get reads. Decisions and facts go to memory_write/memory_search, not here. " +
+			"Some features react to events you record with events_emit (observed_events in dataplane_describe).",
+		...recipes.map((recipe) => `- ${recipe.text}`),
+	].join("\n");
+}
+
 export function registerDataplaneTools(server: McpServer, engine: FeatureEngine, caller: { readonly surface: Surface | null; readonly isOperator: boolean }): void {
 	const actor: Actor | null = caller.surface === null ? null : { surface: caller.surface, isOperator: caller.isOperator, isServer: false };
 
@@ -28,7 +62,9 @@ export function registerDataplaneTools(server: McpServer, engine: FeatureEngine,
 		{
 			title: "Describe data plane features",
 			description:
-				"The Continuum data plane features (ADR 0033). To find one, pass `search` with what you want to do in plain words: it answers the best matches with their actions and queries. " +
+				"Shared data plane records that agents coordinate through: file claims, handoffs, deploy checks, test evidence, review findings, token budgets and many more. " +
+				"Use it before hand-building a tracker, checklist or lock file, and when you need to know what other agents hold. " +
+				"To find a feature, pass `search` with what you want to do in plain words: it answers the best matches with their actions and queries, and `you_can` says which of them you may call. " +
 				"With `feature`: its states and, for create and every action and query, the role that may call it and the input's JSON Schema. " +
 				"Without either: every feature's id, name, actions and queries (large; narrow by `surface`).",
 			inputSchema: {
@@ -39,7 +75,7 @@ export function registerDataplaneTools(server: McpServer, engine: FeatureEngine,
 			},
 			annotations: { readOnlyHint: true },
 		},
-		async ({ feature, search, limit, surface }) => reply(engine.describe(feature, surface, search === undefined ? undefined : { text: search, limit })),
+		async ({ feature, search, limit, surface }) => reply(engine.describe(feature, surface, search === undefined ? undefined : { text: search, limit, actor })),
 	);
 	server.registerTool(
 		"dataplane_get",

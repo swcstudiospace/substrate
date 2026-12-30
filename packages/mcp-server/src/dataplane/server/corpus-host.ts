@@ -1,6 +1,7 @@
 /** The server side of the corpus features (`Substrate.corpusHost()`): the manifest, the docs plane and its telemetry. */
 import type { SQL } from "bun";
 import { createHash } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { corpusDocumentName } from "@substrate/corpus";
 import { withCorpusLock } from "../../corpus/ingest.ts";
@@ -8,12 +9,37 @@ import type { GapRow, ReflectStore } from "../../corpus/reflect-store.ts";
 import { type CorpusStore, type ManifestRow, toManifestRow } from "../../corpus/store.ts";
 import type { LightragBulkPlane } from "../../planes/lightrag-bulk.ts";
 import type { TeiClient } from "../../planes/tei.ts";
+import { scopeRepoId } from "../../event.ts";
+import { gitOriginUrl } from "../../planning/checkout.ts";
 import type { Surface } from "../../types.ts";
 import type { CorpusHost } from "../features/corpus/host.ts";
 
 /** Gap aggregates cover the last week of retrievals, at most this many queries. */
 const GAP_DAYS = 7;
 const GAP_LIMIT = 500;
+const GIT_READ_TIMEOUT_MS = 5000;
+const COMMIT_RE = /^[0-9a-f]{7,64}$/;
+const SLUG_RE = /[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
+
+/**
+ * What `git cat-file` answers from a repository's own objects, or null. Never fetches: a blobless mirror answers only
+ * for blobs it already holds, so a server request never reaches the network.
+ */
+async function gitCatFile(directory: string, what: "-s" | "blob", spec: string): Promise<Uint8Array | null> {
+	const env: Record<string, string> = { GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" };
+	for (const name of ["PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"]) {
+		const value = process.env[name];
+		if (value !== undefined) env[name] = value;
+	}
+	try {
+		const proc = Bun.spawn(["git", "cat-file", what, spec], { cwd: directory, env, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: GIT_READ_TIMEOUT_MS, killSignal: "SIGKILL" });
+		const [bytes, code] = await Promise.all([new Response(proc.stdout).bytes(), proc.exited]);
+		return code === 0 ? bytes : null;
+	} catch {
+		// No git, or the directory is gone.
+		return null;
+	}
+}
 
 export interface CorpusHostDeps {
 	readonly store: CorpusStore;
@@ -23,6 +49,10 @@ export interface CorpusHostDeps {
 	readonly indexBackend: boolean;
 	/** The registered checkout directories of a repository on this host: the text source for a backend that returns none. */
 	checkouts(repo: string): readonly string[];
+	/** `SUBSTRATE_PLANNING_ROOTS`: checkouts of any repository, matched to a row by their origin. */
+	readonly planningRoots: readonly string[];
+	/** The corpus watcher's bare mirrors, one directory per origin. */
+	readonly mirrorDir: string;
 	docsHolds(documentId: string): boolean | Promise<boolean>;
 	probe: CorpusHost["probe"];
 	/** The manifest changed here: drop the caches built on it. */
@@ -39,13 +69,61 @@ export interface CorpusHostDeps {
 
 export function createCorpusHost(deps: CorpusHostDeps): CorpusHost {
 	const { store, plane, sql } = deps;
-	/** A checkout's file, only while it still holds exactly the indexed bytes. */
+	const origins = new Map<string, Promise<string>>();
+	const originOf = (directory: string): Promise<string> => {
+		let origin = origins.get(directory);
+		if (origin === undefined) {
+			origin = gitOriginUrl(directory).then((asked) => {
+				const slug = asked.kind === "value" ? SLUG_RE.exec(asked.url) : null;
+				// Asked again next time: a root probed before its clone exists has no origin yet.
+				if (slug === null) origins.delete(directory);
+				return slug === null ? "" : scopeRepoId(`${slug[1]}/${slug[2]}`);
+			});
+			origins.set(directory, origin);
+		}
+		return origin;
+	};
+	/** The planning roots and corpus mirrors whose origin is this repository. */
+	const knownClones = async (repo: string): Promise<string[]> => {
+		const wanted = scopeRepoId(repo);
+		if (wanted === "") return [];
+		// No mirror directory until the watcher has made one.
+		const entries = await readdir(deps.mirrorDir, { withFileTypes: true }).catch(() => []);
+		const mirrors = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && !entry.name.includes(".partial-")).map((entry) => join(deps.mirrorDir, entry.name));
+		const candidates = [...deps.planningRoots, ...mirrors];
+		const found = await Promise.all(candidates.map(originOf));
+		return candidates.filter((_, index) => found[index] === wanted);
+	};
+	/** The row's text, only when these are exactly the indexed bytes. */
+	const exactText = (row: ManifestRow, bytes: Uint8Array): string | null =>
+		bytes.length === row.bytes && createHash("sha256").update(bytes).digest("hex") === row.sha256 ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes) : null;
+	/**
+	 * The indexed bytes from a clone on this host: a working file, else the object at the row's commit (a checkout that has
+	 * since moved on, or a bare mirror).
+	 */
 	const checkoutText = async (row: ManifestRow): Promise<string | null> => {
-		for (const directory of deps.checkouts(row.repo)) {
+		const registered = deps.checkouts(row.repo);
+		const workingText = async (directory: string): Promise<string | null> => {
 			const file = Bun.file(join(directory, row.path));
-			if (!(await file.exists()) || file.size !== row.bytes) continue;
-			const bytes = await file.bytes();
-			if (createHash("sha256").update(bytes).digest("hex") === row.sha256) return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+			return (await file.exists()) && file.size === row.bytes ? exactText(row, await file.bytes()) : null;
+		};
+		for (const directory of registered) {
+			const text = await workingText(directory);
+			if (text !== null) return text;
+		}
+		const clones = await knownClones(row.repo);
+		for (const directory of clones) {
+			const text = await workingText(directory);
+			if (text !== null) return text;
+		}
+		const spec = `${row.commit !== null && COMMIT_RE.test(row.commit) ? row.commit : "HEAD"}:${row.path}`;
+		for (const directory of new Set([...registered, ...clones])) {
+			// The size first: a file that has since grown large is never read into memory.
+			const size = await gitCatFile(directory, "-s", spec);
+			if (size === null || Number(new TextDecoder().decode(size).trim()) !== row.bytes) continue;
+			const bytes = await gitCatFile(directory, "blob", spec);
+			const text = bytes === null ? null : exactText(row, bytes);
+			if (text !== null) return text;
 		}
 		return null;
 	};

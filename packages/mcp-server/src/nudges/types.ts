@@ -25,14 +25,14 @@ export interface NudgePeer {
 }
 
 export interface NudgeSignals {
-	/** The caller's own session and repo, used to fill nudge arguments. */
-	readonly sessionId?: string | undefined;
 	/** The session's live-steering `ls_` handle, when known; `steering_list` needs it, not the host session id. */
 	readonly steeringSessionId?: string | undefined;
 	readonly repo?: string | undefined;
 	readonly unreadNotices: number;
 	readonly openHandoffs: readonly { readonly graph_id: string }[];
 	readonly peers: readonly NudgePeer[];
+	/** This process serves CF-SWARM-20, so a file claim can be proposed. */
+	readonly regionClaims: boolean;
 	readonly hasWorkBoard: boolean;
 	readonly recalledRecently: boolean;
 	readonly driftingItem?: { readonly id: string; readonly text: string } | undefined;
@@ -42,7 +42,7 @@ export interface NudgeSignals {
 	readonly sessionGoal?: string | undefined;
 }
 
-export type NudgeTool = "steering_list" | "presence_publish" | "context_peek" | "coord_handoff_list" | "memory_recall" | "memory_brief";
+export type NudgeTool = "steering_list" | "presence_who" | "context_peek" | "coord_handoff_list" | "memory_recall" | "memory_brief" | "dataplane_act";
 
 export interface Nudge {
 	readonly id: string;

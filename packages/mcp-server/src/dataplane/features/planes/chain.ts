@@ -3,15 +3,16 @@ import { z } from "zod";
 import type { VerifyVerdict } from "../../../service.ts";
 import { action, creation, feature, type FeatureDeps, type FeatureModule, type FeatureRecord, type ServerContext, walkRecords } from "../../engine/types.ts";
 import type { ChainVerification, ChainVerificationRound } from "../../catalogue/planes.ts";
-import { rotation } from "../rotation.ts";
+import { budgetedRotation, deadline } from "../rotation.ts";
 import { appendServer, eachIsolated, sha, stored } from "./shared.ts";
 
 export const CHAIN = "CF-PLANES-07";
 export const CHAINS_PER_RUN = 20;
 /** Past this a run starts no further verification, so it ends within the engine's sweep slot. */
 export const VERIFY_BUDGET_MS = 30_000;
-/** Settled records asked per run whether they came due; each may read the ledger. */
+/** Settled records asked per run whether they came due, and how long that may take: each may read the ledger. */
 const DUE_CHECKS_PER_RUN = 100;
+const DUE_BUDGET_MS = 10_000;
 const RECHECK_MS = 24 * 3_600_000;
 const RETRY_MS = 15 * 60_000;
 export const GRAPHS_PER_RUN = 500;
@@ -56,7 +57,7 @@ async function verify(context: ServerContext, key: string, graphId: string): Pro
 	stored(await context.features.act(CHAIN, key, verdict.name, verdict.input));
 }
 
-const settled = rotation<ChainData>(CHAIN, { state: ["verified", "unprovable"] }, DUE_CHECKS_PER_RUN);
+const settled = budgetedRotation<ChainData>(CHAIN, { state: ["verified", "unprovable"] }, DUE_CHECKS_PER_RUN);
 /** The last graph id discovery read, per engine; a restart reads from the start. */
 const discoveredThrough = new WeakMap<FeatureDeps, string>();
 
@@ -179,7 +180,7 @@ export const chainModule: FeatureModule = feature<ChainData>({
 			const failures: unknown[] = [];
 			const isolated = (step: Promise<void>): Promise<void> => step.catch((cause: unknown) => void failures.push(cause));
 			await isolated(discover(context));
-			await isolated(eachIsolated(await settled(context), async (record) => {
+			await isolated(settled(context, deadline(context.deps, DUE_BUDGET_MS), async (record) => {
 				const name = record.state === "verified" ? "due" : "retry";
 				// A refusal only means it is not due yet.
 				const outcome = await context.features.act(CHAIN, record.key, name);

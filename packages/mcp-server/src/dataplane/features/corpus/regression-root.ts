@@ -5,6 +5,7 @@ import type { ManifestLeaf } from "../../../corpus/store.ts";
 import type { SubstrateEvent } from "../../../types.ts";
 import type { CorpusRootAttempt, CorpusRootRecord, CorpusVersionRegression } from "../../catalogue/corpus.ts";
 import { action, creation, feature, query, walkLedger, walkRecords, writerOf, type FeatureModule, type FeatureRecord, type ServerContext } from "../../engine/types.ts";
+import { budgetedRotation, deadline } from "../rotation.ts";
 import { addSeconds, Empty, past, RepoName, Sha256Hex } from "../core/shared.ts";
 import { activeRow, hostOf, NO_CORPUS, operatorOnly, Path, short } from "./host.ts";
 
@@ -287,6 +288,17 @@ async function anchorOf(context: ServerContext, root: string) {
 	}
 }
 
+/** Unanchored, and its hour began long enough ago that it should have been. */
+function overdue(deps: Pick<ServerContext["deps"], "now">, anchor: Awaited<ReturnType<typeof anchorOf>>): boolean {
+	const hour = anchor?.status === "unanchored" ? anchor.hourStart : null;
+	return hour !== null && deps.now().getTime() - Date.parse(hour) > ANCHOR_LAG_MS;
+}
+
+/** Proofs looked at per run, and how long their ledger and anchor reads may take. */
+const PROOFS_PER_RUN = 32;
+const PROOF_BUDGET_MS = 25_000;
+const openProofs = budgetedRotation<ProofData>(PROOF, { state: ["computed", "committed", "unanchored"] }, PROOFS_PER_RUN);
+
 const anchorAction = (to: "anchored" | "unanchored", from: readonly string[]) =>
 	action<ProofData, Record<string, never>>({
 		from,
@@ -296,8 +308,7 @@ const anchorAction = (to: "anchored" | "unanchored", from: readonly string[]) =>
 		async guard(context) {
 			const anchor = await anchorOf(context, context.record.data.corpusRoot);
 			if (to === "anchored") return anchor?.status === "anchored" ? null : "the anchor verifier does not report the hour anchored";
-			const hour = anchor?.status === "unanchored" ? anchor.hourStart : null;
-			return hour !== null && context.deps.now().getTime() - Date.parse(hour) > ANCHOR_LAG_MS ? null : "the hour is still within the anchor lag";
+			return overdue(context.deps, anchor) ? null : "the hour is still within the anchor lag";
 		},
 		...(to === "anchored" ? { event: "corpus.proof.anchored" } : {}),
 	});
@@ -386,10 +397,23 @@ const proof = feature<ProofData>({
 					}
 				}
 			}
-			for await (const record of walkRecords<ProofData>(context, PROOF, { state: ["computed", "committed", "unanchored"] })) {
-				if (record.state === "computed") await context.features.act(PROOF, record.key, "commit", {});
-				else if (!(await context.features.act(PROOF, record.key, "anchor", {})).ok && record.state === "committed") await context.features.act(PROOF, record.key, "miss", {});
-			}
+			// The proofs of one manifest share its corpus root: one verification answers for all of them.
+			const statuses = new Map<string, ReturnType<typeof anchorOf>>();
+			await openProofs(context, deadline(context.deps, PROOF_BUDGET_MS), async (record) => {
+				if (record.state === "computed") {
+					await context.features.act(PROOF, record.key, "commit", {});
+					return;
+				}
+				const root = record.data.corpusRoot;
+				let status = statuses.get(root);
+				if (status === undefined) {
+					status = anchorOf(context, root);
+					statuses.set(root, status);
+				}
+				const anchor = await status;
+				if (anchor?.status === "anchored") await context.features.act(PROOF, record.key, "anchor", {});
+				else if (record.state === "committed" && overdue(context.deps, anchor)) await context.features.act(PROOF, record.key, "miss", {});
+			});
 		},
 	},
 });

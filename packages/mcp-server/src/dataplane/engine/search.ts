@@ -23,11 +23,14 @@ export interface SearchableFeature {
 	readonly problem: string;
 	readonly actions: readonly string[];
 	readonly queries: readonly string[];
+	/** What an agent about to use it would say it wants to do. */
+	readonly when?: readonly string[] | undefined;
 }
 
 /** Where a word can be found, and what finding it there is worth: the strongest field counts, once. */
 const FIELDS: readonly { readonly weight: number; readonly text: (feature: SearchableFeature) => string }[] = [
 	{ weight: 6, text: (feature) => feature.name },
+	{ weight: 5, text: (feature) => feature.when?.join(" ") ?? "" },
 	{ weight: 4, text: (feature) => [...feature.actions, ...feature.queries].join(" ") },
 	{ weight: 3, text: (feature) => feature.surface },
 	{ weight: 1.5, text: (feature) => feature.problem },
@@ -40,6 +43,9 @@ const STOPWORDS: ReadonlySet<string> = new Set(
 
 /** A feature id as a question may name it, after upper-casing. */
 const FEATURE_ID = /\bCF-[A-Z]+-\d+\b/g;
+
+/** What each word shared with one intent phrase adds, on top of the words' own worth. */
+const PHRASE_WEIGHT = 6;
 
 /** A shorter word than this matches only itself: a prefix of it would match too much. */
 const MIN_PREFIX_CHARS = 4;
@@ -92,14 +98,16 @@ interface Indexed<F> {
 	readonly feature: F;
 	/** Each word of the feature, with the weight of the strongest field holding it. */
 	readonly words: ReadonlyMap<string, number>;
+	/** The words of each intent phrase, apart. */
+	readonly phrases: readonly ReadonlySet<string>[];
 }
 
 export interface SearchIndex<F extends SearchableFeature> {
 	/**
 	 * The features matching `text`, best first; `among` narrows what is ranked. A feature id in the text puts that feature
-	 * first. `matched` counts every feature that matched, not only those returned.
+	 * first. `matched` counts every feature that matched, not only those returned. `share` scales a feature's score.
 	 */
-	search(text: string, limit: number, among?: (feature: F) => boolean): { readonly matched: number; readonly features: readonly F[] };
+	search(text: string, limit: number, among?: (feature: F) => boolean, share?: (feature: F) => number): { readonly matched: number; readonly features: readonly F[] };
 }
 
 export function createSearchIndex<F extends SearchableFeature>(features: readonly F[]): SearchIndex<F> {
@@ -110,7 +118,7 @@ export function createSearchIndex<F extends SearchableFeature>(features: readonl
 				if ((words.get(word) ?? 0) < weight) words.set(word, weight);
 			}
 		}
-		return { feature, words };
+		return { feature, words, phrases: (feature.when ?? []).map((phrase) => new Set(searchTerms(phrase))) };
 	});
 	const frequency = new Map<string, number>();
 	for (const { words } of indexed) for (const word of words.keys()) frequency.set(word, (frequency.get(word) ?? 0) + 1);
@@ -126,13 +134,29 @@ export function createSearchIndex<F extends SearchableFeature>(features: readonl
 		return best;
 	};
 
+	/** The best single intent phrase: two shared words, or the whole of a one-word question. */
+	const phraseWorth = (phrases: Indexed<F>["phrases"], terms: readonly string[]): number => {
+		let best = 0;
+		for (const phrase of phrases) {
+			let shared = 0;
+			let total = 0;
+			for (const term of terms) {
+				if (!phrase.has(term)) continue;
+				shared += 1;
+				total += rarity(term);
+			}
+			if (shared >= Math.min(2, terms.length)) best = Math.max(best, total * PHRASE_WEIGHT * (shared / terms.length));
+		}
+		return best;
+	};
+
 	return {
-		search(text, limit, among) {
+		search(text, limit, among, share) {
 			const terms = searchTerms(text);
 			const joined = joinedTerms(text).filter((term) => !terms.includes(term));
 			const named = new Set(text.toUpperCase().match(FEATURE_ID));
 			const ranked: { readonly feature: F; readonly score: number }[] = [];
-			for (const { feature, words } of indexed) {
+			for (const { feature, words, phrases } of indexed) {
 				if (among !== undefined && !among(feature)) continue;
 				let total = 0;
 				let found = 0;
@@ -148,6 +172,7 @@ export function createSearchIndex<F extends SearchableFeature>(features: readonl
 					const exact = words.get(term);
 					if (exact !== undefined) score += exact * rarity(term);
 				}
+				if (score > 0) score = (score + phraseWorth(phrases, terms)) * (share?.(feature) ?? 1);
 				if (named.has(feature.id)) score = Number.MAX_SAFE_INTEGER;
 				if (score > 0) ranked.push({ feature, score });
 			}

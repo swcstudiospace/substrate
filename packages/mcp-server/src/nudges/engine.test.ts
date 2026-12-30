@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { regionLease } from "../dataplane/features/swarm/regions.ts";
 import { SERVED_TOOL_NAMES } from "../tool-names.ts";
 import { proposeNudges } from "./engine.ts";
 import { type NudgeSignals, parseNudgeMode } from "./types.ts";
 
-const QUIET: NudgeSignals = { sessionId: "s-1", repo: "o/r", unreadNotices: 0, openHandoffs: [], peers: [], hasWorkBoard: true, recalledRecently: true, andaCommitments: [], andaEntities: [] };
+const QUIET: NudgeSignals = { repo: "o/r", unreadNotices: 0, openHandoffs: [], peers: [], regionClaims: true, hasWorkBoard: true, recalledRecently: true, andaCommitments: [], andaEntities: [] };
 
 const BUSY: NudgeSignals = {
 	...QUIET,
@@ -28,7 +29,7 @@ describe("proposeNudges", () => {
 
 	test("ranks unread notices, drift, then an overlapping peer, and stops at three", () => {
 		const nudges = proposeNudges(BUSY, 10);
-		expect(nudges.map((n) => n.tool)).toEqual(["steering_list", "presence_publish", "context_peek"]);
+		expect(nudges.map((n) => n.tool)).toEqual(["steering_list", "presence_who", "context_peek"]);
 		expect(nudges[2]?.args).toEqual({ target_session_id: "p-2" });
 		expect(proposeNudges(BUSY, 1).map((n) => n.id)).toEqual(["steering-unread"]);
 	});
@@ -60,6 +61,22 @@ describe("proposeNudges", () => {
 		expect(nudges[0]?.why).toContain("(1 peer(s))");
 		expect(JSON.stringify(nudges)).not.toContain("evil.example");
 		expect(proposeNudges({ ...QUIET, peers: [{ surface: "omp", session_id: hostile, files: [] }] })).toEqual([]);
+	});
+
+	test("files shared with a peer propose a CF-SWARM-20 claim a plain surface may make", () => {
+		const nudges = proposeNudges({ ...QUIET, peers: [{ surface: "omp", session_id: "p-1", files: ["b.ts"] }, { surface: "codex", session_id: "p-2", files: ["a.ts", "b.ts"] }] });
+		const claim = nudges.find((n) => n.tool === "dataplane_act");
+		expect(claim?.args).toEqual({ feature: regionLease.id, action: "create" });
+		expect(claim?.why).toContain('shared: "a.ts", "b.ts"');
+		expect(regionLease.create.role).toBe("surface");
+	});
+
+	test("without the swarm features no claim is proposed", () => {
+		expect(proposeNudges({ ...QUIET, regionClaims: false, peers: [{ surface: "omp", session_id: "p-1", files: ["a.ts"] }] }).map((n) => n.tool)).toEqual(["context_peek"]);
+	});
+
+	test("a peer with no shared file proposes no claim", () => {
+		expect(proposeNudges({ ...QUIET, peers: [{ surface: "omp", session_id: "p-1", files: [] }] }).map((n) => n.tool)).toEqual(["context_peek"]);
 	});
 
 	test("a peer's file paths are quoted", () => {

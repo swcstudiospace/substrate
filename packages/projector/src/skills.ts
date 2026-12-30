@@ -501,7 +501,7 @@ export async function project(opts: ProjectOptions): Promise<ApplyResult> {
 		log: opts.stdout,
 		emitWarning: opts.emitWarning,
 	});
-	if (opts.fleet !== undefined) await reportFleet(opts.fleet, activeRoots(opts.roots).map(inventory), libraryNames(opts.libraryDir), orders, opts.libraryDir);
+	if (opts.fleet !== undefined) await reportFleet(opts.fleet, activeRoots(opts.roots).map(inventory), libraryNames(opts.libraryDir), orders, opts.libraryDir, `${opts.stateFile}.receipts`);
 	opts.stdout(`[projector] actions=${result.actions} warnings=${result.warnings}`);
 	if (result.actions === 0) opts.stdout(`[projector] already current (${activeRoots(opts.roots).map((r) => r.id).join(", ")})`);
 	return result;

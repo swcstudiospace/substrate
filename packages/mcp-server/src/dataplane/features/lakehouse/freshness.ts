@@ -5,8 +5,8 @@
 import { z } from "zod";
 import { AGGREGATE_VIEWS, mayReadDataset, OPERATOR_VIEWS } from "../../../superset/roles.ts";
 import type { FreshnessStamp } from "../../catalogue/lakehouse.ts";
-import { action, creation, feature, query, type FeatureDeps, type FeatureModule, type FeatureRecord } from "../../engine/types.ts";
-import { F, guarded, memo, NoInput, type Ports, quotedList, sourceNow, Unavailable } from "./shared.ts";
+import { action, creation, feature, query, QueryRefusal, type FeatureDeps, type FeatureModule, type FeatureRecord } from "../../engine/types.ts";
+import { F, guarded, memo, NoInput, type Ports, quotedList, sourceNow } from "./shared.ts";
 
 export interface FreshnessData extends FreshnessStamp {
 	readonly runId: string;
@@ -141,7 +141,7 @@ export function freshnessModules(ports: Ports): FeatureModule[] {
 					input: z.object({ view: z.string().max(64) }).strict(),
 					run: async (context) => {
 						const { view } = context.input;
-						if (!VIEWS.includes(view) || !(context.actor.isOperator || context.actor.isServer || mayReadDataset("substrate_aggregate", view))) throw new Unavailable(`${view} is not a view this caller may read`);
+						if (!VIEWS.includes(view) || !(context.actor.isOperator || context.actor.isServer || mayReadDataset("substrate_aggregate", view))) throw new QueryRefusal(`${view} is not a view this caller may read`, "dataplane.forbidden");
 						return stamp(context.deps, view);
 					},
 				}),

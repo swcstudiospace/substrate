@@ -2,7 +2,8 @@
  * The collectors' side of the data plane surface CF-COLLECTORS-01 to 17. Every call is fail-open: an unreachable or
  * switched-off data plane leaves each collector doing what it did before, and nothing here ever throws into a pass
  * for a server that did not answer. Moves go through `dataplane_act`; reports that repeat (checkpoints, snapshots,
- * attestations, brief deliveries) are ledger events the server reads.
+ * attestations, brief deliveries) are ledger events the server reads. A report repeats only when it says something
+ * new, or as often as the server needs to hear that nothing changed.
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -67,6 +68,18 @@ export function httpPlane(surface: string, env: Env = process.env): Plane | null
 export const collectorHost = (env: Env = process.env): string => (env.SUBSTRATE_HOST_ID?.trim() || hostname()).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 128) || "host";
 
 const sha256 = (text: string | Uint8Array): string => createHash("sha256").update(text).digest("hex");
+
+const reported = new WeakMap<Plane, Map<string, unknown>>();
+
+/** What this process last told the server through `plane`; a restart says it all once more. */
+function memory(plane: Plane): Map<string, unknown> {
+	let known = reported.get(plane);
+	if (known === undefined) {
+		known = new Map();
+		reported.set(plane, known);
+	}
+	return known;
+}
 
 /** The state of the record a create names, whether this call made it or replayed it. */
 const recordOf = (reply: Reply | null): Rec | null => (reply?.ok === true ? reply.record : null);
@@ -178,10 +191,47 @@ export async function restoreCheckpoint(plane: Plane, lease: SourceLease): Promi
 	return record.state === "restoring" ? (record.data["positions"] as Positions) : null;
 }
 
+/** Below the server's payload bound (16000 bytes), past which an event loses its whole payload, action included. */
+const REPORT_BYTES = 12_000;
+
+function parts(positions: Positions): Positions[] {
+	const made: Positions[] = [];
+	let part: Positions = {};
+	let bytes = 0;
+	for (const [source, position] of Object.entries(positions)) {
+		const size = Buffer.byteLength(source) + position.length + 8;
+		if (bytes > 0 && bytes + size > REPORT_BYTES) {
+			made.push(part);
+			part = {};
+			bytes = 0;
+		}
+		part[source] = position;
+		bytes += size;
+	}
+	made.push(part);
+	return made;
+}
+
 export async function mirrorCheckpoint(plane: Plane, lease: SourceLease, positions: Positions): Promise<void> {
-	const made = await plane.create("CF-COLLECTORS-03", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, generation: 1, positions });
-	// The report carries every later position; the first one is the record itself.
-	if (made?.ok === true && made.replayed) await plane.report("collector.checkpoint.report", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, positions });
+	const known = memory(plane);
+	const id = `checkpoint|${lease.host}|${lease.collector}`;
+	const last = known.get(id) as Positions | undefined;
+	const moved = last === undefined ? positions : Object.fromEntries(Object.entries(positions).filter(([source, position]) => last[source] !== position));
+	if (last === undefined) {
+		const made = await plane.create("CF-COLLECTORS-03", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, generation: 1, positions });
+		if (made?.ok !== true) return;
+		// The first positions are the record itself; the report carries every later one.
+		if (!made.replayed) {
+			known.set(id, { ...positions });
+			return;
+		}
+	} else if (Object.keys(moved).length === 0) return;
+	// All of it when it fits one event, so a restoring record sees every source; else what moved, in parts.
+	const all = parts(positions);
+	for (const part of all.length === 1 ? all : parts(moved)) {
+		if (!(await plane.report("collector.checkpoint.report", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, positions: part }))) return;
+	}
+	known.set(id, { ...positions });
 }
 
 // ── 05 open sessions ─────────────────────────────────────────────────────────
@@ -219,9 +269,14 @@ export interface FormatRule {
 	readonly expectedFields: readonly string[];
 }
 
+/** How often the further lines of an already reported format are counted to the server. */
+export const FORMAT_REPORT_MS = 3_600_000;
+
 /** Counts what a pass could not read as expected, and applies the operator's rules. Field names only, never values. */
 export class FormatDrift {
 	private readonly seen = new Map<string, { rawType: string; problem: DriftProblem; fieldNames: Set<string>; occurrences: number }>();
+	/** When each format was last counted to the server. */
+	private readonly sentAt = new Map<string, number>();
 	private readonly handled = new Map<string, { rule: FormatRule; lines: number; fields: Set<string> }>();
 	private rules = new Map<string, FormatRule>();
 	/** Lines a drop rule removed, over the life of the process. */
@@ -250,12 +305,21 @@ export class FormatDrift {
 	}
 
 	/** Sends the counts and fetches the current rules. Best effort: it never holds back a pass. */
-	async flush(plane: Plane): Promise<void> {
+	async flush(plane: Plane, now: number = Date.now()): Promise<void> {
 		for (const [id, entry] of this.seen) {
-			const made = await plane.create("CF-COLLECTORS-15", { collector: this.collector, rawType: entry.rawType.slice(0, 100), problem: entry.problem, fieldNames: [...entry.fieldNames].slice(0, 100), occurrences: entry.occurrences });
-			if (made === null) continue;
-			// The record holds the first count; later passes add theirs as reports.
-			if (made.ok && made.replayed) await plane.report("collector.format.seen", { collector: this.collector, rawType: entry.rawType.slice(0, 100), problem: entry.problem, occurrences: entry.occurrences });
+			const last = this.sentAt.get(id);
+			if (last !== undefined && now - last < FORMAT_REPORT_MS) continue;
+			const counted = { collector: this.collector, rawType: entry.rawType.slice(0, 100), problem: entry.problem, occurrences: entry.occurrences };
+			if (last === undefined) {
+				const made = await plane.create("CF-COLLECTORS-15", { ...counted, fieldNames: [...entry.fieldNames].slice(0, 100) });
+				if (made === null) continue;
+				// The record holds the first count; a record that was already there gets it as a report.
+				if (made.ok && made.replayed && !(await plane.report("collector.format.seen", counted))) continue;
+				if (made.ok) this.sentAt.set(id, now);
+			} else {
+				if (!(await plane.report("collector.format.seen", counted))) continue;
+				this.sentAt.set(id, now);
+			}
 			this.seen.delete(id);
 		}
 		for (const [rawType, { rule, lines, fields }] of this.handled) {
@@ -350,8 +414,12 @@ export function installedContent(hook: InstalledHook, content: string): string {
 	return baked === undefined || baked === "" ? content : content.replaceAll(baked, "__SUBSTRATE_COLLECTORS_SRC__");
 }
 
+/** An unchanged hook is attested again this often; the server calls one unheard for a day silent. */
+export const HOOK_HEARTBEAT_MS = 6 * 3_600_000;
+
 /** Attests each installed hook file that exists; the server computes what it should be. */
-export async function attestHooks(plane: Plane, host: string, installs: readonly { hook: InstalledHook; target: string }[]): Promise<void> {
+export async function attestHooks(plane: Plane, host: string, installs: readonly { hook: InstalledHook; target: string }[], now: number = Date.now()): Promise<void> {
+	const known = memory(plane);
 	for (const { hook, target } of installs) {
 		let content: string;
 		try {
@@ -360,8 +428,15 @@ export async function attestHooks(plane: Plane, host: string, installs: readonly
 			continue;
 		}
 		const attestation = { host, hook, target, installedSha256: sha256(installedContent(hook, content)) };
-		const made = await plane.create("CF-COLLECTORS-16", attestation);
-		if (made?.ok === true && made.replayed) await plane.report("collector.hook.attested", attestation);
+		const id = `hook|${host}|${hook}|${target}`;
+		const last = known.get(id) as { sha: string; at: number } | undefined;
+		if (last !== undefined && last.sha === attestation.installedSha256 && now - last.at < HOOK_HEARTBEAT_MS) continue;
+		if (last === undefined) {
+			const made = await plane.create("CF-COLLECTORS-16", attestation);
+			if (made?.ok !== true) continue;
+			if (made.replayed && !(await plane.report("collector.hook.attested", attestation))) continue;
+		} else if (!(await plane.report("collector.hook.attested", attestation))) continue;
+		known.set(id, { sha: attestation.installedSha256, at: now });
 	}
 }
 
@@ -377,10 +452,29 @@ export interface BriefOutcome {
 	readonly missing?: boolean;
 }
 
+/** An unchanged brief is reported again this often; the server calls one older than an hour stale. */
+export const BRIEF_HEARTBEAT_MS = 900_000;
+
 export async function reportBrief(plane: Plane, outcome: BriefOutcome): Promise<void> {
-	const { missing: _missing, ...input } = outcome;
-	const made = outcome.failure === null && outcome.missing !== true ? await plane.create("CF-COLLECTORS-17", input) : null;
-	if (made === null || (made.ok && made.replayed)) await plane.report("collector.brief.delivered", { ...outcome });
+	const { missing, ...input } = outcome;
+	const known = memory(plane);
+	const id = `brief|${outcome.host}|${outcome.repo}`;
+	const last = known.get(id) as { says: string; at: number; recorded: boolean } | undefined;
+	const says = JSON.stringify([outcome.etag, outcome.quality, outcome.failure, missing === true]);
+	const at = Date.parse(outcome.writtenAt);
+	if (last !== undefined && last.says === says && at - last.at < BRIEF_HEARTBEAT_MS) return;
+	let recorded = last?.recorded === true;
+	if (!recorded && outcome.failure === null && missing !== true) {
+		const made = await plane.create("CF-COLLECTORS-17", input);
+		if (made?.ok === true) {
+			recorded = true;
+			if (!made.replayed) {
+				known.set(id, { says, at, recorded });
+				return;
+			}
+		} else if (made !== null) return;
+	}
+	if (await plane.report("collector.brief.delivered", { ...outcome })) known.set(id, { says, at, recorded });
 }
 
 // ── 11, 12, 13 claude-mem ────────────────────────────────────────────────────

@@ -38,6 +38,7 @@ import { loadR2Settings, type R2Settings } from "./r2.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { assertDevnetRpcUrl, assertEvmRpcUrl, CAST_DEFAULT, EVM_NETWORKS, isEvmAddress, isBase58Pubkey, isEvmHash, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type EvmNetwork, type SignerSet } from "@substrate/ledger";
 import type { EvmAnchorConfig } from "./evm-anchor.ts";
 import { loadSloThresholds, type SloThresholds } from "@substrate/corpus";
@@ -1339,6 +1340,8 @@ subgraphLibrary: boolean;
 	docsPruneSuperseded: boolean;
 	/** The corpus atlas bulk ingest (v1.7 phase 63): closed unless `SUBSTRATE_CORPUS=on`, with the batching knobs it runs under. */
 	corpus: CorpusSettings;
+	/** `SUBSTRATE_CORPUS_MIRROR_DIR`: the corpus watcher's bare mirrors, a text source for documents the docs plane does not hand back. */
+	corpusMirrorDir: string;
 	/** The fabric dataplane switches (v1.17 phase 112): NATS mode, the outbox relay and the ledger archive gate. */
 	fabricDataplane: FabricDataplaneSettings;
 	// phase-F1:begin
@@ -2553,6 +2556,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// Exact, not envFlag: this switch enables deletion.
 		docsPruneSuperseded: (env.SUBSTRATE_DOCS_PRUNE_SUPERSEDED?.trim() ?? "") === "1",
 		corpus: loadCorpusSettings(env),
+		corpusMirrorDir: corpusMirrorDirOf(env),
 		fabricDataplane: loadFabricDataplaneSettings(env),
 		extraPlanes: loadExtraPlaneSettingsForBoot(env),
 		superset: loadSupersetSettingsForBoot(env),
@@ -3160,6 +3164,15 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 export async function bootFabricDataplane(settings: FabricDataplaneSettings, start: (servers: string | null) => Promise<void>): Promise<void> {
 	if (settings.nats === "off") return;
 	await start(settings.natsUrl);
+}
+
+/** The same directory the corpus watcher (`cli/corpus/watch-settings.ts`) writes by default; a relative `XDG_STATE_HOME` is ignored. */
+function corpusMirrorDirOf(env: Record<string, string | undefined>): string {
+	const set = env.SUBSTRATE_CORPUS_MIRROR_DIR?.trim();
+	if (set) return set;
+	const xdg = env.XDG_STATE_HOME?.trim();
+	const state = xdg?.startsWith("/") ? xdg : join(env.HOME?.trim() || homedir(), ".local", "state");
+	return join(state, "substrate", "corpus-mirrors");
 }
 
 export function loadCorpusSettings(env: Record<string, string | undefined>): CorpusSettings {

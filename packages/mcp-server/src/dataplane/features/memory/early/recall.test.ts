@@ -70,6 +70,31 @@ describe(PATHS, () => {
 		if (explained.ok) expect(explained.record.data).toMatchObject({ paths: expect.arrayContaining([{ bank: area, documentId: "area fact", edges: [{ from: leaf, to: area, weight: 1 }] }]) });
 	});
 
+	test("Given path steps with a self-edge and a two-bank cycle, when the path is captured, then each chain ends", async () => {
+		const { w, leaf, area, top } = chain();
+		const step = (fromBank: string, toBank: string) => ({ fromBank, toBank, weight: 1, outcome: "read" });
+		const created = await w.build().features.create(PATHS, {
+			recallId: "r1",
+			caller: OMP.surface,
+			steps: [step(top, top), step(area, leaf), step(leaf, area)],
+			hits: [
+				{ bank: top, documentId: "self" },
+				{ bank: area, documentId: "cycle" },
+			],
+		});
+		expect(created).toMatchObject({
+			ok: true,
+			record: {
+				data: {
+					paths: [
+						{ documentId: "self", edges: [] },
+						{ documentId: "cycle", edges: [{ from: leaf, to: area, weight: 1 }] },
+					],
+				},
+			},
+		});
+	});
+
 	test("Given another surface recall id, when explain is called, then it is refused", async () => {
 		const { w, leaf } = chain();
 		const harness = w.build();

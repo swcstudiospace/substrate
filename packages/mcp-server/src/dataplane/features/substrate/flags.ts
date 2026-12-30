@@ -6,6 +6,7 @@ import { flagByName, registeredNames } from "../../../flag-registry.ts";
 import type { FlagChangeRecord, PromotionEvidence } from "../../catalogue/substrate.ts";
 import { action, creation, feature, query, walkLedger, walkRecords, writerOf } from "../../engine/types.ts";
 import type { FeatureApi, FeatureDeps, FeatureModule, FeatureRecord } from "../../engine/types.ts";
+import { budgetedRotation, deadline } from "../rotation.ts";
 import { ident, ledgerAnswers, listByPrefix, noInput, sha256, sha256Hex } from "./shared.ts";
 import type { LedgerProbe } from "./shared.ts";
 
@@ -14,6 +15,11 @@ const FINGERPRINT = "CF-SUBSTRATE-03";
 const COMPARISON = "substrate.flag.comparison";
 /** The most comparison events one judgement reads; a longer window is truncated and judges nothing. */
 const EVIDENCE_MAX = 50_000;
+/** Per run: boot flags recorded, drifting records looked at, and how long each may take. */
+const FINGERPRINTS_PER_RUN = 50;
+const FINGERPRINT_BUDGET_MS = 20_000;
+const DRIFT_CHECKS_PER_RUN = 25;
+const DRIFT_BUDGET_MS = 10_000;
 
 /** The ledger session the comparisons of one flag are appended under, so a judgement reads only its own flag. */
 export function comparisonSession(flag: string): string {
@@ -62,6 +68,7 @@ export function flagFingerprintModule(options: FingerprintOptions = {}): Feature
 	const probe = options.ledgerProbe ?? ledgerAnswers;
 	/** The names this process has still to record; a failed one stays queued, so a store that is down delays nothing else. */
 	let pending: string[] | null = null;
+	const unsettled = budgetedRotation<FingerprintData>(FINGERPRINT, { state: ["CHANGED", "DRIFTING"] }, DRIFT_CHECKS_PER_RUN);
 	return feature<FingerprintData>({
 		id: FINGERPRINT,
 		create: creation({
@@ -156,19 +163,24 @@ export function flagFingerprintModule(options: FingerprintOptions = {}): Feature
 			run: async (context) => {
 				const { features } = context;
 				pending ??= [...(options.names ?? registeredNames())];
-				const batch = pending.splice(0, 50);
-				for (const flag of batch) {
+				const batch = pending.splice(0, FINGERPRINTS_PER_RUN);
+				const expired = deadline(context.deps, FINGERPRINT_BUDGET_MS);
+				for (const [at, flag] of batch.entries()) {
+					if (at > 0 && expired()) {
+						pending.unshift(...batch.slice(at));
+						break;
+					}
 					const outcome = await features.create(FINGERPRINT, { ...boot, flag, valueSha256: fingerprint(env[flag]) });
 					if (!outcome.ok) pending.push(flag);
 				}
 				// Changes held while the ledger was down (recent boots, so the newest page), then drift and convergence.
 				for (const record of await features.list<FingerprintData>(FINGERPRINT, { state: "BASELINE", limit: 500 })) {
 					const { previousSha256, nextSha256 } = record.data;
-					if (previousSha256 !== null && previousSha256 !== nextSha256) await features.act(FINGERPRINT, record.key, "detectChange");
+					if (previousSha256 === null || previousSha256 === nextSha256) continue;
+					// Refused while the ledger is down: asking again for each record would cost one timeout each.
+					if (!(await features.act(FINGERPRINT, record.key, "detectChange")).ok) break;
 				}
-				for await (const record of walkRecords<FingerprintData>(context, FINGERPRINT, { state: ["CHANGED", "DRIFTING"] })) {
-					await features.act(FINGERPRINT, record.key, record.state === "CHANGED" ? "drift" : "converge");
-				}
+				await unsettled(context, deadline(context.deps, DRIFT_BUDGET_MS), (record) => features.act(FINGERPRINT, record.key, record.state === "CHANGED" ? "drift" : "converge"));
 			},
 		},
 	});

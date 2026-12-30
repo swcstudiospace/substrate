@@ -10,8 +10,8 @@ import type { Nudge, NudgeSignals } from "./types.ts";
 export const NUDGE_LIMIT = 3;
 const WHY_QUOTE_MAX = 80;
 const QUERY_MAX = 200;
-/** The `presence_publish` intent limit. */
-const INTENT_MAX = 280;
+/** A publish replaces the whole board entry and the engine does not hold all of it, so no nudge offers the call itself. */
+const REPUBLISH = "presence_publish replaces your whole entry, so send every item, file, your intent and any steering_session_id with it";
 
 function clean(text: string, max: number): string {
 	const line = redact(text).replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim();
@@ -33,8 +33,8 @@ export function rankPeers(peers: NudgeSignals["peers"]): NudgeSignals["peers"][n
 }
 
 function candidates(signals: NudgeSignals): Nudge[] {
-	const { sessionId, steeringSessionId, repo, driftingItem } = signals;
-	const goal = clean(signals.sessionGoal ?? "", INTENT_MAX);
+	const { steeringSessionId, repo, driftingItem } = signals;
+	const goal = clean(signals.sessionGoal ?? "", QUERY_MAX);
 	const found: Nudge[] = [];
 
 	if (signals.unreadNotices > 0) {
@@ -44,9 +44,9 @@ function candidates(signals: NudgeSignals): Nudge[] {
 	if (driftingItem !== undefined) {
 		found.push({
 			id: `work-drifting:${driftingItem.id}`,
-			tool: "presence_publish",
-			args: filled({ repo, session_id: sessionId }),
-			why: `work item "${clean(driftingItem.text, WHY_QUOTE_MAX)}" has not changed for a while; publish its current state`,
+			tool: "presence_who",
+			args: filled({ repo }),
+			why: `work item "${clean(driftingItem.text, WHY_QUOTE_MAX)}" has not changed for a while; read your entry, then publish its current state (${REPUBLISH})`,
 			priority: 90,
 		});
 	}
@@ -65,6 +65,18 @@ function candidates(signals: NudgeSignals): Nudge[] {
 		});
 	}
 
+	// CF-SWARM-20 create is open to any surface; the inputs the signals cannot know (task, host) are named in `why`.
+	const shared = [...new Set(peers.flatMap((other) => other.files))].sort(compare);
+	if (signals.regionClaims && shared.length > 0) {
+		found.push({
+			id: "region-claim",
+			tool: "dataplane_act",
+			args: { feature: "CF-SWARM-20", action: "create" },
+			why: `before editing files a peer also has, claim them; input {taskId, sessionId, host, repo, regions: [{pathPrefix, mode: "write"}], ttlSeconds}; shared: ${clean(shared.map((file) => JSON.stringify(file)).join(", "), WHY_QUOTE_MAX)}`,
+			priority: 75,
+		});
+	}
+
 	const [handoff] = signals.openHandoffs.map((open) => open.graph_id).sort(compare);
 	if (handoff !== undefined) {
 		found.push({ id: `handoff-open:${handoff}`, tool: "coord_handoff_list", args: { graph_id: handoff }, why: `${signals.openHandoffs.length} open handoff(s) wait to be picked up`, priority: 70 });
@@ -73,9 +85,9 @@ function candidates(signals: NudgeSignals): Nudge[] {
 	if (!signals.hasWorkBoard) {
 		found.push({
 			id: "work-board-missing",
-			tool: "presence_publish",
-			args: filled({ repo, session_id: sessionId, intent: goal }),
-			why: "this session has published no work board, so peers cannot see what it is doing",
+			tool: "presence_who",
+			args: filled({ repo }),
+			why: `this session has published no work items, so peers cannot see its work board; read your entry, then publish your items (${REPUBLISH})`,
 			priority: 60,
 		});
 	}
@@ -95,7 +107,7 @@ function candidates(signals: NudgeSignals): Nudge[] {
 
 	if (!signals.recalledRecently) {
 		// Recall needs a question; without a goal the brief is the call that needs none.
-		if (goal !== "") found.push({ id: "recall-missing", tool: "memory_recall", args: filled({ query: clean(goal, QUERY_MAX), repo }), why: "no memory recall yet for this goal", priority: 50 });
+		if (goal !== "") found.push({ id: "recall-missing", tool: "memory_recall", args: filled({ query: goal, repo }), why: "no memory recall yet for this goal", priority: 50 });
 		else found.push({ id: "recall-missing", tool: "memory_brief", args: filled({ repo }), why: "no memory recall yet in this session", priority: 50 });
 	}
 

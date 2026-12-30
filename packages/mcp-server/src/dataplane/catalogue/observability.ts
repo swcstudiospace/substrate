@@ -373,6 +373,7 @@ export const OBSERVABILITY_FEATURES = [
 		id: "CF-OBSERVABILITY-09",
 		surface: "observability",
 		name: "Stuck actor detector",
+		when: ["an agent is stuck in a loop", "a worker stopped making progress", "watch for a stalled agent"],
 		problem: "A task or phase can sit in a non-final state for days because nothing measures dwell time against what is normal.",
 		types: ["ObsDwellBaseline", "ObsStuckActor"],
 		states: ["watching", "suspected", "confirmed", "cleared"],

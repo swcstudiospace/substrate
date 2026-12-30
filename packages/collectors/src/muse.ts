@@ -516,9 +516,9 @@ export async function pass(repos: string[], state: MuseState, now: string = new 
 }
 
 /** One `--watch` iteration. A failed pass is journalled; it never ends the loop. */
-export async function watchRound(repos: string[], load: () => MuseState = loadState): Promise<void> {
+export async function watchRound(repos: string[], load: () => MuseState = loadState, plane: Plane | null = httpPlane("muse")): Promise<void> {
 	try {
-		await pass(repos, load());
+		await pass(repos, load(), undefined, plane);
 	} catch (cause) {
 		journal(`pass failed: ${String(cause)}`);
 	}
@@ -534,13 +534,15 @@ if (import.meta.main) {
 	}
 	const watch = process.argv.includes("--watch");
 	const state = loadState();
-	await pass(repos, state);
+	// One client for the life of the process: it remembers what it already reported.
+	const plane = httpPlane("muse");
+	await pass(repos, state, undefined, plane);
 	process.stdout.write(`[muse-collector] delivered briefs for ${repos.length} repo(s)\n`);
 	if (watch) {
 		process.stdout.write(`[muse-collector] watching ${repos.length} repo(s) every ${POLL_MS}ms\n`);
 		for (;;) {
 			await Bun.sleep(POLL_MS);
-			await watchRound(repos);
+			await watchRound(repos, loadState, plane);
 		}
 	}
 }

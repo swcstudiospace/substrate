@@ -89,6 +89,32 @@ export async function anchoredHour(deps: FeatureDeps, periodMs: number): Promise
 	return { row, memo };
 }
 
+/**
+ * Whether any hour a record could be located in from `hints` has an anchor. One anchor-row read per hour, so a sweep
+ * does not read an hour's members for a record that cannot anchor yet. A read that fails is a no.
+ */
+export function anchorGate(deps: FeatureDeps): (hints: readonly string[]) => Promise<boolean> {
+	const hours = new Map<number, Promise<boolean>>();
+	const anchored = (periodMs: number): Promise<boolean> => {
+		let answer = hours.get(periodMs);
+		if (answer === undefined) {
+			answer = anchoredHour(deps, periodMs).then(
+				(found) => found !== null,
+				() => false,
+			);
+			hours.set(periodMs, answer);
+		}
+		return answer;
+	};
+	return async (hints) => {
+		for (const hint of hints) {
+			const hour = hourStart(Date.parse(hint));
+			if ((await anchored(hour)) || (await anchored(hourEnd(hour)))) return true;
+		}
+		return false;
+	};
+}
+
 export const leafRoot = (leaves: readonly HourLeaf[]): string => merkleRootHex(leaves.map((leaf) => leaf.hash));
 
 export interface Located {

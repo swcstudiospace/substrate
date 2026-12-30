@@ -138,6 +138,32 @@ describe("dataplane_describe with search", () => {
 	});
 });
 
+describe("what a coding agent means, on a plain surface", () => {
+	const engine = catalogueEngine();
+	const top = (text: string) => found(engine.describe(undefined, undefined, { text, limit: 3, actor: { surface: "omp", isOperator: false, isServer: false } })).features;
+
+	test.each([
+		["deploy", ["CF-OPERATIONS-05", "CF-OPERATIONS-01", "CF-OPERATIONS-02", "CF-OPERATIONS-03"]],
+		["check before deploying", ["CF-OPERATIONS-05"]],
+		["file conflict with another agent", ["CF-REALM-07", "CF-SWARM-20", "CF-SESSIONS-05"]],
+		["hand off my work", ["CF-CORE-16"]],
+		["my PR review failed", ["CF-ULTRATHINK-13"]],
+		["verify a test run", ["CF-ULTRATHINK-15", "CF-OPERATIONS-02"]],
+		["agent stuck in a loop", ["CF-OBSERVABILITY-09", "CF-THREADS-20", "CF-CORE-09"]],
+		["token budget", ["CF-CORE-14", "CF-ULTRATHINK-05"]],
+	])("%s", (text, wanted) => {
+		expect(top(text).map((feature) => feature.id).filter((id) => wanted.includes(id))).not.toEqual([]);
+	});
+
+	test("each match says what this caller may do, without operator-only actions or the intent phrases", () => {
+		const stuck = top("CF-OBSERVABILITY-09")[0];
+		expect(stuck).toMatchObject({ id: "CF-OBSERVABILITY-09", you_can: { create: true, actions: [], queries: [] } });
+		expect(stuck).not.toHaveProperty("when");
+		const operator = found(engine.describe(undefined, undefined, { text: "CF-OBSERVABILITY-09", limit: 1, actor: { surface: "claude-code", isOperator: true, isServer: false } })).features[0];
+		expect(operator).toMatchObject({ you_can: { create: true, actions: ["suspect", "confirm", "clear"] } });
+	});
+});
+
 describe("the briefing's pointer", () => {
 	const request = { repo: "owner/name", surface: "codex" } as const;
 	const sources = { index: null, greptime: null };

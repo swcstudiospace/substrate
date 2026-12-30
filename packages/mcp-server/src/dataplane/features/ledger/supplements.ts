@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { HourLeaf } from "../../../greptime.ts";
 import type { CheckpointLink, SupplementRoot } from "../../catalogue/ledger.ts";
 import { action, creation, feature, type FeatureApi, type FeatureDeps, type FeatureModule, type FeatureRecord, query, type ServerContext } from "../../engine/types.ts";
-import { rotation } from "../rotation.ts";
+import { budgetedRotation, deadline } from "../rotation.ts";
 import { allRecords, anchoredHour, carry, leafRoot, type LedgerPorts, noInput, operatorRead, refusal, short, step, store, zHour } from "./common.ts";
 
 const MAX_HOUR_LEAVES = 20_000;
@@ -19,6 +19,10 @@ export const SUPPLEMENT_CHECKS_PER_RUN = 24;
 const SUPPLEMENT_NEWEST_CHECKS_PER_RUN = 12;
 /** The most recently moved records read to find how far hours were picked up; an older answer only widens the read. */
 const RECENT_RECORDS = 20;
+/** Reading an hour's members costs seconds, so each run also stops by the clock: creations, newest checks, all checks. */
+const CREATE_BUDGET_MS = 15_000;
+const NEWEST_BUDGET_MS = 10_000;
+const CHECK_BUDGET_MS = 25_000;
 
 /**
  * Anchored hours still to pick up: the whole lookback, and everything since the newest handled hour, so hours anchored
@@ -81,7 +85,7 @@ type HourOnly = z.infer<typeof hourOnly>;
 
 export function supplements(send: (deps: FeatureDeps, memo: string) => Promise<string>): FeatureModule {
 	const sent = carry<Supplement>();
-	const open = rotation<SupplementData>("CF-LEDGER-08", { state: ["anchored", "late-detected", "supplemented"] }, SUPPLEMENT_CHECKS_PER_RUN - SUPPLEMENT_NEWEST_CHECKS_PER_RUN);
+	const open = budgetedRotation<SupplementData>("CF-LEDGER-08", { state: ["anchored", "late-detected", "supplemented"] }, SUPPLEMENT_CHECKS_PER_RUN - SUPPLEMENT_NEWEST_CHECKS_PER_RUN);
 	/** Hours seen to have a record, so each is looked up once. */
 	const recorded = new Set<string>();
 	/** The last hour a creation was tried for: refused hours do not hold back the ones after them. */
@@ -98,9 +102,11 @@ export function supplements(send: (deps: FeatureDeps, memo: string) => Promise<s
 			else recorded.add(key);
 		}
 		const from = Math.max(0, missing.findIndex((periodMs) => periodMs > tried));
+		const expired = deadline(context.deps, CREATE_BUDGET_MS);
 		for (const periodMs of missing.slice(from, from + SUPPLEMENT_CREATES_PER_RUN)) {
 			tried = periodMs;
 			await context.features.create("CF-LEDGER-08", { period_start: hourIso(periodMs) });
+			if (expired()) break;
 		}
 	};
 	const advance = async (context: ServerContext, key: string, state: string): Promise<void> => {
@@ -206,11 +212,16 @@ export function supplements(send: (deps: FeatureDeps, memo: string) => Promise<s
 				// The newest page first, then the rotation through the whole backlog with the rest of the budget.
 				const newest = await context.features.list<SupplementData>("CF-LEDGER-08", { state: "anchored", limit: SUPPLEMENT_NEWEST_CHECKS_PER_RUN });
 				const checked = new Set<string>();
+				const expired = deadline(context.deps, CHECK_BUDGET_MS);
+				const newestExpired = deadline(context.deps, NEWEST_BUDGET_MS);
 				for (const record of newest) {
 					checked.add(record.key);
 					await advance(context, record.key, record.state);
+					if (newestExpired()) break;
 				}
-				for (const record of await open(context)) if (!checked.has(record.key)) await advance(context, record.key, record.state);
+				await open(context, expired, async (record) => {
+					if (!checked.has(record.key)) await advance(context, record.key, record.state);
+				});
 			},
 		},
 	});

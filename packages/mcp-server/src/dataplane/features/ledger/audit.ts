@@ -5,12 +5,18 @@ import { readCheckpointFile } from "@substrate/audit";
 import { HOUR_MS, hourStart } from "@substrate/ledger";
 import { z } from "zod";
 import type { AuditHeadCommitment } from "../../catalogue/ledger.ts";
-import { action, creation, feature, type FeatureDeps, type FeatureModule, query, type ServerContext, walkLedger, writerOf } from "../../engine/types.ts";
-import { allRecords, anchoredHour, type LedgerPorts, locate, noInput, operatorRead, refusal, step, zDigest } from "./common.ts";
+import { action, creation, feature, type FeatureDeps, type FeatureModule, type FeatureRecord, query, type ServerContext, walkLedger, writerOf } from "../../engine/types.ts";
+import { budgetedRotation, deadline } from "../rotation.ts";
+import { allRecords, anchoredHour, anchorGate, describe, type LedgerPorts, locate, noInput, operatorRead, refusal, step, zDigest } from "./common.ts";
 
 export const AUDIT_HEAD_ACTION = "audit.head";
 /** How often a process walks the whole chain for its sweep. */
 const VERIFY_EVERY_MS = 24 * HOUR_MS;
+/** How long a run waits for that walk; a longer one finishes behind it and a later run records its verdicts. */
+const VERIFY_WAIT_MS = 20_000;
+/** Heads not yet anchored looked at per run, and how long their ledger reads may take. */
+const HEADS_PER_RUN = 24;
+const HEADS_BUDGET_MS = 20_000;
 
 export interface HeadData extends AuditHeadCommitment {
 	eventId: string | null;
@@ -20,7 +26,9 @@ export interface HeadData extends AuditHeadCommitment {
 
 /** The commitment note for a head, if the ledger holds it. */
 async function headEvent(deps: FeatureDeps, data: HeadData) {
-	for await (const event of walkLedger(deps, { action: AUDIT_HEAD_ACTION, surface: "substrate" }, Number.POSITIVE_INFINITY)) {
+	// A head not yet committed has its creation hour as its period, and its note is no older.
+	const since = new Date(data.periodStartMs).toISOString();
+	for await (const event of walkLedger(deps, { action: AUDIT_HEAD_ACTION, surface: "substrate", since }, Number.POSITIVE_INFINITY)) {
 		if (event.payload["seq"] === data.seq && event.payload["head_hash"] === data.headHash && writerOf(event) === "server") return event;
 	}
 	return null;
@@ -48,6 +56,22 @@ export function auditHeads(ports: LedgerPorts): FeatureModule {
 	let verifiedAt = Number.NEGATIVE_INFINITY;
 	/** Record key to why the last verification found the chain no longer extending its head. */
 	const diverged = new Map<string, string>();
+	const pending = budgetedRotation<HeadData>("CF-LEDGER-07", { state: ["captured", "committed"] }, HEADS_PER_RUN);
+	let walking: Promise<void> | undefined;
+	const verify = (path: string, records: readonly FeatureRecord<HeadData>[]): Promise<void> =>
+		ports
+			.auditDivergences(path, records.map((record) => ({ seq: record.data.seq, hash: record.data.headHash })))
+			.then((reasons) => {
+				records.forEach((record, index) => {
+					const reason = reasons[index];
+					if (typeof reason === "string") diverged.set(record.key, reason);
+					else diverged.delete(record.key);
+				});
+			})
+			.catch((cause: unknown) => ports.log(`[substrate] audit chain verification failed: ${describe(cause)}`))
+			.finally(() => {
+				walking = undefined;
+			});
 	return feature<HeadData>({
 		id: "CF-LEDGER-07",
 		read: operatorRead,
@@ -127,23 +151,25 @@ export function auditHeads(ports: LedgerPorts): FeatureModule {
 				const head = readCheckpointFile(`${path}.checkpoint`);
 				// The same head replays its record, so an idle hour commits nothing new.
 				if (head !== null) await context.features.create("CF-LEDGER-07", { seq: head.seq, head_hash: head.hash });
-				for (const record of await allRecords<HeadData>(context, "CF-LEDGER-07", { state: ["captured", "committed"] })) {
+				const anchorable = anchorGate(context.deps);
+				await pending(context, deadline(context.deps, HEADS_BUDGET_MS), async (record) => {
 					if (record.state === "captured") await commit(context, record.key, record.data);
-					else await step(context.features, "CF-LEDGER-07", record.key, ["anchor"]);
-				}
+					else if (await anchorable([record.data.committedAt ?? record.updatedAt])) await step(context.features, "CF-LEDGER-07", record.key, ["anchor"]);
+				});
 				const now = context.deps.now().getTime();
-				if (now - verifiedAt >= VERIFY_EVERY_MS) {
+				if (walking === undefined && now - verifiedAt >= VERIFY_EVERY_MS) {
 					const records = await allRecords<HeadData>(context, "CF-LEDGER-07", { state: ["committed", "anchored"] });
 					if (records.length > 0) {
 						// Taken before the walk: one that fails is not repeated until tomorrow.
 						verifiedAt = now;
-						const reasons = await ports.auditDivergences(path, records.map((record) => ({ seq: record.data.seq, hash: record.data.headHash })));
-						records.forEach((record, index) => {
-							const reason = reasons[index];
-							if (typeof reason === "string") diverged.set(record.key, reason);
-							else diverged.delete(record.key);
-						});
+						walking = verify(path, records);
 					}
+				}
+				if (walking !== undefined) {
+					const waited = Promise.withResolvers<void>();
+					const timer = setTimeout(waited.resolve, VERIFY_WAIT_MS);
+					await Promise.race([walking, waited.promise]);
+					clearTimeout(timer);
 				}
 				// A head not yet anchored refuses the move and keeps its verdict until it is.
 				for (const key of diverged.keys()) {

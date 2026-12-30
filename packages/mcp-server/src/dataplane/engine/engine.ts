@@ -19,6 +19,7 @@ import type { FeatureSpec, FeatureSurface } from "../catalogue/spec.ts";
 import { createLocks, type Locks } from "./locks.ts";
 import { createSearchIndex, searchLimit, searchTerms, type SearchableFeature, type SearchIndex } from "./search.ts";
 import type { FeatureStore, StoreFilter, Transition } from "./store.ts";
+import { QueryRefusal } from "./types.ts";
 import type {
 	ActionContext,
 	Actor,
@@ -65,6 +66,8 @@ export const MAX_RUNNING_SWEEPS = LOCK_POOL_MAX - 1;
 export const SWEEP_SLOT_MS = 60_000;
 /** The session of every event the engine emits, followed by the feature and the record key. */
 const SESSION_PREFIX = "dataplane:";
+/** What a search match the caller can neither drive nor read keeps of its score. */
+const INERT_SHARE = 0.4;
 const SERVER: Actor = { surface: "substrate", isOperator: false, isServer: true };
 
 const ALL_SPECS: readonly FeatureSpec<Record<string, unknown>>[] = FEATURES;
@@ -153,6 +156,11 @@ export function withStringsCleaned(value: unknown): unknown {
 
 function refuse(code: OutcomeCode, error: string): Refusal {
 	return { ok: false, code, error: redact(error) };
+}
+
+/** Whether an outside caller's role can ever pass: `owner` and `peer` depend on the record. */
+function roleAllows(role: Role, isOperator: boolean): boolean {
+	return role === "operator" ? isOperator : role !== "server";
 }
 
 /** `owner` is the record's creator, or null when there is no record yet (a create or a query). */
@@ -257,10 +265,10 @@ export class FeatureEngine {
 	 * One feature's actions, roles and input schemas; with `search`, the features best matching those words; without either,
 	 * every feature's names. `surface` narrows the last two.
 	 */
-	describe(feature?: string, surface?: string, search?: { readonly text: string; readonly limit?: number | undefined }): QueryOutcome {
+	describe(feature?: string, surface?: string, search?: { readonly text: string; readonly limit?: number | undefined; readonly actor?: Actor | null }): QueryOutcome {
 		if (search !== undefined) {
 			if (feature !== undefined) return refuse("dataplane.invalid-input", "give feature or search, not both");
-			return this.find(search.text, searchLimit(search.limit), surface);
+			return this.find(search.text, searchLimit(search.limit), surface, search.actor);
 		}
 		if (feature !== undefined) {
 			const entry = this.entries.get(feature);
@@ -280,19 +288,50 @@ export class FeatureEngine {
 	}
 
 	/**
-	 * Only features that run here: a match an agent cannot call is no answer. Nothing is filtered per caller, because no
-	 * feature is granted per caller: a catalogue `surface` names the subsystem a feature belongs to, and `admit` turns away
-	 * only guests (who get no data plane tool at all) and surfaces switched off for the whole process.
+	 * Only features that run here: a match an agent cannot call is no answer. Nothing is filtered per caller, but each
+	 * match says what `actor`'s role lets it do, and one it can neither drive nor read ranks lower. A plain surface is
+	 * assumed when no actor is given; null is an unauthenticated caller.
 	 */
-	private find(text: string, limit: number, surface: string | undefined): QueryOutcome {
+	private find(text: string, limit: number, surface: string | undefined, actor: Actor | null | undefined): QueryOutcome {
 		if (searchTerms(text).length === 0) return refuse("dataplane.invalid-input", "search needs at least one word saying what you want to do");
 		this.searchIndex ??= createSearchIndex(
 			[...this.entries.values()]
 				.filter((entry) => entry.enabled)
-				.map(({ module, spec }) => ({ id: module.id, name: spec.name, surface: spec.surface, problem: spec.problem, actions: Object.keys(module.actions), queries: Object.keys(module.queries ?? {}) })),
+				.map(({ module, spec }) => ({ id: module.id, name: spec.name, surface: spec.surface, problem: spec.problem, actions: Object.keys(module.actions), queries: Object.keys(module.queries ?? {}), when: spec.when })),
 		);
-		const found = this.searchIndex.search(text, limit, surface === undefined ? undefined : (entry) => entry.surface === surface);
-		return { ok: true, result: { matched: found.matched, features: found.features, next: found.matched === 0 ? "no match: try other words, or list a surface with `surface`" : "call dataplane_describe with `feature` for its states, roles and input schemas" } };
+		const found = this.searchIndex.search(text, limit, surface === undefined ? undefined : (entry) => entry.surface === surface, (entry) => (this.inert(entry.id, actor) ? INERT_SHARE : 1));
+		const features = found.features.map(({ when: _when, ...match }) => ({ ...match, you_can: this.allowed(match.id, actor) }));
+		return { ok: true, result: { matched: found.matched, features, next: found.matched === 0 ? "no match: try other words, or list a surface with `surface`" : "call dataplane_describe with `feature` for its states, roles and input schemas" } };
+	}
+
+	/** What the roles of a feature let `actor` call. A record's own guards, and who created it, can still refuse. */
+	private allowed(feature: string, actor: Actor | null | undefined): { readonly create: boolean; readonly actions: readonly string[]; readonly queries: readonly string[] } {
+		const module = this.entries.get(feature)?.module;
+		if (module === undefined || actor === null) return { create: false, actions: [], queries: [] };
+		const operator = actor?.isOperator === true;
+		const create = roleAllows(module.create.role, operator);
+		return {
+			create,
+			// An `owner` action moves a record the caller created.
+			actions: Object.entries(module.actions)
+				.filter(([, action]) => (action.role === "owner" ? create || operator : roleAllows(action.role, operator)))
+				.map(([name]) => name),
+			queries: Object.entries(module.queries ?? {})
+				.filter(([, query]) => roleAllows(query.role, operator))
+				.map(([name]) => name),
+		};
+	}
+
+	/** Whether `actor` can neither move, ask nor read anything of the feature. */
+	private inert(feature: string, actor: Actor | null | undefined): boolean {
+		const module = this.entries.get(feature)?.module;
+		if (module === undefined) return true;
+		// A record the caller may read: every surface's, a module rule's choice, or any at all for an operator.
+		if (module.read === "surface" || typeof module.read === "function" || actor?.isOperator === true) return false;
+		// Nearly every feature is one a plain surface creates: settled before anything is listed.
+		if (actor !== null && roleAllows(module.create.role, false)) return false;
+		const can = this.allowed(feature, actor);
+		return can.actions.length === 0 && can.queries.length === 0;
 	}
 
 	async get(actor: Actor, feature: string, key: string): Promise<ReadOutcome> {
@@ -349,6 +388,7 @@ export class FeatureEngine {
 			const result = await query.run({ ...this.viewFor(actor), input: parsed.data, actor });
 			return { ok: true, result: withStringsCleaned(result) };
 		} catch (cause) {
+			if (cause instanceof QueryRefusal) return refuse(cause.code, cause.message);
 			return this.unavailable(`${feature} ${name}`, cause);
 		}
 	}
@@ -357,6 +397,11 @@ export class FeatureEngine {
 	runs(surface: FeatureSurface): boolean {
 		const surfaces = this.options.deps.config.dataplane.surfaces;
 		return surfaces === null || surfaces.has(surface);
+	}
+
+	/** The modules this engine registered, switched-off surfaces included. */
+	modules(): readonly FeatureModule[] {
+		return Array.from(this.entries.values(), (entry) => entry.module);
 	}
 
 	/** What a server path hands a module's exported helper. */

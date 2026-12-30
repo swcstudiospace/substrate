@@ -162,6 +162,11 @@ describe("CF-LAKEHOUSE-08 freshness stamps", () => {
 		expect(await stamp(w)).toMatchObject({ state: "FRESH", rows: 0 });
 	});
 
+	test("Given a view the caller may not read, when read, then the query is forbidden, not unavailable", async () => {
+		const w = ran(estate([F.freshness]), "2026-12-28T10:29:00.000Z");
+		expect(await w.harness.query(OPERATOR, F.freshness, "read", { view: "wh_nothing" })).toMatchObject({ ok: false, code: "dataplane.forbidden" });
+	});
+
 	test("Given clock skew between engines, when computed, then source time is used", async () => {
 		const w = ran(estate([F.freshness]), "2026-12-28T10:29:00.000Z");
 		w.sourceTime = "2026-12-28T10:29:30.000Z";
