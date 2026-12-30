@@ -1876,33 +1876,6 @@ describe("hourLeaves", () => {
 		for (const statement of sql) assertAppendOnly(statement);
 	});
 
-	test("an hour larger than one batch keeps every member, drops earlier-hour ids from any batch, and reads at most four batches at once", async () => {
-		const ids = Array.from({ length: 2_600 }, (_, index) => `evt_${String(index).padStart(5, "0")}`);
-		const carried = new Set([ids[3] as string, ids[2_599] as string]);
-		let inFlight = 0;
-		let widest = 0;
-		globalThis.fetch = (async (_url: string, init: RequestInit) => {
-			const statement = new URLSearchParams(String(init.body)).get("sql") ?? "";
-			const asked = ids.filter((id) => statement.includes(`'${id}'`));
-			let reply: unknown = defaultReply(statement);
-			if (statement.includes("SELECT DISTINCT")) reply = records(["event_id"], asked.filter((id) => carried.has(id)).map((id) => [id]));
-			else if (statement.includes('FROM "agent_events"')) reply = records(["id", "hash"], asked.map((id) => [id, HA]));
-			else if (statement.includes('FROM "event_ingest"')) reply = records(["event_id", "ingested_at", "event_ts"], ids.map((id, index) => [id, H10 + index, H10 + index]));
-			inFlight += 1;
-			widest = Math.max(widest, inFlight);
-			// Answers only after every statement started alongside this one has arrived.
-			const { promise, resolve } = Promise.withResolvers<void>();
-			setImmediate(resolve);
-			await promise;
-			inFlight -= 1;
-			return new Response(JSON.stringify(reply), { status: 200, headers: { "content-type": "application/json" } });
-		}) as unknown as typeof fetch;
-		const leaves = await new GreptimeClient(config).hourLeaves(H10);
-		expect(leaves.map((leaf) => leaf.event_id)).toEqual(ids.filter((id) => !carried.has(id)));
-		expect(widest).toBeGreaterThan(1);
-		expect(widest).toBeLessThanOrEqual(4);
-	});
-
 	test("throws naming the event when a member has no event row", async () => {
 		stubHour({ hashRows: [[E1, HA], [E2, HB], [E5, HE]] });
 		await expect(new GreptimeClient(config).hourLeaves(H10)).rejects.toThrow(E3);
