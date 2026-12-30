@@ -20,7 +20,7 @@ import { mayFollowEdges, operatorOnlyBanks, selectNeighbours, type BankKind, typ
 import type { ClaudeMemItem } from "./planes/claude-mem.ts";
 import { recallClaudeMem, type ClaudeMemConnector, type ClaudeMemLifecycleState } from "./planes/claude-mem-lifecycle.ts";
 import { filterClaudeMemItemsForServing, type ClaudeMemGovernance } from "./claude-mem-governance.ts";
-import { MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
+import { BANK_SURFACE_ALIASES, MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
 import type { FetchLike, HindsightConfig, RecallHit } from "./planes/hindsight.ts";
 import type { RelationEdge } from "./planes/relations.ts";
 // phase-116c:begin
@@ -354,8 +354,13 @@ export function resolveRecallBanks(
 ): { banks: string[] } | { refused: string } {
 	const known = callerSurface !== null && KNOWN_SURFACES.includes(callerSurface);
 	const banks: string[] = [];
-	if (known && callerSurface !== null) banks.push(`${prefix}${callerSurface}`);
-	for (const bank of configured ?? []) {
+	// The caller's own bank, through the shared surface alias (SUBSTRATE-351): a configured entry
+	// naming the unaliased bank is the same bank under its old name and follows the alias too.
+	const ownBank = known && callerSurface !== null ? `${prefix}${BANK_SURFACE_ALIASES[callerSurface] ?? callerSurface}` : null;
+	const unaliasedOwnBank = known && callerSurface !== null ? `${prefix}${callerSurface}` : null;
+	if (ownBank !== null) banks.push(ownBank);
+	for (const configuredBank of configured ?? []) {
+		const bank = configuredBank === unaliasedOwnBank && ownBank !== null ? ownBank : configuredBank;
 		if (!bank.startsWith(prefix)) continue;
 		if (!banks.includes(bank)) banks.push(bank);
 	}
