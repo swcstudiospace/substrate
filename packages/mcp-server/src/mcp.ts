@@ -1812,7 +1812,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			const outcome = await substrate.queryEventsFor(args, callerSurface);
 			// ENH-010 (GAP-002): event data carries the plane it was served from in the response, so
 			// shadow-sourced data is never passed off as authoritative.
-			return outcome.ok ? json(labelPlaneRead(outcome.result, substrate.config.eventSchema === "enforce" ? "authoritative" : "shadow")) : { ...json(outcome.body), isError: true };
+			return outcome.ok ? json(labelPlaneRead(outcome.result as unknown as Record<string, unknown>, substrate.config.eventSchema === "enforce" ? "authoritative" : "shadow")) : { ...json(outcome.body), isError: true };
 		},
 	);
 
