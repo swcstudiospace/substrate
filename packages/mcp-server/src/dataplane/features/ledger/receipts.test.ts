@@ -80,6 +80,16 @@ describe("CF-LEDGER-02", () => {
 		expect((await harness.features.list("CF-LEDGER-02"))[0]?.state).toBe("filled");
 	});
 
+	test("Given a session ends with a missing sequence, then the gap is declared lost at once without a sweep.", async () => {
+		const world = new World();
+		const harness = world.start(["CF-LEDGER-02"]);
+		world.receipt("c-1", { session_id: "s-end-gap" }, { call_seq: 1 });
+		world.receipt("c-3", { session_id: "s-end-gap" }, { call_seq: 3 });
+		await harness.observe(world.add({ kind: "session.end", session_id: "s-end-gap" }));
+		const gaps = await harness.features.list<{ sessionId: string; fromSeq: number; toSeq: number }>("CF-LEDGER-02");
+		expect(gaps.map((gap) => [gap.state, gap.data.sessionId, gap.data.fromSeq, gap.data.toSeq])).toEqual([["confirmed-lost", "s-end-gap", 2, 2]]);
+	});
+
 	test("Given out-of-order arrival within the window, then no gap is reported.", async () => {
 		const world = new World();
 		const harness = world.start(["CF-LEDGER-02"]);

@@ -157,13 +157,33 @@ export async function sessionEnded(deps: FeatureDeps, sessionId: string): Promis
 /** The surface a writer is, or null for the server's own appends and unstamped events. */
 export const surfaceWriter = (writer: Writer | null): Surface | null => (writer === "server" ? null : writer);
 
+const OWNER_TTL_MS = 60_000;
+const OWNER_CAP = 1024;
+type OwnerEntry = { owner: Surface; at: number };
+/** Proven session owners, per ledger client, so a receipt check does not scan the session again: a proven owner does not change. */
+const owners = new WeakMap<object, Map<string, OwnerEntry>>();
+
 /** Whose session it is: the live registry's surface, else the oldest stamped writer. Null when nobody is proven. */
 export async function sessionOwner(deps: FeatureDeps, sessionId: string): Promise<Surface | null> {
+	const client = store(deps);
+	const now = deps.now().getTime();
+	const cached = owners.get(client)?.get(sessionId);
+	if (cached !== undefined && now >= cached.at && now - cached.at < OWNER_TTL_MS) return cached.owner;
 	const live = (await liveSessions(deps))?.find((session) => session.session_id === sessionId);
-	if (live !== undefined) return live.surface;
-	let owner: Surface | null = null;
-	// Newest first, so the last stamp seen is the oldest.
-	for await (const event of walkLedger(deps, { session_id: sessionId }, Number.POSITIVE_INFINITY)) owner = surfaceWriter(writerOf(event)) ?? owner;
+	let owner: Surface | null = live === undefined ? null : live.surface;
+	if (owner === null) {
+		// Newest first, so the last stamp seen is the oldest.
+		for await (const event of walkLedger(deps, { session_id: sessionId }, Number.POSITIVE_INFINITY)) owner = surfaceWriter(writerOf(event)) ?? owner;
+	}
+	if (owner !== null) {
+		let entries = owners.get(client);
+		if (entries === undefined) {
+			entries = new Map();
+			owners.set(client, entries);
+		}
+		if (entries.size >= OWNER_CAP) entries.delete(entries.keys().next().value ?? "");
+		entries.set(sessionId, { owner, at: now });
+	}
 	return owner;
 }
 

@@ -148,45 +148,82 @@ function reportsOf(context: ServerContext, event: SubstrateEvent): Report[] {
 	return repositories.filter((entry) => grantedTo(context, writer, entry.repo)).map((entry) => ({ repo: entry.repo, host, at: event.ts, outcome, mirror: entry.mirror, refreshed: entry.refreshed, refused, failed }));
 }
 
-async function targetOf(context: ServerContext, repo: string): Promise<Omit<CorpusRepoFreshnessTarget, "repo">> {
-	const config = context.deps.config;
-	for await (const event of walkLedger(context.deps, { action: SYNC_TARGET_ACTION })) {
-		const writer = writerOf(event);
-		if (writer !== "server" && !(writer !== null && operatorSurfaces(config).has(writer))) continue;
-		const parsed = z.object({ repo: z.literal(repo), max_silent_seconds: z.number().int().min(60), max_stale_mirror_seconds: z.number().int().min(60) }).safeParse(event.payload);
-		if (parsed.success) return { maxSilentSeconds: parsed.data.max_silent_seconds, maxStaleMirrorSeconds: parsed.data.max_stale_mirror_seconds };
+type Target = Omit<CorpusRepoFreshnessTarget, "repo">;
+type Freshness = { silent: boolean; mirrorStale: boolean; latest: Report | null };
+
+/** Short-lived memo of ledger walks: bounded, isolated per substrate, expired on a clock that may move backwards. */
+const MEMO_TTL_MS = 30_000;
+const MEMO_CAP = 256;
+type Memo<T> = Map<string, { readonly at: number; readonly value: T }>;
+const targets = new WeakMap<object, Memo<Target>>();
+const freshnesses = new WeakMap<object, Memo<Freshness>>();
+
+async function memo<T>(caches: WeakMap<object, Memo<T>>, context: ServerContext, key: string, compute: () => Promise<T>, cacheable: (value: T) => boolean): Promise<T> {
+	const substrate = context.deps.substrate;
+	const cache = caches.get(substrate) ?? new Map<string, { readonly at: number; readonly value: T }>();
+	caches.set(substrate, cache);
+	const now = context.deps.now().getTime();
+	const held = cache.get(key);
+	if (held !== undefined && now >= held.at && now - held.at < MEMO_TTL_MS) return held.value;
+	const value = await compute();
+	if (!cacheable(value)) return value;
+	cache.set(key, { at: now, value });
+	if (cache.size > MEMO_CAP) {
+		const oldest = cache.keys().next();
+		if (!oldest.done) cache.delete(oldest.value);
 	}
-	return DEFAULT_TARGET;
+	return value;
+}
+
+async function targetOf(context: ServerContext, repo: string): Promise<Target> {
+	return memo(targets, context, repo, async () => {
+		const config = context.deps.config;
+		for await (const event of walkLedger(context.deps, { action: SYNC_TARGET_ACTION })) {
+			const writer = writerOf(event);
+			if (writer !== "server" && !(writer !== null && operatorSurfaces(config).has(writer))) continue;
+			const parsed = z.object({ repo: z.literal(repo), max_silent_seconds: z.number().int().min(60), max_stale_mirror_seconds: z.number().int().min(60) }).safeParse(event.payload);
+			if (parsed.success) return { maxSilentSeconds: parsed.data.max_silent_seconds, maxStaleMirrorSeconds: parsed.data.max_stale_mirror_seconds };
+		}
+		return DEFAULT_TARGET;
+	}, () => true);
 }
 
 /**
  * Whether one host's repository is silent past its target and how long its mirror has been reported stale. Null when the
  * ledger does not answer, so nothing is newly declared.
  */
-async function freshness(context: ServerContext, repo: string, host: string): Promise<{ silent: boolean; mirrorStale: boolean; latest: Report | null } | null> {
-	try {
-		const target = await targetOf(context, repo);
-		const now = context.deps.now().getTime();
-		const window = Math.max(target.maxSilentSeconds, target.maxStaleMirrorSeconds) * 2000;
-		let latest: Report | null = null;
-		let staleSince: number | null = null;
-		let decided = false;
-		for await (const event of walkLedger(context.deps, { action: SYNC_ACTION, since: new Date(now - window).toISOString() })) {
-			for (const report of reportsOf(context, event)) {
-				if (report.repo !== repo || report.host !== host || !report.refreshed) continue;
-				latest ??= report;
-				if (report.mirror === "fetched") decided = true;
-				else if (!decided && report.mirror !== "unfetched") staleSince = Date.parse(report.at);
+async function freshness(context: ServerContext, repo: string, host: string): Promise<Freshness | null> {
+	return memo(
+		freshnesses,
+		context,
+		`${repo}\0${host}`,
+		async () => {
+			try {
+				const target = await targetOf(context, repo);
+				const now = context.deps.now().getTime();
+				const window = Math.max(target.maxSilentSeconds, target.maxStaleMirrorSeconds) * 2000;
+				let latest: Report | null = null;
+				let staleSince: number | null = null;
+				let decided = false;
+				for await (const event of walkLedger(context.deps, { action: SYNC_ACTION, since: new Date(now - window).toISOString() })) {
+					for (const report of reportsOf(context, event)) {
+						if (report.repo !== repo || report.host !== host || !report.refreshed) continue;
+						latest ??= report;
+						if (report.mirror === "fetched") decided = true;
+						else if (!decided && report.mirror !== "unfetched") staleSince = Date.parse(report.at);
+					}
+				}
+				return {
+					silent: latest === null || now - Date.parse(latest.at) > target.maxSilentSeconds * 1000,
+					mirrorStale: staleSince !== null && now - staleSince > target.maxStaleMirrorSeconds * 1000,
+					latest,
+				};
+			} catch {
+				return null;
 			}
-		}
-		return {
-			silent: latest === null || now - Date.parse(latest.at) > target.maxSilentSeconds * 1000,
-			mirrorStale: staleSince !== null && now - staleSince > target.maxStaleMirrorSeconds * 1000,
-			latest,
-		};
-	} catch {
-		return null;
-	}
+		},
+		(value) => value !== null,
+	);
 }
 
 const SyncInput = z.strictObject({
