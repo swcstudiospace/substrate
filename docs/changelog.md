@@ -4,6 +4,11 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-30
 
+### Warehouse charts keep their access across syncs
+
+- `databend-sync.ts` no longer recreates the warehouse views on each run, which removed `superset_reader`'s `SELECT` and failed the Databend charts. It creates a missing view and applies definition changes with `ALTER VIEW`.
+- After deploying, run `infra/superset/reader-grants.sql` once as the warehouse admin to restore the lost grants.
+
 ### Agents are told about the data plane, and search says what they may call
 
 - With `SUBSTRATE_DATAPLANE` on, the MCP server sends `instructions` to every non-guest surface: what the data plane is for, and the calls for claiming files (CF-SWARM-20), handing off work, checking a deploy, filing test evidence and review findings.

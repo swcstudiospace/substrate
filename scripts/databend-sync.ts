@@ -381,7 +381,9 @@ export function buildSchemaSql(database: string): string[] {
 		`ALTER TABLE ${database}.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS sources_used STRING`,
 		`ALTER TABLE ${database}.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS latency_ms BIGINT`,
 		`ALTER TABLE ${database}.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS hit_count BIGINT`,
-		...Object.entries(views).map(([view, sql]) => `CREATE OR REPLACE VIEW ${database}.${view} AS ${sql}`),
+		// Never CREATE OR REPLACE: it makes a new view object, and Databend drops every grant on the old one
+		// (Superset's reader, infra/superset/reader-grants.sql). ALTER VIEW applies a changed definition in place.
+		...Object.entries(views).flatMap(([view, sql]) => [`CREATE VIEW IF NOT EXISTS ${database}.${view} AS ${sql}`, `ALTER VIEW ${database}.${view} AS ${sql}`]),
 	];
 }
 
