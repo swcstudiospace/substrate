@@ -4,7 +4,7 @@ A zcode session authenticates as its own `zcode` surface and reaches
 substrate tools (brief, memory, docs, planning, ledger) through the substrate
 MCP server. `zcode` is in the surface registry (`SURFACES` in
 `packages/mcp-server/src/types.ts`, `PLUGIN_SURFACES` in
-`packages/cli/src/plugins.ts`, `SUBSTRATE_TOKEN_ZCODE=<token> in `.env.example`).
+`packages/cli/src/plugins.ts`, `SUBSTRATE_TOKEN_ZCODE=<token>` in `.env.example`).
 Background on the swarm workspace projection lives in
 [swarm-workspace.md](swarm-workspace.md).
 
