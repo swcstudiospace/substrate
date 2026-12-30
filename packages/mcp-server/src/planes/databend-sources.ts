@@ -226,7 +226,7 @@ export async function readToolReceiptsSource(pgUrl: string, since: string | null
 
 /** Whether this database has the steering audit table: it exists only once the steering audit opt-in has migrated it. */
 export async function hasSteeringAuditSource(pgUrl: string): Promise<boolean> {
-	const [row] = await pgSelect(pgUrl, "SELECT to_regclass('planning_steering_audit') IS NOT NULL AS present");
+	const [row] = await pgSelect(pgUrl, "SELECT to_regclass('public.planning_steering_audit') IS NOT NULL AS present");
 	return row?.present === "true";
 }
 
@@ -241,7 +241,7 @@ export async function readSteeringAuditSource(pgUrl: string, limit: number, offs
 	assertOffset(offset);
 	return pgSelect(
 		pgUrl,
-		`SELECT directive_id, transition, outcome, reason, author_principal, author_kind, target_session_id, idempotency_surface, recorded_at FROM planning_steering_audit ORDER BY recorded_at, id LIMIT ${limit} OFFSET ${offset}`,
+		`SELECT directive_id, transition, outcome, reason, author_principal, author_kind, target_session_id, idempotency_surface, recorded_at FROM public.planning_steering_audit ORDER BY recorded_at, id LIMIT ${limit} OFFSET ${offset}`,
 	);
 }
 

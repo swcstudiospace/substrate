@@ -1254,6 +1254,13 @@ describe("steering audit rows (F7 warehouse coverage)", () => {
 		expect(row.surface).toBe("keyed:muse");
 	});
 
+	test("outcome and reason are clamped to the audit's closed vocabularies before riding in the summary", () => {
+		const smuggled = steeringEventRow({ ...queuedRow, transition: "acknowledged", outcome: "declined", reason: "applied", author_principal: null, author_kind: null }, ingestedAt);
+		expect(smuggled.summary).toBe("steering directive acknowledged declined");
+		const bogus = steeringEventRow({ ...queuedRow, transition: "acknowledged", outcome: "applied-ish", author_principal: null, author_kind: null }, ingestedAt);
+		expect(bogus.summary).toBe("steering directive acknowledged unknown");
+	});
+
 	test("a transition outside queued/acknowledged is named, never mislabelled as queued", () => {
 		const row = steeringEventRow({ ...queuedRow, transition: "superseded" }, ingestedAt);
 		expect(row.kind).toBe("steering.superseded");

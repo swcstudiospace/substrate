@@ -1550,8 +1550,13 @@ export async function syncToolReceipts(state: SyncState, limit: number, source: 
 export function steeringEventRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
 	const directiveId = String(row.directive_id ?? "");
 	const transition = String(row.transition ?? "");
-	const outcome = String(row.outcome ?? "");
-	const reason = String(row.reason ?? "");
+	// The outcome and reason ride in the summary text (the view has no column
+	// for them), so they are clamped to the audit's own closed vocabularies
+	// (outcomes: applied | declined; the only recorded reason is the sweeper's
+	// timeout): a value outside the set can never smuggle an outcome token
+	// into a summary a warehouse consumer parses.
+	const outcome = row.outcome === "applied" || row.outcome === "declined" ? row.outcome : "unknown";
+	const reason = row.reason === "timeout" ? "timeout" : "";
 	const summary =
 		transition === "queued"
 			? "steering directive queued"
