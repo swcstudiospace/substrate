@@ -555,7 +555,7 @@ import { evaluatePreconditions, foldPhaseNotes, framedBody, listView as phaseLis
 import { LOOP_PHASES as PHASE_LOOP_PHASES } from "./loop-event.ts";
 // phase-F24:end
 import { SESSION_ID_RE as MESSAGE_SESSION_ID_RE } from "./planning/presence.ts";
-import { buildReceipts, MESSAGE_DELIVERED_ACTION, MESSAGE_KINDS, MESSAGE_QUEUED_ACTION, MESSAGE_READ_ACTION, MessageIndex, receiptBody, type MessageMeta } from "./steering-messaging.ts";
+import { buildReceipts, MESSAGE_DELIVERED_ACTION, MESSAGE_KINDS, MESSAGE_QUEUED_ACTION, MESSAGE_READ_ACTION, MessageIndex, receiptBody, type MessageMeta, type Receipt } from "./steering-messaging.ts";
 // phase-F11:end
 import { DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_INPUT, LIVE_SESSION_UPDATE_INPUT, LiveSessionBoundary, LiveSessionBoundaryError, liveSessionNotFound, SESSION_BINDING_INPUT, STEERING_ACKNOWLEDGE_INPUT, STEERING_LIST_INPUT, STEERING_QUEUE_INPUT, type LiveCallFailure, type LiveSessionAuditPort, type LiveSessionInvocation, type PreparedLiveCall, type PreparedLiveDispatch, type SteeringWiring } from "./planning/steering-tools.ts";
 import { SteeringInbox, steeringRecordsFromEntries, type SteeringHistorySink, type SteeringRecord } from "./planning/steering.ts";
@@ -12294,7 +12294,7 @@ export class Substrate {
 			const p = queued.payload;
 			meta = { directive_id: id, from_surface: String(p["from_surface"]), from_session: String(p["from_session"]), to_surface: String(p["to_surface"]), to_session: String(p["to_session"]), repo: String(p["repo"]), kind: p["kind"] === "redirect" ? "redirect" : "annotate", queued_at: String(p["queued_at"]) };
 		}
-		if (meta === undefined) return this.messageNotFound();
+		if (meta === undefined) return this.queueReceipts(caller, id);
 		if (!caller.isOperator) {
 			const from = typeof input.proposer_session_id === "string" ? input.proposer_session_id : "";
 			const binding = typeof input.proposer_session_binding === "string" ? input.proposer_session_binding : undefined;
@@ -12308,6 +12308,53 @@ export class Substrate {
 		// phase-UI:begin
 		return { status: 200, body: { ok: true, receipt: signHandoff(body, signer, new Date()), ...(this.config.uiCards ? { card: steeringReceiptCard(body) } : {}) } };
 		// phase-UI:end
+	}
+
+	/**
+	 * ENH-061 (GAP-003): receipts for a directive queued through the steering queue by a human author, which the
+	 * F11 trail above does not cover (it knows only agent messages and their `steering-msg:` ledger chain). A
+	 * queued directive's lifecycle lives in the steering inbox and the durable audit log, so the chain is
+	 * rebuilt from the record: `queued` at its queue time, plus its acknowledgement as `applied` or `declined`.
+	 * `delivered` and `read` have no durable evidence for a queued directive and stay absent — a receipt is
+	 * never inferred. Entitled: an operator, or the author principal's own surface (a human author holds no
+	 * session binding to prove; the surface is what the caller presents). Anyone else, an agent-authored queue
+	 * directive, and an unknown id all answer the same not-found, so existence is never leaked.
+	 */
+	private async queueReceipts(caller: { surface: Surface | null; isOperator: boolean }, id: string): Promise<{ status: number; body: Record<string, unknown> }> {
+		const record = this.steering.inbox?.get(id) ?? (await this.durableDirectiveRecord(id));
+		if (record === null || record.directive.author.kind !== "human") return this.messageNotFound();
+		if (!caller.isOperator && caller.surface !== record.directive.author.principalId) return this.messageNotFound();
+		const queuedAt = new Date(record.queuedAtMs).toISOString();
+		const receipts: Receipt[] = [{ kind: "queued", at: queuedAt }, ...buildReceipts([], record)];
+		const meta: MessageMeta = { directive_id: id, from_surface: record.directive.author.principalId, from_session: "", to_surface: "", to_session: record.directive.targetSessionId, repo: "", kind: record.directive.action === "redirect" ? "redirect" : "annotate", queued_at: queuedAt };
+		const body = receiptBody(meta, receipts, new Date().toISOString());
+		const signer = this.config.handoffKeyId ? { key_id: this.config.handoffKeyId, key: this.config.handoffKeys.get(this.config.handoffKeyId) ?? "" } : null;
+		// phase-UI:begin
+		return { status: 200, body: { ok: true, receipt: signHandoff(body, signer, new Date()), ...(this.config.uiCards ? { card: steeringReceiptCard(body) } : {}) } };
+		// phase-UI:end
+	}
+
+	/** The durable audit record of one directive, open or acknowledged, or null when the log holds no such id (or cannot be read). */
+	private async durableDirectiveRecord(id: string): Promise<SteeringRecord | null> {
+		const sink = this.steeringDurable;
+		if (sink === null) return null;
+		let target: string | null;
+		try {
+			target = await sink.targetSessionOf(id);
+		} catch {
+			return null;
+		}
+		if (target === null) return null;
+		const pages = await Promise.all([
+			sink.readOpenDirectives({ sessionId: target, limit: STEERING_ACKNOWLEDGED_HISTORY_LIMIT }),
+			sink.readRecent({ sessionId: target, limit: STEERING_ACKNOWLEDGED_HISTORY_LIMIT }),
+		]);
+		for (const page of pages) {
+			if (!page.ok) continue;
+			const record = steeringRecordsFromEntries(page.value.entries).find((candidate) => candidate.directive.id === id);
+			if (record !== undefined) return record;
+		}
+		return null;
 	}
 	// phase-F11:end
 	// phase-F24:begin
