@@ -129,6 +129,16 @@ jobs:
         with:
           bun-version: "1.4.0"
 
+      # TREX host creation refuses a host interpreter the job's own uid can
+      # write (runner-provenance F-1 posture): setup-bun's user-local binary
+      # is owner-writable by the runner uid, so the driver is run under a
+      # root-owned copy installed before any PR code executes. A copy, not
+      # a symlink: the verifier resolves the interpreter's realpath.
+      - name: Install root-owned Bun for the review driver
+        run: |
+          sudo install -m 0755 -o root -g root "$HOME/.bun/bin/bun" /usr/local/bin/bun
+          /usr/local/bin/bun --version
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.10"
@@ -365,5 +375,5 @@ jobs:
           # bunfig.toml (a `preload` entry would run with every secret above), .env files and
           # tsconfig.json (whose `paths` could redirect the driver's imports).
           : > "$RUNNER_TEMP/bunfig.toml"
-          bun --config="$RUNNER_TEMP/bunfig.toml" --env-file=/dev/null --no-install \
+          /usr/local/bin/bun --config="$RUNNER_TEMP/bunfig.toml" --env-file=/dev/null --no-install \
             --tsconfig-override="$GITHUB_WORKSPACE/.muse-reviewer/tsconfig.json" ./.muse-reviewer/src/ship/muse-ci.ts

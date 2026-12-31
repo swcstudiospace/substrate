@@ -69,3 +69,39 @@ Activation was authorised by the owner's TREX activation ruling
   comparison; keep `REPO` for the same-repo PR check), then re-pin
   and re-run this pilot. The full record lives in the multi-provider
   programme record (REMAINDERS.md §4.2/§5-C).
+
+## Re-run — provenance fix, re-pin, second gate (2026-12-31, later)
+
+- **Driver fix landed:** swcstudiospace/ultrathink PR #747 (merge
+  `19d61698`) — the provenance verifier now resolves the driver
+  tree's own repository (from its origin remote, read raw so
+  `insteadOf` rewrites cannot steer it, anchored to the same
+  owner/org as the reviewed repo) for the head/tree comparison,
+  keeping `REPO` for the same-repo PR check. Four review rounds;
+  findings fixed in code or dispositioned with evidence on the PR;
+  score recorded as achieved 2/5 (round 4), no 5/5 claimed.
+- **Re-pin landed:** PR #728 (merge `aa7cdf46`) moved `REVIEWER_REF`
+  to `19d61698`. Its review ran under the incoming pin: **genuine
+  5/5, round 1, 0 findings**, and its TREX stage advanced past
+  provenance verification for the first time in the caller topology
+  — then failed closed at the next gate, verbatim: `failed sandbox
+  transport: host interpreter is writable by an untrusted principal,
+  refusing to create host`.
+- **What that gate is:** at host creation the driver refuses an
+  interpreter the job's own uid can write (file or containing dir,
+  owner bit included — the F-1 posture in
+  `src/ship/trex/runner-host.ts`). The driver here runs under
+  setup-bun's user-local binary (`~/.bun/bin/bun`, owned and
+  owner-writable by the runner uid), so the refusal is the check
+  working as designed against this workflow's environment, not a
+  verifier defect.
+- **This PR's remedy:** the workflow now installs a root-owned copy
+  of the same Bun binary (`/usr/local/bin/bun`, mode 0755, root:root)
+  before any PR code executes, and the driver invocation uses that
+  absolute path. A copy, not a symlink — the verifier resolves the
+  interpreter's realpath. No check is weakened: the driver still
+  runs as the runner uid; only the binary's writability changes.
+- **This PR is the pilot re-run:** its review executes TREX under
+  pin `19d61698` with the root-owned interpreter. The outcome is
+  recorded in the multi-provider programme record (REMAINDERS.md
+  §4.2/§4.3) once the verdict posts.
