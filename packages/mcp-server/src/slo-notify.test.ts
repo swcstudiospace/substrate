@@ -283,11 +283,62 @@ describe("SloNotifier", () => {
 		expect(throwing.records["brief.p95"]?.state).toBe("breached");
 	});
 
-	test("an emit that rejects is logged, and the transition is still recorded so the ledger is not asked twice", async () => {
-		const w = world({ SUBSTRATE_SLO_NOTIFY: "1", SUBSTRATE_SLO_NOTIFY_SUSTAIN_S: "0" }, { emit: async () => Promise.reject(new Error("ledger down")) });
+	test("an emit that rejects is logged and the record rolled back, so a later tick after the sustain calls emit again", async () => {
+		let calls = 0;
+		const w = world(
+			{ SUBSTRATE_SLO_NOTIFY: "1", SUBSTRATE_SLO_NOTIFY_SUSTAIN_S: "0", SUBSTRATE_SLO_WEBHOOK_URL: "http://127.0.0.1:9/hook" },
+			{
+				emit: async () => {
+					calls++;
+					return Promise.reject(new Error("ledger down"));
+				},
+			},
+		);
 		w.set(inputs({ catalogue: [catalogue("breached")] }));
-		expect(await w.notifier.tick()).toHaveLength(1);
+		expect(await w.notifier.tick()).toEqual([]);
+		expect(w.records["brief.p95"]).toBeUndefined();
+		expect(w.logs.join("\n")).toContain("brief.p95 breached");
 		expect(w.logs.join("\n")).toContain("ledger down");
+		expect(w.posts).toHaveLength(0);
+		expect(calls).toBe(1);
+		w.clock.now = T0 + 60_000;
+		expect(await w.notifier.tick()).toEqual([]);
+		expect(calls).toBe(2);
+	});
+
+	test("an emit resolving stored false without buffering is logged and rolled back, and the next sustained tick re-emits", async () => {
+		let calls = 0;
+		const w = world(
+			{ SUBSTRATE_SLO_NOTIFY: "1", SUBSTRATE_SLO_NOTIFY_SUSTAIN_S: "0", SUBSTRATE_SLO_WEBHOOK_URL: "http://127.0.0.1:9/hook" },
+			{
+				emit: async () => {
+					calls++;
+					return { stored: false, error: "ledger down" };
+				},
+			},
+		);
+		w.set(inputs({ catalogue: [catalogue("breached")] }));
+		expect(await w.notifier.tick()).toEqual([]);
+		expect(w.records["brief.p95"]).toBeUndefined();
+		expect(w.logs.join("\n")).toContain("brief.p95 breached");
+		expect(w.logs.join("\n")).toContain("ledger down");
+		expect(w.posts).toHaveLength(0);
+		expect(calls).toBe(1);
+		w.clock.now = T0 + 60_000;
+		expect(await w.notifier.tick()).toEqual([]);
+		expect(calls).toBe(2);
+	});
+
+	test("an emit resolving stored false but buffered counts as stored: the record stays and the transition is returned", async () => {
+		const w = world(
+			{ SUBSTRATE_SLO_NOTIFY: "1", SUBSTRATE_SLO_NOTIFY_SUSTAIN_S: "0" },
+			{ emit: async () => ({ stored: false, buffered: true }) },
+		);
+		w.set(inputs({ catalogue: [catalogue("breached")] }));
+		const transitions = await w.notifier.tick();
+		expect(transitions).toHaveLength(1);
+		expect(transitions[0]).toMatchObject({ objective: "brief.p95", state: "breached" });
+		expect(w.records["brief.p95"]).toEqual({ state: "breached", at: T0 });
 		expect(await w.notifier.tick()).toEqual([]);
 	});
 

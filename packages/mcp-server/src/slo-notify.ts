@@ -71,7 +71,12 @@ export interface SloNotifierDeps {
 	settings: SloNotifySettings;
 	/** The evaluators, read fresh each tick; `/slo` serves the same arrays. */
 	evaluate(): NotifyInputs;
-	/** `Substrate.emit`; a rejection is logged and the transition is still recorded, since a retry would store a second event. */
+	/**
+	 * `Substrate.emit`. Resolves `{ stored: false, buffered?: true, error? }` when the
+	 * ledger did not take the event; `buffered: true` still counts as stored (flushed
+	 * later). A rejection or an unbuffered `stored: false` is logged and the record
+	 * rolled back, so a later tick asks the ledger again.
+	 */
 	emit(event: EventInput): Promise<unknown>;
 	/** `Observability.notifyRecords`, mutated in place and saved with the checkpoint. */
 	records: Record<string, NotifyRecord>;
@@ -209,16 +214,27 @@ export class SloNotifier {
 				continue;
 			}
 			this.#since.delete(condition.objective);
-			// Recorded before the emit resolves: a ledger that is slow or down must
-			// not have the same transition emitted again next tick. The event is
-			// fail-open at the ledger like every other, and the checkpoint carries the
-			// record either way.
+			// Written before the emit resolves so concurrent work sees the transition
+			// in flight; rolled back unless the ledger took it (or buffered it), so a
+			// failed store is not mistaken for an announced transition next tick.
+			const prev = this.deps.records[condition.objective];
 			this.deps.records[condition.objective] = { state: wanted, at: now };
 			const event = transitionEvent(condition, wanted);
+			let failure: string | null = null;
 			try {
-				await this.deps.emit(event);
+				const result = await this.deps.emit(event);
+				if (typeof result === "object" && result !== null) {
+					const { stored, buffered, error } = result as { stored?: unknown; buffered?: unknown; error?: unknown };
+					if (stored === false && buffered !== true) failure = error === undefined ? "unknown error" : String(error);
+				}
 			} catch (cause) {
-				this.#log(`slo transition ${condition.objective} ${wanted} not stored: ${cause instanceof Error ? cause.message : String(cause)}`);
+				failure = cause instanceof Error ? cause.message : String(cause);
+			}
+			if (failure !== null) {
+				if (prev === undefined) delete this.deps.records[condition.objective];
+				else this.deps.records[condition.objective] = prev;
+				this.#log(`slo transition ${condition.objective} ${wanted} not stored: ${failure}`);
+				continue;
 			}
 			transitions.push({ objective: condition.objective, state: wanted, event, webhook: await this.#webhook(event, now, condition.objective) });
 		}

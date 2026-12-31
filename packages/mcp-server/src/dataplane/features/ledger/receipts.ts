@@ -64,11 +64,52 @@ async function receiptEvent(deps: FeatureDeps, data: ReceiptData): Promise<Subst
 	return null;
 }
 
+const CHAINED_EVENT_CAP = 256;
+/** Receipt events just appended or found, per ledger client, so chain's guard and data do not walk the ledger again. */
+const chainedEvents = new WeakMap<object, Map<string, SubstrateEvent>>();
+const chainedEventKey = (record: FeatureRecord<ReceiptData>): string => `${record.feature}:${record.key}:${record.version}`;
+
+function chainedEntry(deps: FeatureDeps, create: boolean): Map<string, SubstrateEvent> | undefined {
+	const client = deps.substrate.greptime;
+	if (client === null || client === undefined) return undefined;
+	let entries = chainedEvents.get(client);
+	if (entries === undefined && create) {
+		entries = new Map();
+		chainedEvents.set(client, entries);
+	}
+	return entries;
+}
+
+function remember(deps: FeatureDeps, record: FeatureRecord<ReceiptData>, event: SubstrateEvent): void {
+	const entries = chainedEntry(deps, true);
+	if (entries === undefined) return;
+	const key = chainedEventKey(record);
+	if (!entries.has(key) && entries.size >= CHAINED_EVENT_CAP) entries.delete(entries.keys().next().value ?? "");
+	entries.set(key, event);
+}
+
+function peek(deps: FeatureDeps, record: FeatureRecord<ReceiptData>): SubstrateEvent | undefined {
+	return chainedEntry(deps, false)?.get(chainedEventKey(record));
+}
+
+function take(deps: FeatureDeps, record: FeatureRecord<ReceiptData>): SubstrateEvent | undefined {
+	const entries = chainedEntry(deps, false);
+	if (entries === undefined) return undefined;
+	const key = chainedEventKey(record);
+	const event = entries.get(key);
+	entries.delete(key);
+	return event;
+}
+
 /** Puts the receipt on the session chain unless it is there, then moves the record. A ledger that is down leaves it queued. */
 async function deliver(context: ServerContext, record: FeatureRecord<ReceiptData>): Promise<void> {
 	const data = record.data;
+	let event: SubstrateEvent;
 	try {
-		if ((await receiptEvent(context.deps, data)) === null) {
+		const found = await receiptEvent(context.deps, data);
+		if (found !== null) {
+			event = found;
+		} else {
 			const result = await context.deps.substrate.emit({
 				surface: data.surface as Surface,
 				kind: "tool.call",
@@ -91,7 +132,9 @@ async function deliver(context: ServerContext, record: FeatureRecord<ReceiptData
 				},
 			}, { writer: data.surface as Surface });
 			if (!result.stored) return;
+			event = result.event;
 		}
+		remember(context.deps, record, event);
 	} catch {
 		return;
 	}
@@ -153,10 +196,19 @@ export const receipts: FeatureModule = feature<ReceiptData>({
 			to: "chained",
 			role: "server",
 			input: noInput,
-			guard: ({ deps, record }) => refusal(async () => ((await receiptEvent(deps, record.data)) === null ? "the ledger has not appended this receipt" : null)),
+			guard: ({ deps, record }) =>
+				refusal(async () => {
+					if (peek(deps, record) !== undefined) return null;
+					const found = await receiptEvent(deps, record.data);
+					if (found !== null) {
+						remember(deps, record, found);
+						return null;
+					}
+					return "the ledger has not appended this receipt";
+				}),
 			data: async ({ deps, record }) => {
-				const event = await receiptEvent(deps, record.data);
-				if (event === null) throw new Error("the receipt event is gone from the ledger");
+				const event = take(deps, record);
+				if (event === undefined) throw new Error("the receipt event is gone from the ledger");
 				return { ...record.data, eventId: event.id, hash: event.hash, prev: event.prev };
 			},
 		}),
@@ -356,7 +408,7 @@ export const gaps: FeatureModule = feature<SequenceGap>({
 			const from = sweptTo === null ? floor : Math.max(floor, sweptTo - REORDER_WINDOW_MS);
 			const since = new Date(from).toISOString();
 			const sessions = new Set<string | null>();
-			for await (const event of walkLedger(context.deps, { action: TOOL_RECEIPT_ACTION, since })) sessions.add(event.session_id);
+			for await (const event of walkLedger(context.deps, { action: TOOL_RECEIPT_ACTION, since })) if (callSeq(event) !== null) sessions.add(event.session_id);
 			for await (const gap of walkRecords<SequenceGap>(context, "CF-LEDGER-02", { state: "open" })) sessions.add(gap.data.sessionId);
 			for (const session of sessions) if (session !== null) await detect(context, session);
 			sweptTo = now;

@@ -9,6 +9,7 @@ import { operatorSurfaces } from "../../../config.ts";
 import { sha256Hex } from "../../../event.ts";
 import type { AnchorRow, GreptimeClient, HourLeaf } from "../../../greptime.ts";
 import { redact } from "../../../redact.ts";
+import { rowToEvent } from "../../../service/event-query.ts";
 import type { SubstrateEvent, Surface } from "../../../types.ts";
 import { type Actor, type FeatureApi, type FeatureDeps, type FeatureFilter, type FeatureId, type FeatureRecord, type ServerContext, walkLedger, walkRecords, type Writer, writerOf } from "../../engine/types.ts";
 import { liveSessions } from "../steering/lib.ts";
@@ -146,7 +147,11 @@ export async function sessionEvents(deps: FeatureDeps, sessionId: string, action
 }
 
 export async function sessionEvent(deps: FeatureDeps, sessionId: string, eventId: string): Promise<SubstrateEvent | null> {
-	for await (const event of walkLedger(deps, { session_id: sessionId }, Number.POSITIVE_INFINITY)) if (event.id === eventId) return event;
+	const rows = await store(deps).eventsByIds([eventId], true);
+	for (const row of rows) {
+		const event = rowToEvent(row);
+		if (event.id === eventId && event.session_id === sessionId) return event;
+	}
 	return null;
 }
 

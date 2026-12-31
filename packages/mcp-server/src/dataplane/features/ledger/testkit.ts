@@ -118,9 +118,28 @@ export class World {
 				up();
 				return this.evm.get(ms) ?? null;
 			},
-			eventsByIds: async (ids: string[]) => {
+			eventsByIds: async (ids: string[], includePayload = false) => {
 				up();
-				return this.events.filter((stored) => ids.includes(stored.id)).map((stored) => ({ id: stored.id, session_id: stored.session_id }));
+				return this.events
+					.filter((stored) => ids.includes(stored.id))
+					.map((stored) => ({
+						id: stored.id,
+						ts: Date.parse(stored.ts),
+						surface: stored.surface,
+						session_id: stored.session_id,
+						graph_id: stored.graph_id,
+						node_id: stored.node_id,
+						linear_identifier: stored.linear_identifier,
+						step: stored.step,
+						repo: stored.repo,
+						branch: stored.branch,
+						actor: stored.actor,
+						kind: stored.kind,
+						summary: stored.summary,
+						...(includePayload ? { payload: JSON.stringify(stored.payload) } : {}),
+						hash: stored.hash,
+						prev: stored.prev,
+					}));
 			},
 			anchorCoverage: async () => {
 				up();

@@ -6,7 +6,7 @@ import { createHmac, createPrivateKey, createPublicKey, type KeyObject, sign, ve
 import { hourStart } from "@substrate/ledger";
 import { z } from "zod";
 import { canonicalJson } from "../../../event.ts";
-import type { Surface } from "../../../types.ts";
+import type { SubstrateEvent, Surface } from "../../../types.ts";
 import type { SignedReceipt } from "../../catalogue/ledger.ts";
 import { captureOf } from "../../receipts.ts";
 import { action, creation, feature, type FeatureDeps, type FeatureModule, query, writerOf } from "../../engine/types.ts";
@@ -65,6 +65,7 @@ type SignInput = z.infer<typeof signInput>;
 
 export function signedReceipts(): FeatureModule {
 	let unsigned = 0;
+	const prepared = new Map<string, { event: SubstrateEvent; ingestedAt: string }>();
 	return feature<SignedData>({
 		id: "CF-LEDGER-03",
 		read: (actor, record) => actor.isOperator || actor.surface === record.data.writer,
@@ -86,13 +87,24 @@ export function signedReceipts(): FeatureModule {
 					const writer = surfaceWriter(writerOf(event));
 					if (writer === null) return "the event's writer is not proven";
 					if (!actor.isServer && writer !== actor.surface) return "only the event's writer is given its receipt";
-					return (await ingestTime(deps, event.id)) === null ? "the ledger has not recorded when it ingested this event" : null;
+					const ingestedAt = await ingestTime(deps, event.id);
+					if (ingestedAt === null) return "the ledger has not recorded when it ingested this event";
+					const key = `${input.event_id}:${input.key_id}`;
+					if (prepared.size >= 256) {
+						const oldest = prepared.keys().next().value;
+						if (oldest !== undefined) prepared.delete(oldest);
+					}
+					prepared.set(key, { event, ingestedAt });
+					return null;
 				}),
 			data: async ({ deps, input }) => {
-				const event = await sessionEvent(deps, input.session_id, input.event_id);
+				const key = `${input.event_id}:${input.key_id}`;
+				const held = prepared.get(key);
+				prepared.delete(key);
+				const event = held?.event ?? (await sessionEvent(deps, input.session_id, input.event_id));
 				const secret = deps.config.handoffKeys.get(input.key_id);
 				const writer = event === null ? null : surfaceWriter(writerOf(event));
-				const ingestedAt = event === null ? null : await ingestTime(deps, event.id);
+				const ingestedAt = held?.ingestedAt ?? (event === null ? null : await ingestTime(deps, event.id));
 				if (event === null || writer === null || ingestedAt === null || secret === undefined) throw new Error("the event or its signing key is gone");
 				const { privateKey, publicKey } = signingKey(secret);
 				const receipt = { eventId: event.id, hash: event.hash, ingestedAt, keyId: input.key_id };
