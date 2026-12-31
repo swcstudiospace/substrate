@@ -96,21 +96,35 @@ describe("anchor chain statuses (Phase 168, D4)", () => {
 		expect(anchorVerdictOf({ slot: 1, confirmationStatus: null, err: null })).toBe("processed");
 	});
 
+	const SIG_A = "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziof";
+	const SIG_B = "5KtPn1LGuxhZqpXqmbYBdCxHZkUYnbdMGdiTJmHWPMcV";
+	const sigN = (n: number): string => {
+		const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+		let out = "";
+		let rest = n;
+		do {
+			out = alphabet[rest % 58] + out;
+			rest = Math.floor(rest / 58);
+		} while (rest > 0);
+		return out.padStart(44, "1");
+	};
+
 	test("readAnchorChainStatusesSource skips without an RPC URL and answers per signature with one batched read", async () => {
-		expect(await readAnchorChainStatusesSource({}, ["sig-a"])).toBeNull();
+		expect(await readAnchorChainStatusesSource({}, [SIG_A])).toBeNull();
 		const bodies: Array<{ method?: string; params?: unknown[] }> = [];
 		const answer = async (_url: unknown, init?: RequestInit): Promise<Response> => {
 			const body = JSON.parse(String(init?.body)) as { method?: string; params?: unknown[] };
 			bodies.push(body);
 			const batch = (body.params?.[0] ?? []) as string[];
-			return Response.json({ jsonrpc: "2.0", id: 1, result: { context: { slot: 99 }, value: batch.map((sig) => (sig === "sig-missing" ? null : { slot: 99, confirmations: 10, err: null, confirmationStatus: "finalized" })) } });
+			return Response.json({ jsonrpc: "2.0", id: 1, result: { context: { slot: 99 }, value: batch.map((sig) => (sig === SIG_B ? null : { slot: 99, confirmations: 10, err: null, confirmationStatus: "finalized" })) } });
 		};
 		const stub = spyOn(globalThis, "fetch").mockImplementation(Object.assign(answer, { preconnect: fetch.preconnect }));
 		try {
-			const statuses = await readAnchorChainStatusesSource({ SOLANA_RPC_URL: "http://solana.test" }, ["sig-a", "sig-missing", "sig-a"]);
-			expect(statuses?.get("sig-a")).toEqual({ slot: 99, confirmationStatus: "finalized", err: null });
-			expect(statuses?.get("sig-missing")).toBeNull();
-			expect(statuses?.size).toBe(2);
+			const result = await readAnchorChainStatusesSource({ SOLANA_RPC_URL: "http://solana.test" }, [SIG_A, SIG_B, SIG_A]);
+			expect(result?.failed).toBe(0);
+			expect(result?.statuses.get(SIG_A)).toEqual({ slot: 99, confirmationStatus: "finalized", err: null });
+			expect(result?.statuses.get(SIG_B)).toBeNull();
+			expect(result?.statuses.size).toBe(2);
 			expect(bodies).toHaveLength(1);
 			expect(bodies[0]?.method).toBe("getSignatureStatuses");
 			expect(bodies[0]?.params?.[1]).toEqual({ searchTransactionHistory: true });
@@ -119,7 +133,7 @@ describe("anchor chain statuses (Phase 168, D4)", () => {
 		}
 	});
 
-	test("readAnchorChainStatusesSource batches past the RPC ceiling and surfaces RPC failures", async () => {
+	test("readAnchorChainStatusesSource batches past the RPC ceiling and degrades instead of throwing (F-8)", async () => {
 		let calls = 0;
 		const answer = async (_url: unknown, init?: RequestInit): Promise<Response> => {
 			calls++;
@@ -129,20 +143,47 @@ describe("anchor chain statuses (Phase 168, D4)", () => {
 		};
 		const stub = spyOn(globalThis, "fetch").mockImplementation(Object.assign(answer, { preconnect: fetch.preconnect }));
 		try {
-			const signatures = Array.from({ length: 257 }, (_, i) => `sig-${i}`);
-			const statuses = await readAnchorChainStatusesSource({ SOLANA_RPC_URL: "http://solana.test" }, signatures);
-			expect(statuses?.size).toBe(257);
+			const signatures = Array.from({ length: 257 }, (_, i) => sigN(i + 1));
+			const result = await readAnchorChainStatusesSource({ SOLANA_RPC_URL: "http://solana.test" }, signatures);
+			expect(result?.statuses.size).toBe(257);
+			expect(result?.failed).toBe(0);
 			expect(calls).toBe(5);
 		} finally {
 			stub.mockRestore();
 		}
+		// A wholly failing RPC no longer throws the run away: every signature
+		// comes back unfetched and the caller decides what that means.
 		const failing = spyOn(globalThis, "fetch").mockImplementation(
 			Object.assign(async (): Promise<Response> => Response.json({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "invalid params" } }), { preconnect: fetch.preconnect }),
 		);
 		try {
-			await expect(readAnchorChainStatusesSource({ SOLANA_RPC_URL: "http://solana.test" }, ["sig-a"])).rejects.toThrow("solana rpc failed");
+			const result = await readAnchorChainStatusesSource({ SOLANA_RPC_URL: "http://solana.test" }, [SIG_A]);
+			expect(result?.statuses.size).toBe(0);
+			expect(result?.failed).toBe(1);
 		} finally {
 			failing.mockRestore();
+		}
+	});
+
+	test("a failed batch falls back per signature, and a malformed signature is never sent (F-8)", async () => {
+		const seen: string[][] = [];
+		const answer = async (_url: unknown, init?: RequestInit): Promise<Response> => {
+			const body = JSON.parse(String(init?.body)) as { params?: unknown[] };
+			const batch = (body.params?.[0] ?? []) as string[];
+			seen.push(batch);
+			if (batch.length > 1) return Response.json({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "batch rejected" } });
+			if (batch[0] === SIG_B) return Response.json({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "invalid signature" } });
+			return Response.json({ jsonrpc: "2.0", id: 1, result: { context: { slot: 5 }, value: [{ slot: 5, confirmations: 1, err: null, confirmationStatus: "confirmed" }] } });
+		};
+		const stub = spyOn(globalThis, "fetch").mockImplementation(Object.assign(answer, { preconnect: fetch.preconnect }));
+		try {
+			const result = await readAnchorChainStatusesSource({ SOLANA_RPC_URL: "http://solana.test" }, [SIG_A, SIG_B, "not a signature!!"]);
+			expect(result?.statuses.get(SIG_A)).toEqual({ slot: 5, confirmationStatus: "confirmed", err: null });
+			expect(result?.statuses.has(SIG_B)).toBe(false);
+			expect(result?.failed).toBe(2);
+			expect(seen.flat()).not.toContain("not a signature!!");
+		} finally {
+			stub.mockRestore();
 		}
 	});
 });

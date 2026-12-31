@@ -595,44 +595,83 @@ const SOLANA_RPC_MAX_BODY_BYTES = 8 * 1024 * 1024;
  * getSignatureStatuses with searchTransactionHistory so finalized anchors
  * older than the RPC's recent window still answer. Returns null when the
  * env record carries no SOLANA_RPC_URL (a skip, not a failure); otherwise
- * a Map with one entry per distinct signature (a null value means the RPC
- * has never seen it). This reader only ever reads: getSignatureStatuses
- * submits nothing.
+ * the statuses Map (a null value means the RPC has never seen the
+ * signature) plus the count of signatures no verdict could be fetched for.
+ * This reader only ever reads: getSignatureStatuses submits nothing.
  */
-export async function readAnchorChainStatusesSource(env: LedgerEnvRecord, signatures: readonly string[]): Promise<Map<string, AnchorChainStatus | null> | null> {
+/** One getSignatureStatuses call for one batch. Throws bounded errors only
+ * (status / code / shape) — response text never enters the message. */
+async function fetchAnchorStatusBatch(url: string, batch: readonly string[]): Promise<Array<AnchorChainStatus | null>> {
+	const response = await fetch(url, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSignatureStatuses", params: [batch, { searchTransactionHistory: true }] }),
+		signal: AbortSignal.timeout(SOLANA_RPC_TIMEOUT_MS),
+	});
+	const text = await readCappedText(response, SOLANA_RPC_MAX_BODY_BYTES);
+	if (!response.ok) throw new Error(`solana rpc failed (http ${response.status})`);
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		throw new Error("solana rpc returned a malformed response");
+	}
+	const body = isRecordRow(parsed) ? parsed : {};
+	if (body.error) {
+		const code = isRecordRow(body.error) && typeof body.error.code === "number" && Number.isFinite(body.error.code) ? body.error.code : null;
+		throw new Error(code === null ? "solana rpc failed (unrecognized error)" : `solana rpc failed (code ${code})`);
+	}
+	const result = isRecordRow(body.result) ? body.result : null;
+	const values = result !== null && Array.isArray(result.value) ? result.value : null;
+	if (values === null) throw new Error("solana rpc returned no value array for getSignatureStatuses");
+	return batch.map((_, index) => anchorChainStatusOf(values[index] ?? null));
+}
+
+/** A Solana signature's wire shape (base58, 32–88 chars). A ledger value
+ * outside it can never be a signature; sending one makes the RPC reject
+ * the whole batch it rides in. */
+const SOLANA_SIGNATURE_SHAPE = /^[1-9A-HJ-NP-Za-km-z]{32,88}$/;
+
+export interface AnchorChainStatusesResult {
+	statuses: Map<string, AnchorChainStatus | null>;
+	/** Signatures never sent (malformed) or whose every fetch failed: no
+	 * verdict exists for them this run, and the caller must not invent one. */
+	failed: number;
+}
+
+export async function readAnchorChainStatusesSource(env: LedgerEnvRecord, signatures: readonly string[]): Promise<AnchorChainStatusesResult | null> {
 	const url = env.SOLANA_RPC_URL?.trim().replace(/\/+$/, "");
 	if (!url) return null;
 	const distinct = [...new Set(signatures.filter((signature) => signature !== ""))];
 	const statuses = new Map<string, AnchorChainStatus | null>();
-	for (let start = 0; start < distinct.length; start += ANCHOR_STATUS_BATCH) {
-		const batch = distinct.slice(start, start + ANCHOR_STATUS_BATCH);
-		const response = await fetch(url, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSignatureStatuses", params: [batch, { searchTransactionHistory: true }] }),
-			signal: AbortSignal.timeout(SOLANA_RPC_TIMEOUT_MS),
-		});
-		const text = await readCappedText(response, SOLANA_RPC_MAX_BODY_BYTES);
-		if (!response.ok) throw new Error(`solana rpc failed (http ${response.status})`);
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(text);
-		} catch {
-			throw new Error("solana rpc returned a malformed response");
-		}
-		const body = isRecordRow(parsed) ? parsed : {};
-		if (body.error) {
-			const code = isRecordRow(body.error) && typeof body.error.code === "number" && Number.isFinite(body.error.code) ? body.error.code : null;
-			throw new Error(code === null ? "solana rpc failed (unrecognized error)" : `solana rpc failed (code ${code})`);
-		}
-		const result = isRecordRow(body.result) ? body.result : null;
-		const values = result !== null && Array.isArray(result.value) ? result.value : null;
-		if (values === null) throw new Error("solana rpc returned no value array for getSignatureStatuses");
-		batch.forEach((signature, index) => {
-			statuses.set(signature, anchorChainStatusOf(values[index] ?? null));
-		});
+	let failed = 0;
+	const sendable: string[] = [];
+	for (const signature of distinct) {
+		// Malformed values are counted, never sent: one bad signature must
+		// not reject the batch it rides in (review F-8).
+		if (SOLANA_SIGNATURE_SHAPE.test(signature)) sendable.push(signature);
+		else failed++;
 	}
-	return statuses;
+	for (let start = 0; start < sendable.length; start += ANCHOR_STATUS_BATCH) {
+		const batch = sendable.slice(start, start + ANCHOR_STATUS_BATCH);
+		try {
+			const values = await fetchAnchorStatusBatch(url, batch);
+			batch.forEach((signature, index) => statuses.set(signature, values[index] ?? null));
+		} catch {
+			// A failed batch degrades to per-signature reads; a signature
+			// that still fails is counted and left without a verdict rather
+			// than stalling or falsifying the rest of the run (F-8).
+			for (const signature of batch) {
+				try {
+					const values = await fetchAnchorStatusBatch(url, [signature]);
+					statuses.set(signature, values[0] ?? null);
+				} catch {
+					failed++;
+				}
+			}
+		}
+	}
+	return { statuses, failed };
 }
 
 /**

@@ -2145,7 +2145,20 @@ async function syncAnchorVerification(state: SyncState, options: SyncOptions): P
 		state.details.anchor_verification = "skipped:no-solana-rpc-env";
 		return;
 	}
-	const rows = withTx.map((row) => anchorVerificationWarehouseRow(row, statuses.get(String(row.tx_sig ?? "")) ?? null, state.ingestedAt));
+	if (statuses.failed > 0 && statuses.statuses.size === 0) {
+		// Nothing could be fetched at all: the leg has failed, loudly,
+		// exactly as a thrown read did before failure isolation (F-8).
+		state.details.anchor_verification = `failed:solana rpc verified no signatures (${statuses.failed} unfetched)`;
+		state.totals.failed++;
+		writeDlq(state, { source: "anchors", table: "wh_anchor_verifications", error: state.details.anchor_verification });
+		return;
+	}
+	if (statuses.failed > 0) state.details.anchor_verification_unfetched = String(statuses.failed);
+	// Anchors whose signature has no fetched verdict get no row this run:
+	// an unfetched signature is not a not_found (F-8).
+	const rows = withTx
+		.filter((row) => statuses.statuses.has(String(row.tx_sig ?? "")))
+		.map((row) => anchorVerificationWarehouseRow(row, statuses.statuses.get(String(row.tx_sig ?? "")) ?? null, state.ingestedAt));
 	state.totals.seen += rows.length;
 	await insertRows(state, "anchors", "wh_anchor_verifications", rows);
 }

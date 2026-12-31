@@ -877,7 +877,7 @@ transaction error (an errored anchor never landed, however final),
 otherwise the confirmation status (`processed` / `confirmed` /
 `finalized`), and `not_found` when the RPC has never seen the signature.
 The persisted err text is a summary built from validated tokens and numbers only (`anchorErrSummaryOf`) — raw RPC response text is never stored, and reader failures throw bounded messages (status/code only), so a compromised endpoint cannot write crafted strings into the warehouse or the sync DLQ. Anchors with an empty tx_ref are counted in the run details
-(`anchor_verification_no_tx_ref`) and never sent to the RPC. First live
+(`anchor_verification_no_tx_ref`) and never sent to the RPC. Signatures are shape-checked (base58) before sending — a malformed value is counted (`anchor_verification_unfetched`), never sent, since one bad signature makes the RPC reject its whole batch; a failed batch degrades to per-signature reads, and a signature with no fetched verdict gets no row that run rather than an invented `not_found`. Only a run that fetches nothing at all fails the leg. First live
 verification (2026-12-31): 489 anchors, 489 finalized.
 
 ## Hosted twin (v1.19 phase 131)
