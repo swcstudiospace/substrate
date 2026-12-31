@@ -76,6 +76,8 @@ export interface GreptimeClientOptions {
 	fetch?: typeof fetch;
 	/** How long `hourLeaves` reuses one closed hour's members; 0 reads every time. Default: {@link HOUR_LEAVES_TTL_MS}. */
 	hourLeavesTtlMs?: number;
+	/** How long `anchorForPeriod` reuses one hour's anchor row; 0 reads every time. Default: {@link ANCHOR_ROW_TTL_MS}. */
+	anchorRowTtlMs?: number;
 }
 
 /**
@@ -324,6 +326,15 @@ const APPEND_MODE_TTL_MS = 30_000;
 const HOUR_LEAVES_TTL_MS = 1_800_000;
 /** Closed hours whose members are kept at once; the first one read is dropped past this. */
 const HOUR_LEAVES_CACHE_MAX = 64;
+/**
+ * How long `anchorForPeriod` reuses one hour's row: a sweep's per-record guards
+ * and the features that read an hour's anchor check the same hour hundreds of
+ * times, and a row, once written, does not change for the hour. Only a row is
+ * kept, never a miss: an hour can become anchored at any moment.
+ */
+const ANCHOR_ROW_TTL_MS = 30_000;
+/** Hours whose anchor row is kept at once; the first one read is dropped past this. */
+const ANCHOR_ROW_CACHE_MAX = 256;
 
 const DAY_MS = 86_400_000;
 
@@ -914,6 +925,10 @@ export class GreptimeClient {
 	private readonly hourLeavesTtlMs: number;
 	/** Closed hours' members as last read: hour start -> when read, and the shared read. */
 	private readonly hourLeavesCache = new Map<number, { at: number; leaves: Promise<HourLeaf[]> }>();
+	/** See {@link GreptimeClientOptions.anchorRowTtlMs}. */
+	private readonly anchorRowTtlMs: number;
+	/** Anchored hours' rows as last read: period start -> when read, and the row. A miss is never kept. */
+	private readonly anchorRowCache = new Map<number, { at: number; row: AnchorRow }>();
 
 	/**
 	 * Each session's chain tip as this process last saw it (uplift-2 R5): seeded
@@ -945,6 +960,7 @@ export class GreptimeClient {
 		this.fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
 		this.ledger = options.ledger ?? DEFAULT_LEDGER_SETTINGS;
 		this.hourLeavesTtlMs = options.hourLeavesTtlMs ?? HOUR_LEAVES_TTL_MS;
+		this.anchorRowTtlMs = options.anchorRowTtlMs ?? ANCHOR_ROW_TTL_MS;
 		this.chainTips = this.ledger.chainCache ? new ChainTipCache(this.ledger.chainCacheMax) : null;
 		this.knownSecrets = credentialNeedles(this.config);
 	}
@@ -2326,11 +2342,22 @@ export class GreptimeClient {
 	 * an hour that already has a row is never written again.
 	 */
 	async anchorForPeriod(periodStartMs: number): Promise<AnchorRow | null> {
+		const shared = this.anchorRowTtlMs > 0 ? this.anchorRowCache.get(periodStartMs) : undefined;
+		if (shared !== undefined && this.clock() - shared.at < this.anchorRowTtlMs) return shared.row;
 		const rows = await this.sql(
 			`SELECT ${ANCHOR_COLUMNS} FROM "anchors" WHERE "period_start" = ${this.q(new Date(periodStartMs).toISOString())}`,
 		);
 		const first = rows[0];
-		return first === undefined ? null : parseAnchorRow(first);
+		if (first === undefined) return null;
+		const row = parseAnchorRow(first);
+		if (this.anchorRowTtlMs > 0) {
+			this.anchorRowCache.set(periodStartMs, { at: this.clock(), row });
+			for (const oldest of this.anchorRowCache.keys()) {
+				if (this.anchorRowCache.size <= ANCHOR_ROW_CACHE_MAX) break;
+				this.anchorRowCache.delete(oldest);
+			}
+		}
+		return row;
 	}
 
 	/**

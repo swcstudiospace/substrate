@@ -2207,6 +2207,27 @@ describe("anchors", () => {
 		expect(await new GreptimeClient(config).anchorForPeriod(H11)).toBeNull();
 	});
 
+	test("anchorForPeriod serves an anchored hour from a short cache, re-reads after the TTL, and never caches a miss", async () => {
+		let now = 1_000;
+		const found = stubFetch((statement) =>
+			statement.includes('FROM "anchors"') ? records(COLUMNS, [anchorRow(H10)]) : defaultReply(statement),
+		);
+		const client = new GreptimeClient(config, { clock: () => now, anchorRowTtlMs: 30_000 });
+		const reads = () => found.sql.filter((s) => s.includes('FROM "anchors"')).length;
+		expect((await client.anchorForPeriod(H10))?.tx_sig).toBe(SIG);
+		expect((await client.anchorForPeriod(H10))?.tx_sig).toBe(SIG);
+		expect(reads()).toBe(1);
+		now += 30_000;
+		expect((await client.anchorForPeriod(H10))?.tx_sig).toBe(SIG);
+		expect(reads()).toBe(2);
+
+		const empty = stubFetch((statement) => (statement.includes('FROM "anchors"') ? records(COLUMNS, []) : defaultReply(statement)));
+		const unanchored = new GreptimeClient(config, { clock: () => now, anchorRowTtlMs: 30_000 });
+		expect(await unanchored.anchorForPeriod(H11)).toBeNull();
+		expect(await unanchored.anchorForPeriod(H11)).toBeNull();
+		expect(empty.sql.filter((s) => s.includes('FROM "anchors"'))).toHaveLength(2);
+	});
+
 	test("insertAnchor writes all 11 production columns with stale_hashes NULL and cluster devnet", async () => {
 		const { sql } = stubFetch();
 		await new GreptimeClient(config).insertAnchor({
