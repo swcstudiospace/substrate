@@ -65,11 +65,15 @@ async function receiptEvent(deps: FeatureDeps, data: ReceiptData): Promise<Subst
 }
 
 const CHAINED_EVENT_CAP = 256;
+const CHAINED_EVENT_TTL_MS = 60_000;
+type ChainedEvent = { event: SubstrateEvent; at: number };
 /** Receipt events just appended or found, per ledger client, so chain's guard and data do not walk the ledger again. */
-const chainedEvents = new WeakMap<object, Map<string, SubstrateEvent>>();
-const chainedEventKey = (record: FeatureRecord<ReceiptData>): string => `${record.feature}:${record.key}:${record.version}`;
+const chainedEvents = new WeakMap<object, Map<string, ChainedEvent>>();
+/** The receipt the cached event belongs to: a hit for a different receipt's data must not be reused. */
+const chainedEventKey = (record: FeatureRecord<ReceiptData>): string =>
+	`${record.feature}:${record.key}:${record.version}:${record.data.sessionId}:${record.data.toolCallId}:${record.data.tool}:${record.data.argsDigest}:${record.data.surface}`;
 
-function chainedEntry(deps: FeatureDeps, create: boolean): Map<string, SubstrateEvent> | undefined {
+function chainedEntry(deps: FeatureDeps, create: boolean): Map<string, ChainedEvent> | undefined {
 	const client = deps.substrate.greptime;
 	if (client === null || client === undefined) return undefined;
 	let entries = chainedEvents.get(client);
@@ -85,19 +89,26 @@ function remember(deps: FeatureDeps, record: FeatureRecord<ReceiptData>, event: 
 	if (entries === undefined) return;
 	const key = chainedEventKey(record);
 	if (!entries.has(key) && entries.size >= CHAINED_EVENT_CAP) entries.delete(entries.keys().next().value ?? "");
-	entries.set(key, event);
+	entries.set(key, { event, at: deps.now().getTime() });
+}
+
+/** The live cached entry for this record's receipt data, or undefined when absent, expired or from a clock that moved back. */
+function liveChained(deps: FeatureDeps, record: FeatureRecord<ReceiptData>): ChainedEvent | undefined {
+	const hit = chainedEntry(deps, false)?.get(chainedEventKey(record));
+	if (hit === undefined) return undefined;
+	const age = deps.now().getTime() - hit.at;
+	return age >= 0 && age < CHAINED_EVENT_TTL_MS ? hit : undefined;
 }
 
 function peek(deps: FeatureDeps, record: FeatureRecord<ReceiptData>): SubstrateEvent | undefined {
-	return chainedEntry(deps, false)?.get(chainedEventKey(record));
+	return liveChained(deps, record)?.event;
 }
 
 function take(deps: FeatureDeps, record: FeatureRecord<ReceiptData>): SubstrateEvent | undefined {
 	const entries = chainedEntry(deps, false);
 	if (entries === undefined) return undefined;
-	const key = chainedEventKey(record);
-	const event = entries.get(key);
-	entries.delete(key);
+	const event = liveChained(deps, record)?.event;
+	entries.delete(chainedEventKey(record));
 	return event;
 }
 
@@ -207,8 +218,8 @@ export const receipts: FeatureModule = feature<ReceiptData>({
 					return "the ledger has not appended this receipt";
 				}),
 			data: async ({ deps, record }) => {
-				const event = take(deps, record);
-				if (event === undefined) throw new Error("the receipt event is gone from the ledger");
+				const event = take(deps, record) ?? (await receiptEvent(deps, record.data));
+				if (event === null) throw new Error("the receipt event is gone from the ledger");
 				return { ...record.data, eventId: event.id, hash: event.hash, prev: event.prev };
 			},
 		}),
@@ -408,7 +419,7 @@ export const gaps: FeatureModule = feature<SequenceGap>({
 			const from = sweptTo === null ? floor : Math.max(floor, sweptTo - REORDER_WINDOW_MS);
 			const since = new Date(from).toISOString();
 			const sessions = new Set<string | null>();
-			for await (const event of walkLedger(context.deps, { action: TOOL_RECEIPT_ACTION, since })) if (callSeq(event) !== null) sessions.add(event.session_id);
+			for await (const event of walkLedger(context.deps, { action: TOOL_RECEIPT_ACTION, since })) sessions.add(event.session_id);
 			for await (const gap of walkRecords<SequenceGap>(context, "CF-LEDGER-02", { state: "open" })) sessions.add(gap.data.sessionId);
 			for (const session of sessions) if (session !== null) await detect(context, session);
 			sweptTo = now;

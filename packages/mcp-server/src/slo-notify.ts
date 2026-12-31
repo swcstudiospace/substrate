@@ -213,7 +213,6 @@ export class SloNotifier {
 			} else if (now - seen.at < sustainMs) {
 				continue;
 			}
-			this.#since.delete(condition.objective);
 			// Written before the emit resolves so concurrent work sees the transition
 			// in flight; rolled back unless the ledger took it (or buffered it), so a
 			// failed store is not mistaken for an announced transition next tick.
@@ -233,9 +232,13 @@ export class SloNotifier {
 			if (failure !== null) {
 				if (prev === undefined) delete this.deps.records[condition.objective];
 				else this.deps.records[condition.objective] = prev;
+				// The sustain anchor stays, so the next tick retries the ledger store without another full sustain;
+				// the independent webhook alert still goes out while the ledger is down.
 				this.#log(`slo transition ${condition.objective} ${wanted} not stored: ${failure}`);
+				await this.#webhook(event, now, condition.objective);
 				continue;
 			}
+			this.#since.delete(condition.objective);
 			transitions.push({ objective: condition.objective, state: wanted, event, webhook: await this.#webhook(event, now, condition.objective) });
 		}
 		return transitions;

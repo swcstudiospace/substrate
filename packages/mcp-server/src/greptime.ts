@@ -2288,22 +2288,10 @@ export class GreptimeClient {
 		const ids = [...first.keys()];
 		for (let i = 0; i < ids.length; i += IN_BATCH) {
 			const batch = ids.slice(i, i + IN_BATCH).map((id) => this.q(id)).join(", ");
-			const history = await this.sql(
-				`SELECT "event_id", "ingested_at" FROM "event_ingest" WHERE "event_id" IN (${batch})`,
+			const earlier = await this.sql(
+				`SELECT DISTINCT "event_id" FROM "event_ingest" WHERE "ingested_at" < ${at(startMs)} AND "event_id" IN (${batch})`,
 			);
-			const earliest = new Map<string, number>();
-			for (const row of history) {
-				const id = String(row.event_id);
-				const ingested = epochMs(row.ingested_at);
-				if (!Number.isFinite(ingested)) {
-					throw new GreptimeError(`hour member ${id} has an ingest record with a time that is not a number`);
-				}
-				const seen = earliest.get(id);
-				if (seen === undefined || ingested < seen) earliest.set(id, ingested);
-			}
-			for (const [id, at] of earliest) {
-				if (at < startMs) first.delete(id);
-			}
+			for (const row of earlier) first.delete(String(row.event_id));
 		}
 		const members = [...first]
 			.map(([event_id, v]) => ({ event_id, ...v }))

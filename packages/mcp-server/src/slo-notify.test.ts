@@ -299,7 +299,7 @@ describe("SloNotifier", () => {
 		expect(w.records["brief.p95"]).toBeUndefined();
 		expect(w.logs.join("\n")).toContain("brief.p95 breached");
 		expect(w.logs.join("\n")).toContain("ledger down");
-		expect(w.posts).toHaveLength(0);
+		expect(w.posts).toHaveLength(1);
 		expect(calls).toBe(1);
 		w.clock.now = T0 + 60_000;
 		expect(await w.notifier.tick()).toEqual([]);
@@ -322,7 +322,7 @@ describe("SloNotifier", () => {
 		expect(w.records["brief.p95"]).toBeUndefined();
 		expect(w.logs.join("\n")).toContain("brief.p95 breached");
 		expect(w.logs.join("\n")).toContain("ledger down");
-		expect(w.posts).toHaveLength(0);
+		expect(w.posts).toHaveLength(1);
 		expect(calls).toBe(1);
 		w.clock.now = T0 + 60_000;
 		expect(await w.notifier.tick()).toEqual([]);

@@ -152,6 +152,8 @@ export async function sessionEvent(deps: FeatureDeps, sessionId: string, eventId
 		const event = rowToEvent(row);
 		if (event.id === eventId && event.session_id === sessionId) return event;
 	}
+	// An event the by-id read does not return (not yet flushed, or a ledger that answered without it) still gets the session walk.
+	for await (const event of walkLedger(deps, { session_id: sessionId }, Number.POSITIVE_INFINITY)) if (event.id === eventId) return event;
 	return null;
 }
 

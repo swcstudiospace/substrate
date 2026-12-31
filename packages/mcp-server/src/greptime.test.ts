@@ -1919,8 +1919,8 @@ describe("hourLeaves", () => {
 
 	function stubHour(overrides: { hashRows?: unknown[][]; earlierRows?: unknown[][] } = {}): { sql: string[] } {
 		return stubFetch((statement) => {
-			if (statement.includes('FROM "event_ingest"') && statement.includes('"event_id" IN (')) {
-				return records(["event_id", "ingested_at"], overrides.earlierRows ?? [[E4, H10 - 1000]]);
+			if (statement.includes("SELECT DISTINCT")) {
+				return records(["event_id"], overrides.earlierRows ?? [[E4]]);
 			}
 			if (statement.includes('FROM "agent_events"')) {
 				return records(
@@ -1968,13 +1968,12 @@ describe("hourLeaves", () => {
 		const { sql } = stubHour();
 		await new GreptimeClient(config).hourLeaves(H10);
 		const member =
-			sql.find((s) => s.includes('FROM "event_ingest"') && s.includes('"ingested_at" >= ')) ?? "";
+			sql.find((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT")) ?? "";
 		expect(member).toContain(`"ingested_at" >= '${new Date(H10).toISOString()}'`);
 		expect(member).toContain(`"ingested_at" < '${new Date(H11).toISOString()}'`);
-		const lookback =
-			sql.find((s) => s.includes('FROM "event_ingest"') && s.includes('"event_id" IN (')) ?? "";
-		expect(lookback).toContain('"event_id" IN (');
-		expect(lookback).not.toContain('"ingested_at" <');
+		const lookback = sql.find((s) => s.includes("SELECT DISTINCT")) ?? "";
+		expect(lookback).toContain(`"ingested_at" < '${new Date(H10).toISOString()}'`);
+		expect(lookback).toContain("IN (");
 		const hashes = sql.find((s) => s.includes('FROM "agent_events"')) ?? "";
 		expect(hashes).toContain('"ts" >=');
 		expect(hashes).toContain('"ts" <=');
@@ -2021,7 +2020,7 @@ describe("hourLeaves", () => {
 		expect(leaves).toEqual([]);
 		expect(sql.filter((s) => s.includes("SHOW CREATE TABLE"))).toHaveLength(1);
 		expect(sql.filter((s) => s.includes('FROM "event_ingest"'))).toHaveLength(1);
-		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && s.includes('"event_id" IN ('))).toHaveLength(0);
+		expect(sql.filter((s) => s.includes("SELECT DISTINCT"))).toHaveLength(0);
 	});
 
 	test("reuses one closed hour's members inside the memo window and reads them again after", async () => {
@@ -2029,12 +2028,12 @@ describe("hourLeaves", () => {
 		const { sql } = stubHour();
 		const client = new GreptimeClient(config, { clock: () => now, hourLeavesTtlMs: 60_000 });
 		const first = await client.hourLeaves(H10);
-		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && s.includes('"ingested_at" >= '))).toHaveLength(1);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT"))).toHaveLength(1);
 		expect(await client.hourLeaves(H10)).toEqual(first);
-		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && s.includes('"ingested_at" >= '))).toHaveLength(1);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT"))).toHaveLength(1);
 		now += 60_000;
 		await client.hourLeaves(H10);
-		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && s.includes('"ingested_at" >= '))).toHaveLength(2);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT"))).toHaveLength(2);
 	});
 
 	test("does not reuse an hour that has not closed", async () => {
@@ -2043,19 +2042,17 @@ describe("hourLeaves", () => {
 		const client = new GreptimeClient(config, { clock: () => now, hourLeavesTtlMs: 60_000 });
 		await client.hourLeaves(H10);
 		await client.hourLeaves(H10);
-		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && s.includes('"ingested_at" >= ')).length).toBe(2);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT")).length).toBe(2);
 	});
 
 	test("does not keep a failed read", async () => {
 		let fail = true;
 		const { sql } = stubFetch((statement) => {
-			if (fail && statement.includes('FROM "event_ingest"') && statement.includes('"ingested_at" >= ')) {
+			if (fail && statement.includes('FROM "event_ingest"') && !statement.includes("DISTINCT")) {
 				fail = false;
 				return new Response("nope", { status: 500 });
 			}
-			if (statement.includes('FROM "event_ingest"') && statement.includes('"event_id" IN (')) {
-				return records(["event_id", "ingested_at"], []);
-			}
+			if (statement.includes("SELECT DISTINCT")) return records(["event_id"], []);
 			if (statement.includes('FROM "agent_events"')) return records(["id", "hash"], [[E1, HA]]);
 			if (statement.includes('FROM "event_ingest"')) return records(["event_id", "ingested_at", "event_ts"], [[E1, TIE, E1TS]]);
 			return defaultReply(statement);
@@ -2063,7 +2060,7 @@ describe("hourLeaves", () => {
 		const client = new GreptimeClient(config, { clock: () => H10 + 60 * 60_000 + INGEST_LAG_MS, hourLeavesTtlMs: 60_000 });
 		await expect(client.hourLeaves(H10)).rejects.toThrow();
 		expect(await client.hourLeaves(H10)).toEqual([{ event_id: E1, ingested_at: TIE, hash: HA }]);
-		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && s.includes('"ingested_at" >= ')).length).toBe(2);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT")).length).toBe(2);
 	});
 
 	test("refuses to read membership when event_ingest is not append-only", async () => {
@@ -2089,9 +2086,7 @@ describe("hourLeaves", () => {
 	test("batches the lookback and the hash lookup at 500 ids", async () => {
 		const ids = Array.from({ length: 501 }, (_, i) => `evt_batch_${String(i).padStart(4, "0")}`);
 		const { sql } = stubFetch((statement) => {
-			if (statement.includes('FROM "event_ingest"') && statement.includes('"event_id" IN (')) {
-				return records(["event_id", "ingested_at"], []);
-			}
+			if (statement.includes("SELECT DISTINCT")) return records(["event_id"], []);
 			if (statement.includes('FROM "agent_events"')) {
 				const wanted = ids.filter((id) => statement.includes(`'${id}'`));
 				return records(
@@ -2111,7 +2106,7 @@ describe("hourLeaves", () => {
 		expect(leaves).toHaveLength(501);
 		expect(leaves[0]?.event_id).toBe(ids[0]);
 		expect(leaves[500]?.event_id).toBe(ids[500]);
-		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && s.includes('"event_id" IN ('))).toHaveLength(2);
+		expect(sql.filter((s) => s.includes("SELECT DISTINCT"))).toHaveLength(2);
 		expect(sql.filter((s) => s.includes('FROM "agent_events"'))).toHaveLength(2);
 	});
 });

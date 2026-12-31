@@ -42,35 +42,11 @@ export async function withdrawnQuestions(context: ServerContext): Promise<Set<st
 	return new Set((await records<WithdrawData>(context, WITHDRAW, ["withdrawn", "notifying", "closed"])).map((record) => record.data.questionId));
 }
 
-const ANSWER_WRITER_TTL_MS = 60_000;
-const ANSWER_WRITER_CAP = 1024;
-type AnswerWriterEntry = { writer: Surface; at: number };
-/** Proven answer writers, per ledger client, so guards and sweeps do not walk the same question's notes again. */
-const answerWriters = new WeakMap<object, Map<string, AnswerWriterEntry>>();
-
 /** Who the answer notes of a question were authenticated as. */
 async function writerOfAnswer(context: ServerContext, questionId: string): Promise<Surface | null> {
-	const client = context.deps.substrate.greptime;
-	const now = context.deps.now().getTime();
-	if (client !== null && client !== undefined) {
-		const cached = answerWriters.get(client)?.get(questionId);
-		if (cached !== undefined && now >= cached.at && now - cached.at < ANSWER_WRITER_TTL_MS) return cached.writer;
-	}
-	const remember = (writer: Surface): Surface => {
-		if (client !== null && client !== undefined) {
-			let entries = answerWriters.get(client);
-			if (entries === undefined) {
-				entries = new Map();
-				answerWriters.set(client, entries);
-			}
-			if (entries.size >= ANSWER_WRITER_CAP) entries.delete(entries.keys().next().value ?? "");
-			entries.set(questionId, { writer, at: now });
-		}
-		return writer;
-	};
 	for (const note of await events(context, { action: HTIL_ANSWER_ACTION, session_id: `htil:${questionId}` })) {
 		const writer = writerOf(note);
-		if (writer !== null && writer !== "server") return remember(writer);
+		if (writer !== null && writer !== "server") return writer;
 	}
 	return null;
 }
