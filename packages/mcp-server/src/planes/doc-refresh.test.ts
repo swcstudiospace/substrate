@@ -29,11 +29,52 @@ function tempCursorPath(): string {
 	return join(mkdtempSync(join(tmpdir(), "doc-refresh-")), "cursor.json");
 }
 
-function recordingQuery(rows: Array<Record<string, unknown>>, seen: { sql: string[]; since: number[] }): GreptimeQuery {
+interface FakeIngestRecord {
+	event_id: string;
+	ingested_at: number;
+	event_ts: number;
+}
+
+/** The ids inside a statement's `IN (...)` list. Test ids carry no quotes, so a literal scan is exact. */
+function quotedIds(sql: string): string[] {
+	const open = sql.indexOf(" IN (");
+	const close = sql.indexOf(")", open);
+	return [...sql.slice(open + 5, close).matchAll(/'([^']*)'/g)].map((match) => match[1] ?? "");
+}
+
+/**
+ * A fake two-table ledger — ingest records plus event rows — answering each
+ * statement the way production Greptime would: the window read honours the
+ * cursor and its LIMIT, the anti-join answers which listed ids hold a record
+ * at or before the cursor, the fetch answers the listed event rows.
+ */
+function fakeLedger(
+	ingest: FakeIngestRecord[],
+	events: Array<Record<string, unknown>>,
+	seen: { sql: string[]; since: number[] },
+): GreptimeQuery {
 	return async (sql: string, params: { since: number }) => {
 		seen.sql.push(sql);
 		seen.since.push(params.since);
-		return rows.filter((row) => typeof row["cursor"] === "number" && (row["cursor"] as number) > params.since);
+		if (sql.includes('"event_ingest"')) {
+			if (sql.includes('"event_id" IN')) {
+				const ids = quotedIds(sql);
+				return ingest
+					.filter((record) => ids.includes(record.event_id) && record.ingested_at <= params.since)
+					.map((record) => ({ event_id: record.event_id }));
+			}
+			const limit = Number(sql.match(/LIMIT (\d+)/)?.[1] ?? 500);
+			return ingest
+				.filter((record) => record.ingested_at > params.since)
+				.sort((a, b) => a.ingested_at - b.ingested_at)
+				.slice(0, limit)
+				.map((record) => ({ event_id: record.event_id, ingested_at: record.ingested_at, event_ts: record.event_ts }));
+		}
+		if (sql.includes('"agent_events"')) {
+			const ids = quotedIds(sql);
+			return events.filter((row) => ids.includes(String(row["id"])));
+		}
+		throw new Error(`fake ledger: unmodelled statement: ${sql}`);
 	};
 }
 
@@ -88,15 +129,18 @@ describe("filterFileChangeKinds", () => {
 });
 
 describe("pollAgentEvents + durable cursor", () => {
-	test("tracer: one hardcoded fake row flows poll -> filter -> storeCursor", async () => {
+	const TRACER_INGEST: FakeIngestRecord[] = [{ event_id: "evt-tracer", ingested_at: 42, event_ts: 40 }];
+	const TRACER_EVENT_ROW = { id: "evt-tracer", ts: 40, kind: "file-change", payload: { doc: "a.md" } };
+
+	test("tracer: one fake ledger event flows poll -> filter -> storeCursor", async () => {
 		const seen = { sql: [] as string[], since: [] as number[] };
-		const result = await pollAgentEvents(recordingQuery([TRACER_ROW], seen), { since: 0 });
+		const result = await pollAgentEvents(fakeLedger(TRACER_INGEST, [TRACER_EVENT_ROW], seen), { since: 0 });
 		expect(result.held).toBe(false);
 		expect(result.events).toEqual([{ docKey: "a.md", cursor: 42 }]);
 		expect(result.cursor).toBe(42);
-		expect(seen.sql).toHaveLength(1);
-		expect(seen.sql[0]).toContain("agent_events");
-		expect(seen.since).toEqual([0]);
+		expect(seen.sql.some((sql) => sql.includes('"event_ingest"'))).toBe(true);
+		expect(seen.sql.some((sql) => sql.includes('"agent_events"'))).toBe(true);
+		expect(seen.since).toEqual([0, 0, 0]);
 
 		const path = tempCursorPath();
 		storeCursor(path, result.cursor);
@@ -109,12 +153,16 @@ describe("pollAgentEvents + durable cursor", () => {
 		const resumed = loadCursor(path);
 		const seen = { sql: [] as string[], since: [] as number[] };
 		const result = await pollAgentEvents(
-			recordingQuery([TRACER_ROW, { kind: "file.edit", doc: "b.md", cursor: 43 }], seen),
+			fakeLedger(
+				[...TRACER_INGEST, { event_id: "evt-b", ingested_at: 43, event_ts: 41 }],
+				[TRACER_EVENT_ROW, { id: "evt-b", ts: 41, kind: "file.edit", payload: { doc: "b.md" } }],
+				seen,
+			),
 			{ since: resumed },
 		);
 		expect(result.events).toEqual([{ docKey: "b.md", cursor: 43 }]);
 		expect(result.cursor).toBe(43);
-		expect(seen.since).toEqual([42]);
+		expect(seen.since[0]).toBe(42);
 	});
 
 	test("missing or malformed cursor files fall back fail-open", () => {
@@ -128,6 +176,65 @@ describe("pollAgentEvents + durable cursor", () => {
 		};
 		const result = await pollAgentEvents(query, { since: 42 });
 		expect(result).toEqual({ events: [], cursor: 42, held: true });
+	});
+
+	test("a backdated event (old ts, fresh ingested_at) is delivered: the cursor rides ingestion order, not ts", async () => {
+		const seen = { sql: [] as string[], since: [] as number[] };
+		const result = await pollAgentEvents(
+			fakeLedger(
+				[{ event_id: "evt-old", ingested_at: 5_000, event_ts: 10 }],
+				[{ id: "evt-old", ts: 10, kind: "file.edit", payload: { path: "old.md" } }],
+				seen,
+			),
+			{ since: 100 },
+		);
+		expect(result).toEqual({ events: [{ docKey: "old.md", cursor: 5_000 }], cursor: 5_000, held: false });
+	});
+
+	test("a retry record after the cursor never re-delivers an event first ingested before it", async () => {
+		const seen = { sql: [] as string[], since: [] as number[] };
+		const result = await pollAgentEvents(
+			fakeLedger(
+				[
+					{ event_id: "evt-retry", ingested_at: 10, event_ts: 9 },
+					{ event_id: "evt-retry", ingested_at: 99, event_ts: 9 },
+				],
+				[{ id: "evt-retry", ts: 9, kind: "file.edit", payload: { doc: "retry.md" } }],
+				seen,
+			),
+			{ since: 42 },
+		);
+		expect(result.events).toEqual([]);
+		// The dropped retry still advances the cursor: it was SEEN in the window.
+		expect(result.cursor).toBe(99);
+		expect(result.held).toBe(false);
+	});
+
+	test("non-file records advance the cursor with zero events", async () => {
+		const seen = { sql: [] as string[], since: [] as number[] };
+		const result = await pollAgentEvents(
+			fakeLedger(
+				[{ event_id: "evt-note", ingested_at: 77, event_ts: 70 }],
+				[{ id: "evt-note", ts: 70, kind: "note", payload: { doc: "n.md" } }],
+				seen,
+			),
+			{ since: 0 },
+		);
+		expect(result).toEqual({ events: [], cursor: 77, held: false });
+	});
+
+	test("a full window leaves the cursor at maxSeen - 1, so the boundary millisecond is re-polled", async () => {
+		const ingest: FakeIngestRecord[] = Array.from({ length: 500 }, (_, i) => ({
+			event_id: `evt-${i}`,
+			ingested_at: 1_000 + i,
+			event_ts: 900 + i,
+		}));
+		const seen = { sql: [] as string[], since: [] as number[] };
+		const result = await pollAgentEvents(fakeLedger(ingest, [], seen), { since: 0 });
+		expect(result.events).toEqual([]);
+		expect(result.cursor).toBe(1_498);
+		const boundary = await pollAgentEvents(fakeLedger(ingest, [], seen), { since: result.cursor });
+		expect(boundary.cursor).toBe(1_499);
 	});
 });
 

@@ -28,14 +28,54 @@ import {
 	type SingleDocRefreshPlan,
 } from "./planes/doc-refresh.ts";
 
+let rowSeq = 0;
+
 function row(cursor: number, doc = "docs/runbook.md", repo: string | null = "substrate"): Record<string, unknown> {
-	return { kind: "file.edit", ingested_at: cursor, doc, ...(repo === null ? {} : { repo }) };
+	rowSeq += 1;
+	return { id: `evt-row-${rowSeq}`, ts: cursor, kind: "file.edit", ingested_at: cursor, doc, ...(repo === null ? {} : { repo }) };
 }
 
+/** The ids inside a statement's `IN (...)` list. Test ids carry no quotes, so a literal scan is exact. */
+function quotedIds(sql: string): string[] {
+	const open = sql.indexOf(" IN (");
+	const close = sql.indexOf(")", open);
+	return [...sql.slice(open + 5, close).matchAll(/'([^']*)'/g)].map((match) => match[1] ?? "");
+}
+
+/**
+ * The rows as a fake two-table ledger: each row's `ingested_at` becomes its
+ * ingest record, and each statement is answered the way production Greptime
+ * would — window by cursor + LIMIT, anti-join by listed ids, fetch by ids.
+ * `seenSince` records each poll's starting cursor (consecutive duplicates
+ * collapsed: one poll issues several statements at the same cursor).
+ */
 function queryOf(rows: Array<Record<string, unknown>>, seenSince?: number[]): GreptimeQuery {
-	return async (_sql, params) => {
-		seenSince?.push(params.since);
-		return rows;
+	const ingest = rows.map((r) => ({
+		event_id: String(r["id"]),
+		ingested_at: Number(r["ingested_at"]),
+		event_ts: Number(r["ts"]),
+	}));
+	return async (sql, params) => {
+		if (seenSince !== undefined && seenSince[seenSince.length - 1] !== params.since) seenSince.push(params.since);
+		if (sql.includes('"event_ingest"')) {
+			if (sql.includes('"event_id" IN')) {
+				const ids = quotedIds(sql);
+				return ingest
+					.filter((record) => ids.includes(record.event_id) && record.ingested_at <= params.since)
+					.map((record) => ({ event_id: record.event_id }));
+			}
+			const limit = Number(sql.match(/LIMIT (\d+)/)?.[1] ?? 500);
+			return ingest
+				.filter((record) => record.ingested_at > params.since)
+				.sort((a, b) => a.ingested_at - b.ingested_at)
+				.slice(0, limit)
+				.map((record) => ({ event_id: record.event_id, ingested_at: record.ingested_at, event_ts: record.event_ts }));
+		}
+		if (sql.includes('"agent_events"')) {
+			const ids = quotedIds(sql);
+			return rows.filter((r) => ids.includes(String(r["id"])));
+		}
+		throw new Error(`fake ledger: unmodelled statement: ${sql}`);
 	};
 }
 

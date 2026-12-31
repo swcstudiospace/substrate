@@ -23,8 +23,10 @@ import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { canonicalJson } from "../event.ts";
 import type { DeadLetterStore } from "../event-dead-letter.ts";
+import { EVENT_COLUMN_LIST } from "../greptime.ts";
 import { outboxBackoffMs } from "../outbox-file.ts";
 import { redact } from "../redact.ts";
+import { quote } from "../sql-literal.ts";
 import type { SubstrateEvent } from "../types.ts";
 
 /** Greptime `agent_events` kinds that name a file/doc change. Everything else is ignored. */
@@ -141,28 +143,100 @@ export function filterFileChangeKinds(rows: Array<Record<string, unknown>>): Doc
 	return events;
 }
 
+/** Rows one poll window reads from `event_ingest` before it stops: the bound every ledger read carries. */
+export const POLL_WINDOW_LIMIT = 500;
+
 /**
- * Poll `agent_events` for file/change rows after `since`.
- * Fail-open: a throwing query resolves to `{ events: [], cursor: since, held: true }`.
+ * Poll for file/change events after `since`, in first-ingest order.
+ *
+ * The durable cursor is an ingestion timestamp, and ingestion order lives in
+ * `event_ingest` — `agent_events` carries no `ingested_at` (the Phase-102
+ * poll read it there and Greptime refused the plan). The poll is therefore a
+ * two-step client join, the shape the Greptime client's `readHourLeaves`
+ * already uses: a bounded window over `event_ingest`, an anti-join dropping
+ * any event with a record at or before the cursor (first-ingest semantics,
+ * D27-10 — a retry after the cursor never re-delivers an event first
+ * ingested before it), then the surviving events' rows, bounded on the time
+ * index when every candidate carries its `event_ts`. Each fetched row is
+ * stamped with its first `ingested_at`, which the existing mapping reads as
+ * the event's cursor.
+ *
+ * The cursor advances to the newest `ingested_at` SEEN in the window —
+ * including non-file and dropped-retry records, so non-file volume can never
+ * head-of-line block the poll behind one window. A full window stores one
+ * below that maximum, so the boundary millisecond is re-polled (a duplicate
+ * observation, never a loss). Fail-open: any failed read resolves to
+ * `{ events: [], cursor: since, held: true }`.
  */
 export async function pollAgentEvents(query: GreptimeQuery, opts: { since: number }): Promise<PollResult> {
-	const kinds = FILE_CHANGE_KINDS.map((kind) => `'${kind}'`).join(", ");
-	const sql =
-		`SELECT * FROM "agent_events" WHERE "kind" IN (${kinds}) AND "ingested_at" > ${opts.since} ` +
-		`ORDER BY "ingested_at" ASC LIMIT 500`;
-	let rows: Array<Record<string, unknown>>;
+	const sinceIso = quote(new Date(opts.since).toISOString());
 	try {
-		rows = await query(sql, { since: opts.since });
+		const windowRows = await query(
+			`SELECT "event_id", "ingested_at", "event_ts" FROM "event_ingest" ` +
+				`WHERE "ingested_at" > ${sinceIso} ORDER BY "ingested_at" ASC LIMIT ${POLL_WINDOW_LIMIT}`,
+			{ since: opts.since },
+		);
+		// The window is ingest-ordered, so the first row seen for an id is its
+		// first ingest inside the window (D27-10).
+		const firstById = new Map<string, { ingestedAt: number; eventTs: number | null }>();
+		let maxSeen: number | null = null;
+		for (const row of windowRows) {
+			const id = stringField(row, "event_id");
+			const ingestedAt = numericField(row, "ingested_at");
+			if (id === null || ingestedAt === null) {
+				throw new Error("doc-refresh poll: an event_ingest row names no readable event_id/ingested_at");
+			}
+			if (maxSeen === null || ingestedAt > maxSeen) maxSeen = ingestedAt;
+			if (!firstById.has(id)) firstById.set(id, { ingestedAt, eventTs: numericField(row, "event_ts") });
+		}
+		let cursor = opts.since;
+		if (maxSeen !== null) cursor = windowRows.length >= POLL_WINDOW_LIMIT ? maxSeen - 1 : maxSeen;
+		if (firstById.size === 0) return { events: [], cursor, held: false };
+
+		const ids = [...firstById.keys()];
+		const list = ids.map((id) => quote(id)).join(", ");
+		const earlierRows = await query(
+			`SELECT "event_id" FROM "event_ingest" WHERE "ingested_at" <= ${sinceIso} AND "event_id" IN (${list})`,
+			{ since: opts.since },
+		);
+		const earlier = new Set<string>();
+		for (const row of earlierRows) {
+			const id = stringField(row, "event_id");
+			if (id !== null) earlier.add(id);
+		}
+		const survivors = ids.filter((id) => !earlier.has(id));
+		if (survivors.length === 0) return { events: [], cursor, held: false };
+
+		const stamps: number[] = [];
+		let bounded = true;
+		for (const id of survivors) {
+			const eventTs = firstById.get(id)?.eventTs ?? null;
+			if (eventTs === null) {
+				bounded = false;
+				break;
+			}
+			stamps.push(eventTs);
+		}
+		const timeBound = bounded
+			? ` AND "ts" >= ${quote(new Date(Math.min(...stamps)).toISOString())}` +
+				` AND "ts" <= ${quote(new Date(Math.max(...stamps)).toISOString())}`
+			: "";
+		const survivorList = survivors.map((id) => quote(id)).join(", ");
+		const eventRows = await query(
+			`SELECT ${EVENT_COLUMN_LIST} FROM "agent_events" WHERE "id" IN (${survivorList})${timeBound}`,
+			{ since: opts.since },
+		);
+		const rows: Array<Record<string, unknown>> = [];
+		for (const row of eventRows) {
+			const id = stringField(row, "id");
+			const first = id === null ? undefined : firstById.get(id);
+			if (first !== undefined) rows.push({ ...row, ingested_at: first.ingestedAt });
+		}
+		return { events: filterFileChangeKinds(rows), cursor, held: false };
 	} catch (cause) {
 		process.stderr.write(`[substrate] doc-refresh poll held: ${reasonOf(cause)}\n`);
 		return { events: [], cursor: opts.since, held: true };
 	}
-	const events = filterFileChangeKinds(rows);
-	let cursor = opts.since;
-	for (const event of events) {
-		if (event.cursor > cursor) cursor = event.cursor;
-	}
-	return { events, cursor, held: false };
 }
 
 /** Load the durable offset. Missing, unreadable, or malformed files fall back fail-open. */
