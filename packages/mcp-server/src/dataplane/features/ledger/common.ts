@@ -147,20 +147,21 @@ export async function sessionEvents(deps: FeatureDeps, sessionId: string, action
 }
 
 export async function sessionEvent(deps: FeatureDeps, sessionId: string, eventId: string): Promise<SubstrateEvent | null> {
-	let rows: Array<Record<string, unknown>> | null = null;
+	let otherSession = false;
 	try {
-		rows = await store(deps).eventsByIds([eventId], true);
-	} catch {
-		// A by-id read that cannot run (ledger unreachable) leaves the bounded session walk below to answer.
-	}
-	if (rows !== null) {
+		const rows = await store(deps).eventsByIds([eventId], true);
 		for (const row of rows) {
+			// Only the row of the requested id counts; a store that returns anything else is ignored.
+			if (String(row.id) !== eventId) continue;
 			const event = rowToEvent(row);
-			if (event.id === eventId && event.session_id === sessionId) return event;
+			if (event.session_id === sessionId) return event;
+			otherSession = true;
 		}
-		// The id is stored, under another session: no session walk can make it this session's event.
-		if (rows.length > 0) return null;
+	} catch {
+		// A by-id read that cannot run (ledger unreachable, or a row this code cannot read) leaves the walk below to answer.
 	}
+	// The id is stored under another session: no session walk can make it this session's event.
+	if (otherSession) return null;
 	// An event the by-id read does not return (not yet flushed) is looked for in the session's newest events, bounded.
 	for await (const event of walkLedger(deps, { session_id: sessionId })) if (event.id === eventId) return event;
 	return null;

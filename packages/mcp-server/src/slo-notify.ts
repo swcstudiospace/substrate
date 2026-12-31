@@ -71,15 +71,26 @@ export interface NotifyTransition {
 	webhook: "sent" | "failed" | "skipped";
 }
 
+/** The part of `Substrate.emit`'s answer the notifier reads. */
+export interface SloEmitResult {
+	/** True when the ledger holds the event. */
+	readonly stored: boolean;
+	/** Set (with `stored: false`) when the event is parked in the ledger event buffer for a later write. */
+	readonly buffered?: boolean;
+	/** Why the event was not stored. */
+	readonly error?: string;
+}
+
 export interface SloNotifierDeps {
 	settings: SloNotifySettings;
 	/** The evaluators, read fresh each tick; `/slo` serves the same arrays. */
 	evaluate(): NotifyInputs;
 	/**
-	 * `Substrate.emit`. Only a resolved `{ stored: true }` or `{ buffered: true }` counts as
-	 * stored; any other answer or a rejection is logged once and retried later with backoff.
+	 * `Substrate.emit`. A resolved `{ stored: true }` or `{ buffered: true }` counts as delivered
+	 * (a buffered event is flushed by the buffer, so re-emitting would duplicate it); a resolved
+	 * `{ stored: false }` or a rejection is logged once and retried later with backoff.
 	 */
-	emit(event: EventInput): Promise<unknown>;
+	emit(event: EventInput): Promise<SloEmitResult>;
 	/** `Observability.notifyRecords`, mutated in place and saved with the checkpoint. */
 	records: Record<string, NotifyRecord>;
 	now?: () => number;
@@ -149,8 +160,8 @@ export function transitionEvent(condition: Pick<NotifyCondition, "objective" | "
 export class SloNotifier {
 	/** When each objective's current condition was first seen, by objective; cleared when the condition changes. */
 	readonly #since = new Map<string, { state: NotifyState; at: number }>();
-	/** The state whose alert webhook went out while its ledger event is still being retried, by objective. */
-	readonly #alerts = new Map<string, NotifyState>();
+	/** The pending transition whose alert webhook went out while its ledger store is being retried, by objective. */
+	readonly #alerts = new Map<string, { state: NotifyState; webhook: NotifyTransition["webhook"] }>();
 	/** Consecutive failed stores of a pending transition, by objective: the backoff clock. */
 	readonly #retries = new Map<string, { state: NotifyState; attempts: number; nextAt: number }>();
 	#timer: ReturnType<typeof setInterval> | null = null;
@@ -234,19 +245,23 @@ export class SloNotifier {
 				const attempts = retry !== undefined && retry.state === wanted ? retry.attempts + 1 : 1;
 				this.#retries.set(objective, { state: wanted, attempts, nextAt: now + Math.min(RETRY_BASE_MS * 2 ** (attempts - 1), RETRY_MAX_MS) });
 				if (attempts === 1) this.#log(`slo transition ${objective} ${wanted} not stored: ${failure}`);
-				// The independent webhook alert still goes out, once per pending transition.
-				if (this.#alerts.get(objective) !== wanted) {
-					this.#alerts.set(objective, wanted);
-					await this.#webhook(event, now, objective);
-				}
+				// The independent webhook alert still goes out, once per pending transition; its outcome is
+				// reported like any other transition, and a later stored retry reuses it instead of posting again.
+				const alert = this.#alerts.get(objective);
+				if (alert !== undefined && alert.state === wanted) continue;
+				const webhook = await this.#webhook(event, now, objective);
+				this.#alerts.set(objective, { state: wanted, webhook });
+				transitions.push({ objective, state: wanted, event, webhook });
 				continue;
 			}
 			// Stored (or buffered for retry): the transition is announced once and the checkpoint records it.
+			const alert = this.#alerts.get(objective);
+			const webhook = alert !== undefined && alert.state === wanted ? alert.webhook : await this.#webhook(event, now, objective);
 			this.deps.records[objective] = { state: wanted, at: now };
 			this.#since.delete(objective);
 			this.#alerts.delete(objective);
 			this.#retries.delete(objective);
-			transitions.push({ objective, state: wanted, event, webhook: await this.#webhook(event, now, objective) });
+			transitions.push({ objective, state: wanted, event, webhook });
 		}
 		return transitions;
 	}
@@ -255,12 +270,8 @@ export class SloNotifier {
 	async #store(event: EventInput): Promise<string | null> {
 		try {
 			const result = await this.deps.emit(event);
-			if (typeof result === "object" && result !== null) {
-				const { stored, buffered, error } = result as { stored?: unknown; buffered?: unknown; error?: unknown };
-				if (stored === true || buffered === true) return null;
-				return typeof error === "string" && error.length > 0 ? error : "the ledger did not store the event";
-			}
-			return "the ledger did not acknowledge the event";
+			if (result.stored || result.buffered === true) return null;
+			return result.error ?? "the ledger did not store the event";
 		} catch (cause) {
 			return cause instanceof Error ? cause.message : String(cause);
 		}

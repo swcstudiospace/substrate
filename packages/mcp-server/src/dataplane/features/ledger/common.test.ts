@@ -90,6 +90,26 @@ describe("sessionEvent", () => {
 		expect(await sessionEvent(deps, "s-1", "evt_1")).toMatchObject({ id: "evt_1", session_id: "s-1", hash: "a".repeat(64), repo: "acme/app" });
 	});
 
+	test("a by-id read that returns only unrelated rows falls back to the session walk", async () => {
+		const found = event({ id: "evt_1", session_id: "s-1" });
+		const deps = depsFor(async () => [found], () => START, { eventsByIds: async () => [row({ id: "evt_other", session_id: "s-2" })] });
+		expect(await sessionEvent(deps, "s-1", "evt_1")).toEqual(found);
+	});
+
+	test("a stored row of another session answers null without walking the session", async () => {
+		let walks = 0;
+		const deps = depsFor(
+			async (filter) => {
+				if (filter.before === undefined) walks += 1;
+				return [];
+			},
+			() => START,
+			{ eventsByIds: async () => [row({ session_id: "s-2" })] },
+		);
+		expect(await sessionEvent(deps, "s-1", "evt_1")).toBeNull();
+		expect(walks).toBe(0);
+	});
+
 	test("a by-id read that throws still finds the event through the session walk", async () => {
 		const found = event({ id: "evt_1", session_id: "s-1" });
 		const deps = depsFor(async () => [found], () => START, {

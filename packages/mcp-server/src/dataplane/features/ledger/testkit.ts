@@ -118,32 +118,9 @@ export class World {
 				up();
 				return this.evm.get(ms) ?? null;
 			},
-			eventsByIds: async (ids: readonly string[], includePayload = false) => {
+			eventsByIds: async (ids: string[]) => {
 				up();
-				return this.events
-					.filter((stored) => ids.includes(stored.id))
-					.map((stored) => ({
-						id: stored.id,
-						ts: (() => {
-							const ms = Date.parse(stored.ts);
-							if (!Number.isFinite(ms)) throw new Error(`testkit eventsByIds: event ${stored.id} has an unreadable ts`);
-							return ms;
-						})(),
-						surface: stored.surface,
-						session_id: stored.session_id,
-						graph_id: stored.graph_id,
-						node_id: stored.node_id,
-						linear_identifier: stored.linear_identifier,
-						step: stored.step,
-						repo: stored.repo,
-						branch: stored.branch,
-						actor: stored.actor,
-						kind: stored.kind,
-						summary: stored.summary,
-						...(includePayload ? { payload: JSON.stringify(stored.payload) } : {}),
-						hash: stored.hash,
-						prev: stored.prev,
-					}));
+				return this.events.filter((stored) => ids.includes(stored.id)).map((stored) => ({ id: stored.id, session_id: stored.session_id }));
 			},
 			anchorCoverage: async () => {
 				up();

@@ -20,7 +20,7 @@ describe("operations at the server", () => {
 		const notifier = new SloNotifier({
 			settings: { enabled: true, intervalS: 60, sustainS: 0, webhookUrl: "http://127.0.0.1:9/hook" },
 			evaluate: () => ({ catalogue: [{ id: "emit.success", status: "breached", observed: 0.5, target: 0.9 }], planes: [], burn: [], capacity: [], breakers: {} }) as never,
-			emit: async () => undefined,
+			emit: async () => ({ stored: true }),
 			records: {},
 			fetchImpl: (async () => {
 				posts += 1;
