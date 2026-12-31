@@ -138,3 +138,120 @@ Activation was authorised by the owner's TREX activation ruling
   the narrowed remainder (the worktree-materialisation pristine
   failure, cause not yet isolated) is recorded in the
   multi-provider programme record (REMAINDERS.md §4.2/§4.3).
+
+## Materialisation gate — diagnosed and fixed (2026-12-31, later still)
+
+After the provenance fix (ultrathink PR #747) and re-pin (PR #728),
+the pilot re-run (PR #730) passed provenance and host creation, then
+failed closed at runner worktree materialisation, verbatim:
+`runner worktree materialisation failed: fresh worktree is not
+pristine at the pinned commit`. The verdict carries no offending
+entry; the cause was isolated by local reproduction against this
+repository's tree at the PR #730 head (`5cc223c3`), driving the
+pinned driver's `createRunnerSandboxHost` directly:
+
+- Clean `$RUNNER_TEMP`: `acquire` succeeds on the full substrate
+  tree (4,483 files) — every `verifyPristine` sub-check passes.
+- `$RUNNER_TEMP` containing the empty `bunfig.toml` this workflow
+  itself creates before invoking the driver: `acquire` fails with
+  the exact CI message. Reproduced on a two-file fixture repo as
+  well, so the failure is tree-independent.
+- The same file one level down (`$RUNNER_TEMP/driver-config/bunfig.toml`):
+  `acquire` succeeds.
+
+Mechanism: the runner host uses `$RUNNER_TEMP` as its tempRoot, and
+`verifyPristine`'s ancestor-plant check refuses any plant-named file
+(`bunfig.toml`, `.bunfig.toml`, `package.json`, `tsconfig.json`,
+`node_modules`) sitting directly in tempRoot or in any ancestor of
+a materialised worktree — a deliberate fail-closed posture (the
+host cannot distinguish the workflow's empty neutralisation file
+from a planted one, and Bun config resolution from a worktree under
+tempRoot would consult it). The caller workflow and the runner host
+were therefore in self-conflict: the reference workflow's own
+`--config` neutralisation guaranteed TREX could never materialise
+in the caller topology.
+
+Fix (this PR): the workflow writes its empty bunfig to
+`$RUNNER_TEMP/driver-config/bunfig.toml` and points `--config` at
+it — the neutralisation is byte-for-byte the same empty file, one
+directory down, where it is not an ancestor of the worktrees. No
+driver code or security semantics changed. The same placement fix
+is owed by every other caller workflow carrying the
+`$RUNNER_TEMP/bunfig.toml` line before TREX can fire there. The
+pin also moves to ultrathink main `1b91f83f` so this PR's first run
+is the pilot re-run under a stillness window on the driver repo.
+
+## Second gate - the handle lease (run 2, diagnosed and fixed)
+
+Run 2 (head 93895ab6, driver pin 1b91f83f) held the stillness window:
+provenance passed, host creation passed, and **materialisation passed**
+- the bunfig placement fix above works. The stage then failed one gate
+deeper:
+
+> TREX (shadow): failed sandbox unknown-handle: no live handle for this
+> slot and token.
+
+Cause, isolated and reproduced locally against the real runner host and
+this tree: the host's default handle lease is 60,000 ms, charged from
+acquire entry, and nothing in the TREX path set a longer lease or
+heartbeated. Acquire's own setup (source-leaf pinning, materialisation,
+pristine verification) plus the first step's re-verification consume
+the lease on any real-sized tree; the host reaps the handle mid-plan
+and the next step dies. Local reproduction (clean RUNNER_TEMP):
+
+    LEASE: ACQUIRED after 605058ms (lease was 60000ms from acquire entry)
+    LEASE: run 1 THREW kind=expired
+    LEASE: run 2 THREW kind=unknown-handle: no live handle for this slot and token
+
+Fix: ultrathink PR #755 (merged 2d8c0907) - runRepro now acquires with
+a lease sized from the plan's own budget (total declared step budget
+plus one longest-step allowance for host setup, capped at 6h) and
+heartbeats between steps, on the caller's clock, using only the
+existing host seams. Three review rounds; all findings minor, each
+fixed or evidenced on the PR; scores recorded as achieved (incumbent
+3/5, driver 3.5/5); merged on the recorded basis.
+
+Run 3 re-pins REVIEWER_REF to 2d8c0907. Success remains a `ran`
+verdict; anything short of it is recorded, not claimed.
+
+## Third gate - post-run pristine vs plan-step effects (run 3, characterised)
+
+Run 3 (head 0b4c93b2, driver pin 2d8c0907, window held) passed the
+lease gate: the stage acquired, materialised, and EXECUTED the plan.
+Review score 5/5. The TREX stage then failed at the post-run integrity
+check:
+
+> TREX (shadow): failed sandbox transport: runner worktree was
+> tampered with during the run; refusing to return its result as the
+> verdict.
+
+Isolated locally with an instrumented runner host (scratch only) on
+this tree at the pinned commit. A no-op run (/bin/true) passes every
+check. The plan's first light step, `bun install --frozen-lockfile`,
+trips exactly three of the nine tamper branches:
+
+    TAMPERDBG {"during":true, "tamperFp":true, "pristine":true,
+               "config":false, "planted":false, "sourcePlants":false,
+               "gitEnv":false, "indexStamp":false, "indexDigest":false}
+
+In a plain clone the same steps leave `git status`, `git diff` and the
+index byte-identical - no tracked content changes at all. What changes
+is the filesystem around the tracked content: install creates
+node_modules/ inside the worktree. The host's post-run model requires
+the worktree to remain the pinned tree exactly - verifyPristine does a
+full-tree walk that rejects any extra entry, and the fingerprint set
+is ctime-based, polled during the run. That model was built for the
+review loop, where the executed payload is untrusted and any tree
+change invalidates the verdict. The repro stage instead runs the
+repo's own trusted plan steps, whose purpose is to change filesystem
+state (install, build, test). Under the current semantics no plan with
+an install or build step can produce a `ran` verdict on a real tree.
+
+This is a design question for the TREX owners, recorded here rather
+than patched around: how should the repro stage reconcile plan-step
+side-effects with verdict integrity (re-baselining expected step
+effects, verifying tracked content instead of the whole tree, running
+steps in a disposable copy, or another shape)? The caller-side fixes
+from gates 1 and 2 stand on their own and are landed by this PR; the
+goal_023ef75a691d caveat does NOT discharge - success remains a `ran`
+verdict, which now waits on the owners' ruling on this gate.

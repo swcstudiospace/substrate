@@ -71,7 +71,7 @@ jobs:
     env:
       # Pinned reviewer source: a 40-hex commit of swcstudiospace/ultrathink
       # whose src/ship/muse-ci.ts grades this repository. Never a branch.
-      REVIEWER_REF: "dd880029b13887f5b951f72922c951c2f4552c2e"
+      REVIEWER_REF: "2d8c0907796793dafa6ecf5b21cdc098daf2a4a5"
       # Three-bot hierarchy driver (ultrathink PRs #499+#500, merged 2026-12-10,
       # live-proven on PR #500): Muse > Qwen > OpenRouter on any failure.
     steps:
@@ -401,6 +401,18 @@ jobs:
           # cwd is the PR tree. Without these flags Bun takes that tree's config into this step:
           # bunfig.toml (a `preload` entry would run with every secret above), .env files and
           # tsconfig.json (whose `paths` could redirect the driver's imports).
-          : > "$RUNNER_TEMP/bunfig.toml"
-          /usr/local/lib/muse-review/bun --config="$RUNNER_TEMP/bunfig.toml" --env-file=/dev/null --no-install \
+          # The empty bunfig lives one directory down, NOT directly in $RUNNER_TEMP:
+          # the TREX runner host (ultrathink src/ship/trex/runner-host.ts) uses
+          # $RUNNER_TEMP as its worktree tempRoot and refuses any plant-named file
+          # (bunfig.toml, .bunfig.toml, package.json, tsconfig.json, node_modules)
+          # sitting directly in it or in any ancestor of a materialised worktree.
+          # A bunfig.toml at $RUNNER_TEMP/bunfig.toml therefore made every TREX
+          # materialisation fail closed as "fresh worktree is not pristine at the
+          # pinned commit" (diagnosed 2026-12-31 by local reproduction against
+          # this tree; see docs/trex-pilot-2026-12-31.md). One level down the file
+          # is not an ancestor of the worktrees, and --config still loads exactly
+          # this empty file, so the neutralisation above is unchanged.
+          mkdir -p "$RUNNER_TEMP/driver-config"
+          : > "$RUNNER_TEMP/driver-config/bunfig.toml"
+          /usr/local/lib/muse-review/bun --config="$RUNNER_TEMP/driver-config/bunfig.toml" --env-file=/dev/null --no-install \
             --tsconfig-override="$GITHUB_WORKSPACE/.muse-reviewer/tsconfig.json" ./.muse-reviewer/src/ship/muse-ci.ts
