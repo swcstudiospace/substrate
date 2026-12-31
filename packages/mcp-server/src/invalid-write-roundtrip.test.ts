@@ -209,7 +209,7 @@ class ClientTransport implements Transport {
 	}
 
 	send(message: JSONRPCMessage, options?: TransportSendOptions): Promise<void> {
-		return this.inner.send(message, options);
+		return this.inner.send(message, options === undefined ? undefined : { ...(options.resumptionToken !== undefined ? { resumptionToken: options.resumptionToken } : {}), ...(options.onresumptiontoken !== undefined ? { onresumptiontoken: options.onresumptiontoken } : {}) });
 	}
 
 	close(): Promise<void> {

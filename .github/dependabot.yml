@@ -20,6 +20,24 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # typescript 7 removed the classic compiler API from the package root
+      # (the "." export is version-only); the repo's scripts use that API.
+      # Revisit when the scripts migrate to the typescript/ast surface.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # The rivet agentos 0.4 line removed the exports packages/host is
+      # written against (agentOS, setup, getSandboxDisposeHooks, ...).
+      # 0.x minors are breaking there, so hold both until a deliberate
+      # migration PR adapts packages/host.
+      - dependency-name: "@rivet-dev/agentos"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "@rivet-dev/agentos-sandbox"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "@agentos-software/claude-code"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "sandbox-agent"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: "pip"
     directories:
       - "/packages/miner"
