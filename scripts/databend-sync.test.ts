@@ -640,7 +640,7 @@ describe("Phase 2 warehouse sources — D3 docindex rows, D4 anchor verification
 
 	test("docindex rows redact secret-shaped text in every field before mirroring (F-6)", () => {
 		const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart123";
-		const row = docIndexDocumentWarehouseRow({ dataset: "ds", source_url: `https://example.test/doc?key=${jwt}`, document_id: "doc-9", title: "Clean title", commit_sha: "abc123", sha256: "f".repeat(64), version: 1, model: jwt, chunk_count: 2, updated_at: "2026-12-20T00:00:00.000Z" }, INGESTED);
+		const row = docIndexDocumentWarehouseRow({ dataset: "ds", source_url: `https://example.test/doc?key=${jwt}`, document_id: "doc-9", title: "Clean title", commit_sha: "abc123", sha256: "f".repeat(64), version: 1, model: jwt, chunk_count: 2, updated_at: "2026-12-20T00:00:00.000Z" }, "2026-12-21T00:00:00.000Z");
 		expect(String(row.source_url)).not.toContain(jwt);
 		expect(String(row.source_url)).toContain("[REDACTED]");
 		expect(String(row.model)).toBe("[REDACTED]");
