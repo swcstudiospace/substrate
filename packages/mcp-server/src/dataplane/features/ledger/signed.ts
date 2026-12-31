@@ -104,7 +104,7 @@ export function signedReceipts(): FeatureModule {
 			data: async ({ deps, input }) => {
 				const key = preparedKey(input);
 				const held = prepared.get(key);
-				prepared.delete(key);
+				if (held !== undefined) prepared.delete(key);
 				const age = held === undefined ? Number.POSITIVE_INFINITY : deps.now().getTime() - held.at;
 				const usable = held !== undefined && age >= 0 && age < PREPARED_TTL_MS && held.event.session_id === input.session_id ? held : undefined;
 				const event = usable?.event ?? (await sessionEvent(deps, input.session_id, input.event_id));

@@ -304,6 +304,7 @@ describe("SloNotifier", () => {
 		w.clock.now = T0 + 60_000;
 		expect(await w.notifier.tick()).toEqual([]);
 		expect(calls).toBe(2);
+		expect(w.posts).toHaveLength(1);
 	});
 
 	test("an emit resolving stored false without buffering is logged and rolled back, and the next sustained tick re-emits", async () => {
@@ -327,6 +328,7 @@ describe("SloNotifier", () => {
 		w.clock.now = T0 + 60_000;
 		expect(await w.notifier.tick()).toEqual([]);
 		expect(calls).toBe(2);
+		expect(w.posts).toHaveLength(1);
 	});
 
 	test("an emit resolving stored false but buffered counts as stored: the record stays and the transition is returned", async () => {

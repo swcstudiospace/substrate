@@ -147,6 +147,8 @@ export function transitionEvent(condition: Pick<NotifyCondition, "objective" | "
 export class SloNotifier {
 	/** When each objective's current condition was first seen, by objective; cleared when the condition changes. */
 	readonly #since = new Map<string, { state: NotifyState; at: number }>();
+	/** The state whose alert webhook went out while its ledger event is still being retried, by objective. */
+	readonly #webhookSent = new Map<string, NotifyState>();
 	#timer: ReturnType<typeof setInterval> | null = null;
 	#inFlight: Promise<NotifyTransition[]> | null = null;
 	/** Webhook failures are logged once per reason, so a dead endpoint is one line, not one per transition. */
@@ -204,6 +206,7 @@ export class SloNotifier {
 				condition.state !== null ? condition.state : last !== undefined && last.state !== "recovered" ? "recovered" : null;
 			if (wanted === null || last?.state === wanted) {
 				this.#since.delete(condition.objective);
+				this.#webhookSent.delete(condition.objective);
 				continue;
 			}
 			const seen = this.#since.get(condition.objective);
@@ -235,10 +238,15 @@ export class SloNotifier {
 				// The sustain anchor stays, so the next tick retries the ledger store without another full sustain;
 				// the independent webhook alert still goes out while the ledger is down.
 				this.#log(`slo transition ${condition.objective} ${wanted} not stored: ${failure}`);
-				await this.#webhook(event, now, condition.objective);
+				// One alert per pending transition: a later retry while the ledger is still down does not post the hook again.
+				if (this.#webhookSent.get(condition.objective) !== wanted) {
+					await this.#webhook(event, now, condition.objective);
+					this.#webhookSent.set(condition.objective, wanted);
+				}
 				continue;
 			}
 			this.#since.delete(condition.objective);
+			this.#webhookSent.delete(condition.objective);
 			transitions.push({ objective: condition.objective, state: wanted, event, webhook: await this.#webhook(event, now, condition.objective) });
 		}
 		return transitions;

@@ -89,4 +89,14 @@ describe("sessionEvent", () => {
 		const deps = depsFor(async () => [], () => START, { eventsByIds: async () => [row()] });
 		expect(await sessionEvent(deps, "s-1", "evt_1")).toMatchObject({ id: "evt_1", session_id: "s-1", hash: "a".repeat(64), repo: "acme/app" });
 	});
+
+	test("a by-id read that throws still finds the event through the session walk", async () => {
+		const found = event({ id: "evt_1", session_id: "s-1" });
+		const deps = depsFor(async () => [found], () => START, {
+			eventsByIds: async () => {
+				throw new Error("the ledger is unreachable");
+			},
+		});
+		expect(await sessionEvent(deps, "s-1", "evt_1")).toEqual(found);
+	});
 });

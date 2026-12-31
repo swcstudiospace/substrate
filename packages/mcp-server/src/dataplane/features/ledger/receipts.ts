@@ -211,11 +211,9 @@ export const receipts: FeatureModule = feature<ReceiptData>({
 				refusal(async () => {
 					if (peek(deps, record) !== undefined) return null;
 					const found = await receiptEvent(deps, record.data);
-					if (found !== null) {
-						remember(deps, record, found);
-						return null;
-					}
-					return "the ledger has not appended this receipt";
+					if (found === null) return "the ledger has not appended this receipt";
+					remember(deps, record, found);
+					return null;
 				}),
 			data: async ({ deps, record }) => {
 				const event = take(deps, record) ?? (await receiptEvent(deps, record.data));
