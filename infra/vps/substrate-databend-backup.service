@@ -23,10 +23,19 @@ TimeoutStartSec=1800
 # container; the backup is a convenience copy (docs/runbooks/databend-warehouse.md
 # section 6), never the recovery of record. Staged, not installed; the timer is
 # substrate-databend-backup.timer.
+#
+# The tarball is made from a `cp -a` snapshot inside the container, not from the
+# live volume directly: GNU tar exits 1 when a file changes while it is read, and
+# the live meta service rewrites its raft WAL as a matter of course — the
+# 2026-12-30 run failed exactly that way (`./meta/df_meta/V004/log/*.wal: file
+# changed as we read it`), which also skipped the retention prune behind the
+# `&&`. `cp` does not fail on a concurrently changing file, and the tar then
+# reads a static tree. The snapshot has the same cross-file consistency class
+# the direct tar always had; the copy stays a convenience copy.
 EnvironmentFile=-/etc/substrate/substrate.env
 WorkingDirectory=/opt/agent-substrate/current
 Environment=SUBSTRATE_DATABEND_BACKUP_DIR=/var/lib/substrate/databend-backup
-ExecStart=/usr/bin/docker run --rm --entrypoint sh -v databend-data:/data:ro -v ${SUBSTRATE_DATABEND_BACKUP_DIR}:/backup datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8 -c "tar czf /backup/databend-$$(date +%%Y%%m%%dT%%H%%M%%S).tar.gz -C /data . && ls -t /backup/databend-*.tar.gz | tail -n +4 | xargs -r rm -f"
+ExecStart=/usr/bin/docker run --rm --entrypoint sh -v databend-data:/data:ro -v ${SUBSTRATE_DATABEND_BACKUP_DIR}:/backup datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8 -c "mkdir -p /tmp/snapshot && cp -a /data/. /tmp/snapshot/ && tar czf /backup/databend-$$(date +%%Y%%m%%dT%%H%%M%%S).tar.gz -C /tmp/snapshot . && ls -t /backup/databend-*.tar.gz | tail -n +4 | xargs -r rm -f"
 StateDirectory=substrate/databend-backup
 StateDirectoryMode=0700
 StandardOutput=journal
