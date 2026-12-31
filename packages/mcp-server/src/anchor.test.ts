@@ -314,6 +314,39 @@ describe("runAnchorJob candidates and exits", () => {
 		expect(inserts[0]?.period_start).toBe(new Date(late).toISOString());
 	});
 
+	test("an identical duplicate member row (an ingest retry that also survived) does not wedge the hour", async () => {
+		// Production, 2026-12-30T18:00Z: one event of the hour is stored twice in
+		// `agent_events`, byte-identical — a first record and a retry, both kept by the
+		// append-only table. The raw row count (1418) exceeded the member count (1417)
+		// and the hour failed every run, blocking every later hour behind it.
+		const { deps: d, inserts, leafInserts } = deps({
+			eventRows: (ids) => {
+				const rows = memberRows(ids);
+				const retry = memberRows(["evt_2"])[0];
+				return retry === undefined ? rows : [...rows, retry];
+			},
+		});
+		const result = await runAnchorJob(d);
+		expect(result).toEqual({ code: 0, anchored: 1, adopted: 0, failed: 0 });
+		expect(inserts).toHaveLength(1);
+		expect(leafInserts).toHaveLength(3);
+	});
+
+	test("a conflicting duplicate member row fails the hour and writes nothing", async () => {
+		const { deps: d, inserts, leafInserts } = deps({
+			eventRows: (ids) => {
+				const rows = memberRows(ids);
+				const original = memberRows(["evt_2"])[0];
+				return original === undefined ? rows : [...rows, { ...original, hash: hashOf("evt_999") }];
+			},
+		});
+		const result = await runAnchorJob(d);
+		expect(result.code).toBe(1);
+		expect(result.failed).toBe(1);
+		expect(inserts).toEqual([]);
+		expect(leafInserts).toEqual([]);
+	});
+
 describe("C12: onAnchored hook", () => {
 	test("fires once after a fresh anchor with period, root and count", async () => {
 		const seen: Array<{ periodStartIso: string; root: string; eventCount: number }> = [];

@@ -546,14 +546,32 @@ function chainMemberOf(row: Record<string, unknown>): ChainMember {
 
 /**
  * Reads the member rows of one hour and returns its heads, or null when no graph owns one of its
- * events. A member row that does not come back throws: the leaves would otherwise be partial.
+ * events. A member row that does not come back throws: the leaves would otherwise be partial. A
+ * member that comes back twice with identical chain fields is one member (see below); a member
+ * whose copies disagree throws: two different events under one id is a divergence, not a retry.
  */
 export async function readHourHeads(greptime: Pick<GreptimeClient, "eventsByIds">, periodStartMs: number, eventIds: readonly string[]): Promise<HourHeads | null> {
-	const members: ChainMember[] = [];
+	const byId = new Map<string, ChainMember>();
 	for (let i = 0; i < eventIds.length; i += HEADS_READ_BATCH) {
 		const rows = await greptime.eventsByIds(eventIds.slice(i, i + HEADS_READ_BATCH));
-		for (const row of rows) members.push(chainMemberOf(row));
+		for (const row of rows) {
+			const member = chainMemberOf(row);
+			const prior = byId.get(member.id);
+			if (prior !== undefined) {
+				// `agent_events` is append-only, so a first record and an ingest retry of the
+				// same event can both survive — the duplicate `hourLeaves` already tolerates
+				// on the hash read, where only a second, different hash throws. The same rule
+				// applies here: an identical copy is the same member; a copy that disagrees
+				// on any chain field is not.
+				if (prior.hash !== member.hash || prior.prev !== member.prev || prior.graph_id !== member.graph_id || prior.session_id !== member.session_id) {
+					throw new GreptimeError(`hour ${hourIso(periodStartMs)} member ${member.id} has conflicting stored rows`);
+				}
+				continue;
+			}
+			byId.set(member.id, member);
+		}
 	}
+	const members = [...byId.values()];
 	if (members.length !== eventIds.length) {
 		throw new GreptimeError(`hour ${hourIso(periodStartMs)} read ${members.length} of ${eventIds.length} member rows`);
 	}
