@@ -308,7 +308,9 @@ describe("exit codes", () => {
 		expect(banks).not.toContain("pd-desk");
 		expect(new Set(banks).size).toBe(banks.length);
 		expect([...banks].sort()).toEqual(banks);
-		expect(banks.length).toBe(SURFACES.length + 1);
+		// One less than SURFACES.length + 1: the bankForSurface alias maps muse onto claude-code's bank,
+		// so the two surfaces contribute one bank between them; sub-extra is the +1.
+		expect(banks.length).toBe(SURFACES.length);
 	});
 
 	test("3 wins over 1: drift and an unreachable ledger together", async () => {

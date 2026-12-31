@@ -114,6 +114,15 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		expect(spaceForBank(dupBank, "sub-ghost")).toBeNull();
 	});
 
+	test("duplicate rows for one surface and bank (conflicting spaces) are drift and read unmapped", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		const dupSurface: SpaceRegistry = { version: 1, mappings: [...parsed.mappings, { surface: "omp", bank: "sub-omp", space: "sub-other" }] };
+		const report = driftReport(dupSurface, SURFACES, config, ["sub-omp"]);
+		expect(report.duplicateBanks).toContain("sub-omp");
+		expect(report.unmappedBanks).toContain("sub-omp");
+		expect(report.clean).toBe(false);
+	});
+
 	test("an unmapped bank maps to no space (deny)", () => {
 		const parsed = parseSpaceRegistry(registryFile);
 		expect(spaceForBank(parsed, "sub-omp")).toBe("sub-omp");
@@ -142,8 +151,8 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 
 	test("F-8: a non-string bank skips only that row (rest preserved, its surface denied); duplicates are preserved for drift localization but deny access", () => {
 		expect(parseSpaceRegistry({ mappings: [{ surface: "omp", bank: 42, space: "sub-omp" }] })).toEqual({ version: 1, mappings: [] });
-		const mixed = parseSpaceRegistry({ mappings: [{ surface: "omp", bank: 42, space: "sub-omp" }, { surface: "muse", bank: "sub-muse", space: "sub-muse" }] });
-		expect(mixed.mappings).toEqual([{ surface: "muse", bank: "sub-muse", space: "sub-muse" }]);
+		const mixed = parseSpaceRegistry({ mappings: [{ surface: "omp", bank: 42, space: "sub-omp" }, { surface: "muse", bank: "sub-claude-code", space: "sub-muse" }] });
+		expect(mixed.mappings).toEqual([{ surface: "muse", bank: "sub-claude-code", space: "sub-muse" }]);
 		expect(canAccessSpace(mixed, "omp", "sub-omp")).toBe(false);
 		expect(canAccessSpace(mixed, "muse", "sub-muse")).toBe(true);
 		const dup = parseSpaceRegistry({
@@ -205,7 +214,7 @@ describe("memory_space_describe (GAP-T01)", () => {
 		const parsed = parseSpaceRegistry(registryFile);
 		const one = describeMemorySpaces(parsed, SURFACES, config, "muse");
 		expect(one.surfaces).toHaveLength(1);
-		expect(one.surfaces[0]).toMatchObject({ surface: "muse", verdict: "match", registry: { bank: "sub-muse", space: "sub-muse" }, derived: { bank: "sub-muse", space: "sub-muse" } });
+		expect(one.surfaces[0]).toMatchObject({ surface: "muse", verdict: "match", registry: { bank: "sub-claude-code", space: "sub-muse" }, derived: { bank: "sub-claude-code", space: "sub-muse" } });
 		const unknown = describeMemorySpaces(parsed, SURFACES, config, "no-such-surface");
 		expect(unknown.surfaces).toEqual([{ surface: "no-such-surface", registry: null, registry_rows: 0, derived: null, verdict: "unknown" }]);
 	});

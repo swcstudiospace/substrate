@@ -267,7 +267,7 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 				await tx`delete from doc_index_documents where dataset = ${sanitizeIndexText(document.dataset)} and source_url = ${sanitizeIndexText(document.sourceUrl)}`;
 				await tx`
 					insert into doc_index_documents (dataset, source_url, document_id, title, commit_sha, sha256, version, model, chunk_count, updated_at)
-					values (${sanitizeIndexText(document.dataset)}, ${sanitizeIndexText(document.sourceUrl)}, ${sanitizeIndexText(document.documentId)}, ${sanitizeIndexText(document.title)}, ${sanitizeIndexText(document.commit)}, ${sanitizeIndexText(document.sha256)}, ${document.version}, ${sanitizeIndexText(document.model)}, ${rows.length}, now())`;
+					values (${sanitizeIndexText(document.dataset)}, ${sanitizeIndexText(document.sourceUrl)}, ${sanitizeIndexText(document.documentId)}, ${sanitizeIndexText(document.title)}, ${document.commit === null ? null : sanitizeIndexText(document.commit)}, ${sanitizeIndexText(document.sha256)}, ${document.version}, ${sanitizeIndexText(document.model)}, ${rows.length}, now())`;
 				// `text::jsonb`: a bare `::jsonb` bind JSON-encodes the string a second time.
 				await tx`
 					insert into doc_index_chunks (document_id, ordinal, dataset, title, heading_path, content, embedding)
