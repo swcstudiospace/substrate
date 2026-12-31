@@ -71,7 +71,7 @@ jobs:
     env:
       # Pinned reviewer source: a 40-hex commit of swcstudiospace/ultrathink
       # whose src/ship/muse-ci.ts grades this repository. Never a branch.
-      REVIEWER_REF: "1b91f83fc0d3207fb6df90b074c4bfc9f2a67def"
+      REVIEWER_REF: "2d8c0907796793dafa6ecf5b21cdc098daf2a4a5"
       # Three-bot hierarchy driver (ultrathink PRs #499+#500, merged 2026-12-10,
       # live-proven on PR #500): Muse > Qwen > OpenRouter on any failure.
     steps:

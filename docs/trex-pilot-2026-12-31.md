@@ -180,3 +180,36 @@ is owed by every other caller workflow carrying the
 `$RUNNER_TEMP/bunfig.toml` line before TREX can fire there. The
 pin also moves to ultrathink main `1b91f83f` so this PR's first run
 is the pilot re-run under a stillness window on the driver repo.
+
+## Second gate - the handle lease (run 2, diagnosed and fixed)
+
+Run 2 (head 93895ab6, driver pin 1b91f83f) held the stillness window:
+provenance passed, host creation passed, and **materialisation passed**
+- the bunfig placement fix above works. The stage then failed one gate
+deeper:
+
+> TREX (shadow): failed sandbox unknown-handle: no live handle for this
+> slot and token.
+
+Cause, isolated and reproduced locally against the real runner host and
+this tree: the host's default handle lease is 60,000 ms, charged from
+acquire entry, and nothing in the TREX path set a longer lease or
+heartbeated. Acquire's own setup (source-leaf pinning, materialisation,
+pristine verification) plus the first step's re-verification consume
+the lease on any real-sized tree; the host reaps the handle mid-plan
+and the next step dies. Local reproduction (clean RUNNER_TEMP):
+
+    LEASE: ACQUIRED after 605058ms (lease was 60000ms from acquire entry)
+    LEASE: run 1 THREW kind=expired
+    LEASE: run 2 THREW kind=unknown-handle: no live handle for this slot and token
+
+Fix: ultrathink PR #755 (merged 2d8c0907) - runRepro now acquires with
+a lease sized from the plan's own budget (total declared step budget
+plus one longest-step allowance for host setup, capped at 6h) and
+heartbeats between steps, on the caller's clock, using only the
+existing host seams. Three review rounds; all findings minor, each
+fixed or evidenced on the PR; scores recorded as achieved (incumbent
+3/5, driver 3.5/5); merged on the recorded basis.
+
+Run 3 re-pins REVIEWER_REF to 2d8c0907. Success remains a `ran`
+verdict; anything short of it is recorded, not claimed.
