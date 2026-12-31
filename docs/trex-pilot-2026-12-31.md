@@ -95,12 +95,20 @@ Activation was authorised by the owner's TREX activation ruling
   owner-writable by the runner uid), so the refusal is the check
   working as designed against this workflow's environment, not a
   verifier defect.
-- **This PR's remedy:** the workflow now installs a root-owned copy
-  of the same Bun binary (`/usr/local/bin/bun`, mode 0755, root:root)
-  before any PR code executes, and the driver invocation uses that
-  absolute path. A copy, not a symlink — the verifier resolves the
-  interpreter's realpath. No check is weakened: the driver still
-  runs as the runner uid; only the binary's writability changes.
+- **This PR's remedy:** the workflow installs a root-owned Bun
+  before any PR code executes and invokes the driver by that
+  absolute path. Round 2 first copied the user-local binary;
+  review F-1 replaced that with a download from the official
+  oven-sh/bun release verified against the release's published
+  sums, and round 3 pins the archive's SHA-256 in the workflow
+  itself and installs into a dedicated root-owned directory
+  (`/usr/local/lib/muse-review/bun`) — with the binary installed
+  in `/usr/local/bin` the interpreter check still refused, and the
+  step now logs `stat`/`id` diagnostics so the writability
+  evidence is in the job record. A real file, not a symlink — the
+  verifier resolves the interpreter's realpath. No check is
+  weakened: the driver still runs as the runner uid; only the
+  binary's writability changes.
 - **This PR is the pilot re-run.** Round 1 of its review scored
   5/5 (incumbent) with one minor finding (F-1: the root-owned copy
   was taken from the runner-writable user-local install with no
