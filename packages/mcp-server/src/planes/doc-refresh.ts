@@ -160,8 +160,8 @@ export const POLL_WINDOW_PAGES = 10;
  * order, an anti-join dropping any event with a record at or before the
  * cursor (first-ingest semantics, D27-10 — a retry after the cursor never
  * re-delivers an event first ingested before it), then the surviving
- * events' rows, bounded on the time index when every candidate carries its
- * `event_ts`. Each fetched row is stamped with its first `ingested_at`,
+ * events' rows fetched by id in page-sized chunks. Each fetched row is
+ * stamped with its first `ingested_at`,
  * which the existing mapping reads as the event's cursor, and the stamped
  * rows are sorted by (ingested_at, id) so delivery order is deterministic
  * even inside one millisecond.
@@ -182,8 +182,8 @@ export const POLL_WINDOW_PAGES = 10;
  * failed read resolves to `{ events: [], cursor: since, held: true }`.
  */
 export async function pollAgentEvents(query: GreptimeQuery, opts: { since: number }): Promise<PollResult> {
-	const sinceIso = quote(new Date(opts.since).toISOString());
 	try {
+		const sinceIso = quote(new Date(opts.since).toISOString());
 		const firstById = new Map<string, { ingestedAt: number; eventTs: number | null }>();
 		let maxSeen: number | null = null;
 		let complete = false;
@@ -209,6 +209,10 @@ export async function pollAgentEvents(query: GreptimeQuery, opts: { since: numbe
 				const id = stringField(row, "event_id");
 				if (id === null) {
 					process.stderr.write("[substrate] doc-refresh poll: an event_ingest row names no readable event_id; skipped\n");
+					// The row still marks the page boundary (F-4): advance the keyset
+					// to its millisecond with an empty id bound, so the next page does
+					// not restart from the previous good row and re-read this page.
+					after = { ingestedAt, id: "" };
 					continue;
 				}
 				if (!firstById.has(id)) firstById.set(id, { ingestedAt, eventTs: numericField(row, "event_ts") });
@@ -216,7 +220,7 @@ export async function pollAgentEvents(query: GreptimeQuery, opts: { since: numbe
 			}
 		}
 		let cursor = opts.since;
-		if (maxSeen !== null) cursor = complete ? maxSeen : maxSeen - 1;
+		if (maxSeen !== null) cursor = Math.max(opts.since, complete ? maxSeen : maxSeen - 1);
 		if (firstById.size === 0) return { events: [], cursor, held: false };
 
 		const ids = [...firstById.keys()];
@@ -233,25 +237,13 @@ export async function pollAgentEvents(query: GreptimeQuery, opts: { since: numbe
 		const survivors = ids.filter((id) => !earlier.has(id));
 		if (survivors.length === 0) return { events: [], cursor, held: false };
 
-		const stamps: number[] = [];
-		let bounded = true;
-		for (const id of survivors) {
-			const eventTs = firstById.get(id)?.eventTs ?? null;
-			if (eventTs === null) {
-				bounded = false;
-				break;
-			}
-			stamps.push(eventTs);
+		const eventRows: Array<Record<string, unknown>> = [];
+		for (let at = 0; at < survivors.length; at += POLL_WINDOW_LIMIT) {
+			const chunk = survivors.slice(at, at + POLL_WINDOW_LIMIT).map((id) => quote(id)).join(", ");
+			eventRows.push(
+				...(await query(`SELECT ${EVENT_COLUMN_LIST} FROM "agent_events" WHERE "id" IN (${chunk})`, { since: opts.since })),
+			);
 		}
-		const timeBound = bounded
-			? ` AND "ts" >= ${quote(new Date(Math.min(...stamps)).toISOString())}` +
-				` AND "ts" <= ${quote(new Date(Math.max(...stamps)).toISOString())}`
-			: "";
-		const survivorList = survivors.map((id) => quote(id)).join(", ");
-		const eventRows = await query(
-			`SELECT ${EVENT_COLUMN_LIST} FROM "agent_events" WHERE "id" IN (${survivorList})${timeBound}`,
-			{ since: opts.since },
-		);
 		const rows: Array<Record<string, unknown>> = [];
 		for (const row of eventRows) {
 			const id = stringField(row, "id");

@@ -278,6 +278,31 @@ describe("pollAgentEvents + durable cursor", () => {
 		]);
 	});
 
+	test("an invalid cursor value fails open as held instead of throwing out of the poll", async () => {
+		const seen = { sql: [] as string[], since: [] as number[] };
+		const result = await pollAgentEvents(fakeLedger([], [], seen), { since: Number.NaN });
+		expect(result.held).toBe(true);
+		expect(result.events).toEqual([]);
+	});
+
+	test("a malformed row between pages is skipped while the window reads through", async () => {
+		const ingest: FakeIngestRecord[] = [
+			...Array.from({ length: 500 }, (_, i) => ({
+				event_id: `evt-${String(i).padStart(4, "0")}`,
+				ingested_at: 2_000,
+				event_ts: 1_900,
+			})),
+			{ event_id: 42 as unknown as string, ingested_at: 2_001, event_ts: 1_901 },
+			{ event_id: "evt-late", ingested_at: 2_002, event_ts: 1_902 },
+		];
+		const seen = { sql: [] as string[], since: [] as number[] };
+		const result = await pollAgentEvents(
+			fakeLedger(ingest, [{ id: "evt-late", ts: 1_902, kind: "file.edit", payload: { doc: "late.md" } }], seen),
+			{ since: 0 },
+		);
+		expect(result).toEqual({ events: [{ docKey: "late.md", cursor: 2_002 }], cursor: 2_002, held: false });
+	});
+
 	test("a window row with no readable event_id is skipped and counted as seen; the poll is not held", async () => {
 		const seen = { sql: [] as string[], since: [] as number[] };
 		const malformed = { event_id: null, ingested_at: 55, event_ts: 50 } as unknown as FakeIngestRecord;
