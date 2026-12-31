@@ -138,3 +138,45 @@ Activation was authorised by the owner's TREX activation ruling
   the narrowed remainder (the worktree-materialisation pristine
   failure, cause not yet isolated) is recorded in the
   multi-provider programme record (REMAINDERS.md §4.2/§4.3).
+
+## Materialisation gate — diagnosed and fixed (2026-12-31, later still)
+
+After the provenance fix (ultrathink PR #747) and re-pin (PR #728),
+the pilot re-run (PR #730) passed provenance and host creation, then
+failed closed at runner worktree materialisation, verbatim:
+`runner worktree materialisation failed: fresh worktree is not
+pristine at the pinned commit`. The verdict carries no offending
+entry; the cause was isolated by local reproduction against this
+repository's tree at the PR #730 head (`5cc223c3`), driving the
+pinned driver's `createRunnerSandboxHost` directly:
+
+- Clean `$RUNNER_TEMP`: `acquire` succeeds on the full substrate
+  tree (4,483 files) — every `verifyPristine` sub-check passes.
+- `$RUNNER_TEMP` containing the empty `bunfig.toml` this workflow
+  itself creates before invoking the driver: `acquire` fails with
+  the exact CI message. Reproduced on a two-file fixture repo as
+  well, so the failure is tree-independent.
+- The same file one level down (`$RUNNER_TEMP/driver-config/bunfig.toml`):
+  `acquire` succeeds.
+
+Mechanism: the runner host uses `$RUNNER_TEMP` as its tempRoot, and
+`verifyPristine`'s ancestor-plant check refuses any plant-named file
+(`bunfig.toml`, `.bunfig.toml`, `package.json`, `tsconfig.json`,
+`node_modules`) sitting directly in tempRoot or in any ancestor of
+a materialised worktree — a deliberate fail-closed posture (the
+host cannot distinguish the workflow's empty neutralisation file
+from a planted one, and Bun config resolution from a worktree under
+tempRoot would consult it). The caller workflow and the runner host
+were therefore in self-conflict: the reference workflow's own
+`--config` neutralisation guaranteed TREX could never materialise
+in the caller topology.
+
+Fix (this PR): the workflow writes its empty bunfig to
+`$RUNNER_TEMP/driver-config/bunfig.toml` and points `--config` at
+it — the neutralisation is byte-for-byte the same empty file, one
+directory down, where it is not an ancestor of the worktrees. No
+driver code or security semantics changed. The same placement fix
+is owed by every other caller workflow carrying the
+`$RUNNER_TEMP/bunfig.toml` line before TREX can fire there. The
+pin also moves to ultrathink main `e65a0e4e` so this PR's first run
+is the pilot re-run under a stillness window on the driver repo.
