@@ -109,18 +109,32 @@ Activation was authorised by the owner's TREX activation ruling
   verifier resolves the interpreter's realpath. No check is
   weakened: the driver still runs as the runner uid; only the
   binary's writability changes.
-- **This PR is the pilot re-run.** Round 1 of its review scored
-  5/5 (incumbent) with one minor finding (F-1: the root-owned copy
-  was taken from the runner-writable user-local install with no
-  integrity check) — fixed in round 2: the workflow now downloads
-  Bun from the official oven-sh/bun release and verifies it against
-  the release's published SHA-256 sums before the root-owned
-  install. Round 1's TREX line also repeated the original
-  provenance failure verbatim, for a new reason: by the time it ran,
+- **This PR is the pilot re-run.** Round 1 of its review recorded
+  an incumbent 5/5 with a driver score of 4.5/5 and one minor
+  finding outstanding (F-1: the root-owned copy was taken from the
+  runner-writable user-local install with no integrity check) —
+  fixed in round 2: the workflow now downloads Bun from the
+  official oven-sh/bun release and verifies it against the
+  release's published SHA-256 sums before the root-owned install.
+  Round 1's TREX line also repeated the original provenance
+  failure verbatim, for a new reason: by the time it ran,
   ultrathink main had advanced past `19d61698` (PR #748 and
   successors), and the verifier — as specced — requires the driver
   tree HEAD to equal the driver repo's *current* default-branch
   head. The pin in this PR therefore moves to the current driver
   head at push time; TREX can only fire while that head stands.
-  The outcome is recorded in the multi-provider programme record
-  (REMAINDERS.md §4.2/§4.3) once the verdict posts.
+- **Re-run outcome (four review runs, 2026-12-31):** provenance
+  verification passed in three of the four runs — every run whose
+  pin was still the driver head at verification time — proving the
+  #747 fix live in the caller topology. With the pin fresh and the
+  root-owned Bun in a dedicated directory, host creation also
+  passed (the `/usr/local/bin` install in round 2 was still
+  refused; the dedicated directory was not), and the stage
+  advanced to runner worktree materialisation, failing closed
+  there: `fresh worktree is not pristine at the pinned commit`.
+  The fourth run's provenance check failed because ultrathink
+  main merged PR #750 roughly a minute into the run — the
+  pin-freshness race, measured. A `ran` verdict was not achieved;
+  the narrowed remainder (the worktree-materialisation pristine
+  failure, cause not yet isolated) is recorded in the
+  multi-provider programme record (REMAINDERS.md §4.2/§4.3).
