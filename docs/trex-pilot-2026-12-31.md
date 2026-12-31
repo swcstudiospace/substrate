@@ -38,3 +38,34 @@ activation lane.
 
 Activation was authorised by the owner's TREX activation ruling
 (2026-12-31: "Activate TREX — pilot after Amendment 2 lands").
+
+## Pilot outcome (first run, recorded 2026-12-31)
+
+- **Vehicle:** this PR (#727), Muse Review run `52888205325`
+  (job 02:41:42Z → 02:43:24Z). Reviewer: the Amendment-2 driver
+  itself (`b143c7b3`, read by the driver from its own checkout).
+  Score 4/5, round 1; the one finding (F-1, on this file) is
+  addressed by this section.
+- **TREX verdict (verbatim from the verdict comment):**
+  `**TREX (shadow):** skipped realm-transport-missing:
+  runner-host provenance unverified (the executing driver tree HEAD
+  does not match the default-branch head resolved from the GitHub
+  API).`
+- **What that means:** the plan loaded and passed the driver's
+  rehearsal validation, the runner rung was reached (in-source
+  enablement + hosted context), and Amendment 2's provenance
+  verification then failed the stage closed at its first check. The
+  verifier resolves the default-branch head of `REPO` — in this
+  caller workflow `swcstudiospace/agent-substrate` — and requires
+  the executing driver tree's HEAD to equal it; the driver tree is
+  the pinned `swcstudiospace/ultrathink` checkout (`b143c7b3`), so
+  the comparison cannot pass in the ADR-0021 caller topology, where
+  the reviewed repo and the driver repo are different repositories.
+  No repro step executed; enforcement stayed advisory (shadow), and
+  the review itself completed normally. The same verdict appeared on
+  the pin PR (#726) minutes earlier.
+- **Next step:** a driver-side fix in swcstudiospace/ultrathink
+  (resolve the driver tree's own repository for the head/tree
+  comparison; keep `REPO` for the same-repo PR check), then re-pin
+  and re-run this pilot. The full record lives in the multi-provider
+  programme record (REMAINDERS.md §4.2/§5-C).
