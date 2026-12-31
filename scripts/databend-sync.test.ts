@@ -638,6 +638,16 @@ describe("Phase 2 warehouse sources — D3 docindex rows, D4 anchor verification
 		expect(progressed.content_hash).not.toBe(earlier.content_hash);
 	});
 
+	test("docindex rows redact secret-shaped text in every field before mirroring (F-6)", () => {
+		const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart123";
+		const row = docIndexDocumentWarehouseRow({ dataset: "ds", source_url: `https://example.test/doc?key=${jwt}`, document_id: "doc-9", title: "Clean title", commit_sha: "abc123", sha256: "f".repeat(64), version: 1, model: jwt, chunk_count: 2, updated_at: "2026-12-20T00:00:00.000Z" }, INGESTED);
+		expect(String(row.source_url)).not.toContain(jwt);
+		expect(String(row.source_url)).toContain("[REDACTED]");
+		expect(String(row.model)).toBe("[REDACTED]");
+		expect(row.document_id).toBe("doc-9");
+		expect(row.title).toBe("Clean title");
+	});
+
 	test("parseSyncArgs accepts the docindex and anchors sources", () => {
 		expect(parseSyncArgs(["--source=docindex"]).source).toBe("docindex");
 		expect(parseSyncArgs(["--source=anchors"]).source).toBe("anchors");

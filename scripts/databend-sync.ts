@@ -904,20 +904,23 @@ export function cacheSnapshotWarehouseRow(row: WarehouseRow, ingestedAt: string)
  * mirrored text.
  */
 export function docIndexDocumentWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
-	const documentId = String(row.document_id ?? "");
-	const sha256 = String(row.sha256 ?? "");
+	// Every text field is redacted and capped before it crosses into the
+	// warehouse (review F-6): the index's fields are ingestion-influenceable,
+	// and the warehouse's readership is broader than the index's.
+	const documentId = scrubCapped(redact(String(row.document_id ?? "")), 512);
+	const sha256 = scrubCapped(redact(String(row.sha256 ?? "")), 128);
 	const version = Number(row.version ?? 0) || 0;
 	const chunkCount = Number(row.chunk_count ?? 0) || 0;
 	const updatedAt = toIsoTimestamp(row.updated_at);
 	return {
-		dataset: scrubCapped(String(row.dataset ?? ""), 500),
-		source_url: scrubCapped(String(row.source_url ?? ""), 1000),
+		dataset: scrubCapped(redact(String(row.dataset ?? "")), 500),
+		source_url: scrubCapped(redact(String(row.source_url ?? "")), 1000),
 		document_id: documentId,
 		title: scrubCapped(redact(String(row.title ?? "")), 1000),
-		commit_sha: String(row.commit_sha ?? ""),
+		commit_sha: scrubCapped(redact(String(row.commit_sha ?? "")), 128),
 		sha256,
 		version,
-		model: String(row.model ?? ""),
+		model: scrubCapped(redact(String(row.model ?? "")), 256),
 		chunk_count: chunkCount,
 		updated_at: updatedAt,
 		content_hash: contentHashOf("wh_docindex_documents", [documentId, sha256, String(version), String(chunkCount), updatedAt]),
@@ -933,7 +936,7 @@ export function docIndexDocumentWarehouseRow(row: WarehouseRow, ingestedAt: stri
  * current register is the newest snapshot per dataset.
  */
 export function docIndexDatasetStatsWarehouseRow(row: WarehouseRow, sampledAt: string): WarehouseRow {
-	const dataset = String(row.dataset ?? "");
+	const dataset = scrubCapped(redact(String(row.dataset ?? "")), 500);
 	const documentCount = Number(row.document_count ?? 0) || 0;
 	const chunkCount = Number(row.chunk_count ?? 0) || 0;
 	const chunkRows = Number(row.chunk_rows ?? 0) || 0;
