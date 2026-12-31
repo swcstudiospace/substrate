@@ -101,7 +101,18 @@ Activation was authorised by the owner's TREX activation ruling
   absolute path. A copy, not a symlink — the verifier resolves the
   interpreter's realpath. No check is weakened: the driver still
   runs as the runner uid; only the binary's writability changes.
-- **This PR is the pilot re-run:** its review executes TREX under
-  pin `19d61698` with the root-owned interpreter. The outcome is
-  recorded in the multi-provider programme record (REMAINDERS.md
-  §4.2/§4.3) once the verdict posts.
+- **This PR is the pilot re-run.** Round 1 of its review scored
+  5/5 (incumbent) with one minor finding (F-1: the root-owned copy
+  was taken from the runner-writable user-local install with no
+  integrity check) — fixed in round 2: the workflow now downloads
+  Bun from the official oven-sh/bun release and verifies it against
+  the release's published SHA-256 sums before the root-owned
+  install. Round 1's TREX line also repeated the original
+  provenance failure verbatim, for a new reason: by the time it ran,
+  ultrathink main had advanced past `19d61698` (PR #748 and
+  successors), and the verifier — as specced — requires the driver
+  tree HEAD to equal the driver repo's *current* default-branch
+  head. The pin in this PR therefore moves to the current driver
+  head at push time; TREX can only fire while that head stands.
+  The outcome is recorded in the multi-provider programme record
+  (REMAINDERS.md §4.2/§4.3) once the verdict posts.
