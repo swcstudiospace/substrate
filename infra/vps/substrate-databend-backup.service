@@ -39,10 +39,16 @@ TimeoutStartSec=1800
 # The retention prune runs unconditionally (`;`, not `&&`): a failed run still
 # bounds the archive count, and the unit's exit code stays the copy/tar result
 # (`exit $rc`), so a failure is still a failure.
+#
+# The tarball is published by rename: tar writes `.partial-<ts>.tar.gz` and only
+# a successful tar is moved to its archive name, so the prune — which runs on
+# every run, success or failure — only ever counts complete archives. A failed
+# run's partial is removed by the same run's cleanup and can never evict a good
+# archive from the retained three.
 EnvironmentFile=-/etc/substrate/substrate.env
 WorkingDirectory=/opt/agent-substrate/current
 Environment=SUBSTRATE_DATABEND_BACKUP_DIR=/var/lib/substrate/databend-backup
-ExecStart=/usr/bin/docker run --rm --entrypoint sh -v databend-data:/data:ro -v ${SUBSTRATE_DATABEND_BACKUP_DIR}:/backup datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8 -c "rm -rf /backup/.snapshot && mkdir -p /backup/.snapshot && cp -a /data/. /backup/.snapshot/ && tar czf /backup/databend-$$(date +%%Y%%m%%dT%%H%%M%%S).tar.gz -C /backup/.snapshot .; rc=$$?; rm -rf /backup/.snapshot; ls -t /backup/databend-*.tar.gz | tail -n +4 | xargs -r rm -f; exit $$rc"
+ExecStart=/usr/bin/docker run --rm --entrypoint sh -v databend-data:/data:ro -v ${SUBSTRATE_DATABEND_BACKUP_DIR}:/backup datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8 -c "rm -rf /backup/.snapshot && mkdir -p /backup/.snapshot && cp -a /data/. /backup/.snapshot/ && ts=$$(date +%%Y%%m%%dT%%H%%M%%S) && tar czf /backup/.partial-$$ts.tar.gz -C /backup/.snapshot . && mv /backup/.partial-$$ts.tar.gz /backup/databend-$$ts.tar.gz; rc=$$?; rm -rf /backup/.snapshot /backup/.partial-*.tar.gz; ls -t /backup/databend-*.tar.gz | tail -n +4 | xargs -r rm -f; exit $$rc"
 StateDirectory=substrate/databend-backup
 StateDirectoryMode=0700
 StandardOutput=journal
