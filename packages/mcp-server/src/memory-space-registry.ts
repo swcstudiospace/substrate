@@ -150,13 +150,13 @@ export function driftReport(
 			mismatched.push({ surface: row.surface, expectedBank: null, expectedSpace: null, foundBank: row.bank, foundSpace: row.space });
 		}
 	}
-	const claimsOf = (rows: readonly SpaceMapping[]): Map<string, Set<string>> => {
-		const claims = new Map<string, Set<string>>();
+	const claimsOf = (rows: readonly SpaceMapping[]): Map<string, Map<string, number>> => {
+		const claims = new Map<string, Map<string, number>>();
 		for (const row of rows) {
 			if (row.bank === null) continue;
-			const surfaces = claims.get(row.bank) ?? new Set<string>();
-			surfaces.add(row.surface);
-			claims.set(row.bank, surfaces);
+			const perSurface = claims.get(row.bank) ?? new Map<string, number>();
+			perSurface.set(row.surface, (perSurface.get(row.surface) ?? 0) + 1);
+			claims.set(row.bank, perSurface);
 		}
 		return claims;
 	};
@@ -165,12 +165,15 @@ export function driftReport(
 	const claimsMatchDerived = (bank: string): boolean => {
 		const claimed = bankClaims.get(bank);
 		const derivedForBank = derivedClaims.get(bank);
-		return claimed !== undefined && derivedForBank !== undefined && claimed.size === derivedForBank.size && [...claimed].every((surface) => derivedForBank.has(surface));
+		if (claimed === undefined || derivedForBank === undefined || claimed.size !== derivedForBank.size) return false;
+		return [...claimed].every(([surface, count]) => derivedForBank.get(surface) === count);
 	};
-	// A bank shared by exactly the surfaces the derivation shares it across (the bankForSurface alias:
-	// muse writes to claude-code's bank) is the derived topology, not drift; any other multi-surface
-	// claim on one bank is duplicate drift.
-	const duplicateBanks = [...bankClaims.entries()].filter(([bank, surfaces]) => surfaces.size > 1 && !claimsMatchDerived(bank)).map(([bank]) => bank);
+	const claimRowCount = (bank: string): number => [...(bankClaims.get(bank)?.values() ?? [])].reduce((sum, count) => sum + count, 0);
+	// A bank shared by exactly the surfaces the derivation shares it across, each exactly once (the
+	// bankForSurface alias: muse writes to claude-code's bank), is the derived topology, not drift;
+	// any other multi-row claim on one bank — including a duplicated row for a single surface — is
+	// duplicate drift, and the bank reads unmapped below, never mapped/clean.
+	const duplicateBanks = [...bankClaims.keys()].filter((bank) => claimRowCount(bank) > 1 && !claimsMatchDerived(bank));
 	// A bank claimed by duplicate rows is denied by spaceForBank, so it must read unmapped here, never mapped/clean.
 	const mappedBanks = new Set([...bankClaims.keys()].filter((bank) => claimsMatchDerived(bank)));
 	const mappedSpaces = new Set(registry.mappings.map((row) => row.space));

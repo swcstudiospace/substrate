@@ -114,6 +114,15 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		expect(spaceForBank(dupBank, "sub-ghost")).toBeNull();
 	});
 
+	test("duplicate rows for one surface and bank (conflicting spaces) are drift and read unmapped", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		const dupSurface: SpaceRegistry = { version: 1, mappings: [...parsed.mappings, { surface: "omp", bank: "sub-omp", space: "sub-other" }] };
+		const report = driftReport(dupSurface, SURFACES, config, ["sub-omp"]);
+		expect(report.duplicateBanks).toContain("sub-omp");
+		expect(report.unmappedBanks).toContain("sub-omp");
+		expect(report.clean).toBe(false);
+	});
+
 	test("an unmapped bank maps to no space (deny)", () => {
 		const parsed = parseSpaceRegistry(registryFile);
 		expect(spaceForBank(parsed, "sub-omp")).toBe("sub-omp");
