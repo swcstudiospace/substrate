@@ -143,8 +143,11 @@ export function filterFileChangeKinds(rows: Array<Record<string, unknown>>): Doc
 	return events;
 }
 
-/** Rows one poll window reads from `event_ingest` before it stops: the bound every ledger read carries. */
+/** Rows one poll window page reads from `event_ingest` before it stops: the bound every ledger read carries. */
 export const POLL_WINDOW_LIMIT = 500;
+
+/** Pages one poll reads before it stops, so one poll is bounded at POLL_WINDOW_LIMIT × POLL_WINDOW_PAGES rows. */
+export const POLL_WINDOW_PAGES = 10;
 
 /**
  * Poll for file/change events after `since`, in first-ingest order.
@@ -153,44 +156,67 @@ export const POLL_WINDOW_LIMIT = 500;
  * `event_ingest` — `agent_events` carries no `ingested_at` (the Phase-102
  * poll read it there and Greptime refused the plan). The poll is therefore a
  * two-step client join, the shape the Greptime client's `readHourLeaves`
- * already uses: a bounded window over `event_ingest`, an anti-join dropping
- * any event with a record at or before the cursor (first-ingest semantics,
- * D27-10 — a retry after the cursor never re-delivers an event first
- * ingested before it), then the surviving events' rows, bounded on the time
- * index when every candidate carries its `event_ts`. Each fetched row is
- * stamped with its first `ingested_at`, which the existing mapping reads as
- * the event's cursor.
+ * already uses: a window over `event_ingest` in (ingested_at, event_id)
+ * order, an anti-join dropping any event with a record at or before the
+ * cursor (first-ingest semantics, D27-10 — a retry after the cursor never
+ * re-delivers an event first ingested before it), then the surviving
+ * events' rows, bounded on the time index when every candidate carries its
+ * `event_ts`. Each fetched row is stamped with its first `ingested_at`,
+ * which the existing mapping reads as the event's cursor, and the stamped
+ * rows are sorted by (ingested_at, id) so delivery order is deterministic
+ * even inside one millisecond.
  *
- * The cursor advances to the newest `ingested_at` SEEN in the window —
- * including non-file and dropped-retry records, so non-file volume can never
- * head-of-line block the poll behind one window. A full window stores one
- * below that maximum, so the boundary millisecond is re-polled (a duplicate
- * observation, never a loss). Fail-open: any failed read resolves to
- * `{ events: [], cursor: since, held: true }`.
+ * The window pages forward by keyset, up to POLL_WINDOW_PAGES pages: a
+ * burst larger than one page is read through, not truncated. The cursor
+ * advances to the newest `ingested_at` SEEN — including non-file and
+ * dropped-retry records, so non-file volume can never head-of-line block
+ * the poll. When the page cap stops the read mid-stream the cursor stores
+ * one below that maximum, so the boundary millisecond is re-polled (a
+ * duplicate observation, never a loss); the one corner that makes no
+ * cursor progress is a single millisecond holding more than the whole
+ * per-poll bound at the cursor itself — its events are still delivered
+ * every cycle, and the pin is visible in the stored cursor. A window row
+ * whose `event_id` is unreadable is skipped and counted as seen (it can
+ * never be fetched or mapped); a row whose `ingested_at` is unreadable
+ * makes the read itself untrustworthy, so the poll holds. Fail-open: any
+ * failed read resolves to `{ events: [], cursor: since, held: true }`.
  */
 export async function pollAgentEvents(query: GreptimeQuery, opts: { since: number }): Promise<PollResult> {
 	const sinceIso = quote(new Date(opts.since).toISOString());
 	try {
-		const windowRows = await query(
-			`SELECT "event_id", "ingested_at", "event_ts" FROM "event_ingest" ` +
-				`WHERE "ingested_at" > ${sinceIso} ORDER BY "ingested_at" ASC LIMIT ${POLL_WINDOW_LIMIT}`,
-			{ since: opts.since },
-		);
-		// The window is ingest-ordered, so the first row seen for an id is its
-		// first ingest inside the window (D27-10).
 		const firstById = new Map<string, { ingestedAt: number; eventTs: number | null }>();
 		let maxSeen: number | null = null;
-		for (const row of windowRows) {
-			const id = stringField(row, "event_id");
-			const ingestedAt = numericField(row, "ingested_at");
-			if (id === null || ingestedAt === null) {
-				throw new Error("doc-refresh poll: an event_ingest row names no readable event_id/ingested_at");
+		let complete = false;
+		let after: { ingestedAt: number; id: string } | null = null;
+		for (let page = 0; page < POLL_WINDOW_PAGES && !complete; page += 1) {
+			const where =
+				after === null
+					? `"ingested_at" > ${sinceIso}`
+					: `("ingested_at" > ${quote(new Date(after.ingestedAt).toISOString())} OR ` +
+						`("ingested_at" = ${quote(new Date(after.ingestedAt).toISOString())} AND "event_id" > ${quote(after.id)}))`;
+			const pageRows = await query(
+				`SELECT "event_id", "ingested_at", "event_ts" FROM "event_ingest" ` +
+					`WHERE ${where} ORDER BY "ingested_at" ASC, "event_id" ASC LIMIT ${POLL_WINDOW_LIMIT}`,
+				{ since: opts.since },
+			);
+			if (pageRows.length < POLL_WINDOW_LIMIT) complete = true;
+			for (const row of pageRows) {
+				const ingestedAt = numericField(row, "ingested_at");
+				if (ingestedAt === null) {
+					throw new Error("doc-refresh poll: an event_ingest row names no readable ingested_at");
+				}
+				if (maxSeen === null || ingestedAt > maxSeen) maxSeen = ingestedAt;
+				const id = stringField(row, "event_id");
+				if (id === null) {
+					process.stderr.write("[substrate] doc-refresh poll: an event_ingest row names no readable event_id; skipped\n");
+					continue;
+				}
+				if (!firstById.has(id)) firstById.set(id, { ingestedAt, eventTs: numericField(row, "event_ts") });
+				after = { ingestedAt, id };
 			}
-			if (maxSeen === null || ingestedAt > maxSeen) maxSeen = ingestedAt;
-			if (!firstById.has(id)) firstById.set(id, { ingestedAt, eventTs: numericField(row, "event_ts") });
 		}
 		let cursor = opts.since;
-		if (maxSeen !== null) cursor = windowRows.length >= POLL_WINDOW_LIMIT ? maxSeen - 1 : maxSeen;
+		if (maxSeen !== null) cursor = complete ? maxSeen : maxSeen - 1;
 		if (firstById.size === 0) return { events: [], cursor, held: false };
 
 		const ids = [...firstById.keys()];
@@ -232,6 +258,10 @@ export async function pollAgentEvents(query: GreptimeQuery, opts: { since: numbe
 			const first = id === null ? undefined : firstById.get(id);
 			if (first !== undefined) rows.push({ ...row, ingested_at: first.ingestedAt });
 		}
+		rows.sort((a, b) => {
+			const byIngest = (a["ingested_at"] as number) - (b["ingested_at"] as number);
+			return byIngest !== 0 ? byIngest : String(a["id"]) < String(b["id"]) ? -1 : 1;
+		});
 		return { events: filterFileChangeKinds(rows), cursor, held: false };
 	} catch (cause) {
 		process.stderr.write(`[substrate] doc-refresh poll held: ${reasonOf(cause)}\n`);

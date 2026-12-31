@@ -65,9 +65,16 @@ function queryOf(rows: Array<Record<string, unknown>>, seenSince?: number[]): Gr
 					.map((record) => ({ event_id: record.event_id }));
 			}
 			const limit = Number(sql.match(/LIMIT (\d+)/)?.[1] ?? 500);
-			return ingest
-				.filter((record) => record.ingested_at > params.since)
-				.sort((a, b) => a.ingested_at - b.ingested_at)
+			const sorted = [...ingest].sort((a, b) => a.ingested_at - b.ingested_at || (a.event_id < b.event_id ? -1 : 1));
+			const keyset = sql.match(/"event_id" > '([^']*)'/);
+			const page =
+				keyset === null
+					? sorted.filter((record) => record.ingested_at > params.since)
+					: sorted.filter((record) => {
+							const at = Date.parse(sql.match(/"ingested_at" = '([^']*)'/)?.[1] ?? "");
+							return record.ingested_at > at || (record.ingested_at === at && record.event_id > (keyset[1] ?? ""));
+						});
+			return page
 				.slice(0, limit)
 				.map((record) => ({ event_id: record.event_id, ingested_at: record.ingested_at, event_ts: record.event_ts }));
 		}
