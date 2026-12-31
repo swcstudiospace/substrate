@@ -491,18 +491,78 @@ export interface AnchorChainStatus {
 	err: string | null;
 }
 
+const ANCHOR_ERR_TOKEN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+/** Shape one validated scalar of an RPC error: a finite number, or a token
+ * string (Solana error names are identifier-shaped). Anything else is not
+ * a value this warehouse repeats. */
+function anchorErrScalarOf(value: unknown): number | string | null {
+	if (typeof value === "number" && Number.isFinite(value)) return value;
+	if (typeof value === "string" && ANCHOR_ERR_TOKEN.test(value)) return value;
+	return null;
+}
+
+/** Reduce an RPC error to a summary constructed only from validated tokens
+ * and numbers — {"InstructionError":[0,"Custom"]} and {"Custom":6000} keep
+ * their diagnostic shape; free text, hostile keys and deep structures
+ * collapse to the marker. The persisted string is built here, never copied
+ * from the endpoint, so a compromised or hostile RPC cannot persist
+ * crafted strings through the err column (review F-1). */
+/** Prune one nested error record to validated token keys and scalar
+ * values ({"Custom":6001}); null when nothing in it validates. */
+function anchorErrNestedOf(record: Record<string, unknown>): Record<string, unknown> | null {
+	const nested: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(record).slice(0, 4)) {
+		const leaf = anchorErrScalarOf(value);
+		if (ANCHOR_ERR_TOKEN.test(key) && leaf !== null) nested[key] = leaf;
+	}
+	return Object.keys(nested).length > 0 ? nested : null;
+}
+
+export function anchorErrSummaryOf(err: unknown): string | null {
+	if (err === null || err === undefined) return null;
+	const scalar = anchorErrScalarOf(err);
+	if (scalar !== null) return String(scalar);
+	if (Array.isArray(err)) {
+		const items = err.slice(0, 4).map((item) => anchorErrScalarOf(item) ?? (isRecordRow(item) ? anchorErrSummaryOf(item) : null));
+		return items.every((item) => item !== null) ? `[${items.join(",")}]` : "unrecognized_error";
+	}
+	if (isRecordRow(err)) {
+		const shaped: Record<string, unknown> = {};
+		for (const [key, value] of Object.entries(err).slice(0, 8)) {
+			if (!ANCHOR_ERR_TOKEN.test(key)) continue;
+			const leaf = anchorErrScalarOf(value);
+			if (leaf !== null) {
+				shaped[key] = leaf;
+				continue;
+			}
+			if (Array.isArray(value)) {
+				const items = value.slice(0, 4).map((item) => anchorErrScalarOf(item) ?? (isRecordRow(item) ? anchorErrNestedOf(item) : null));
+				if (items.every((item) => item !== null)) shaped[key] = items;
+				continue;
+			}
+			if (isRecordRow(value)) {
+				const nested = anchorErrNestedOf(value);
+				if (nested !== null) shaped[key] = nested;
+			}
+		}
+		return Object.keys(shaped).length > 0 ? JSON.stringify(shaped).slice(0, 200) : "unrecognized_error";
+	}
+	return "unrecognized_error";
+}
+
 /**
  * Shape one getSignatureStatuses value entry (null when the RPC has never
- * seen the signature). The error, when present, is flattened to its JSON
- * spelling so the warehouse carries the verdict's reason, never an object.
+ * seen the signature). The error, when present, is reduced to the bounded
+ * validated summary above so the warehouse carries the verdict's reason,
+ * never raw endpoint text.
  */
 export function anchorChainStatusOf(value: unknown): AnchorChainStatus | null {
 	if (value === null || value === undefined) return null;
 	if (!isRecordRow(value)) return null;
 	const slot = typeof value.slot === "number" && Number.isFinite(value.slot) ? value.slot : null;
 	const confirmationStatus = typeof value.confirmationStatus === "string" ? value.confirmationStatus : null;
-	const err = value.err === null || value.err === undefined ? null : JSON.stringify(value.err);
-	return { slot, confirmationStatus, err };
+	return { slot, confirmationStatus, err: anchorErrSummaryOf(value.err) };
 }
 
 /**
@@ -548,15 +608,18 @@ export async function readAnchorChainStatusesSource(env: LedgerEnvRecord, signat
 			signal: AbortSignal.timeout(SOLANA_RPC_TIMEOUT_MS),
 		});
 		const text = await readCappedText(response, SOLANA_RPC_MAX_BODY_BYTES);
-		if (!response.ok) throw new Error(`solana rpc failed (http ${response.status}): ${redact(text).slice(0, 300)}`);
+		if (!response.ok) throw new Error(`solana rpc failed (http ${response.status})`);
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(text);
 		} catch {
-			throw new Error(`solana rpc returned non-JSON: ${redact(text).slice(0, 200)}`);
+			throw new Error("solana rpc returned a malformed response");
 		}
 		const body = isRecordRow(parsed) ? parsed : {};
-		if (body.error) throw new Error(`solana rpc failed: ${redact(JSON.stringify(body.error)).slice(0, 300)}`);
+		if (body.error) {
+			const code = isRecordRow(body.error) && typeof body.error.code === "number" && Number.isFinite(body.error.code) ? body.error.code : null;
+			throw new Error(code === null ? "solana rpc failed (unrecognized error)" : `solana rpc failed (code ${code})`);
+		}
 		const result = isRecordRow(body.result) ? body.result : null;
 		const values = result !== null && Array.isArray(result.value) ? result.value : null;
 		if (values === null) throw new Error("solana rpc returned no value array for getSignatureStatuses");

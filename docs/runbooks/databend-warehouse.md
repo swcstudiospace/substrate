@@ -876,7 +876,7 @@ submitted. Batches are 64 signatures: a 256 batch's history search took
 transaction error (an errored anchor never landed, however final),
 otherwise the confirmation status (`processed` / `confirmed` /
 `finalized`), and `not_found` when the RPC has never seen the signature.
-Anchors with an empty tx_ref are counted in the run details
+The persisted err text is a summary built from validated tokens and numbers only (`anchorErrSummaryOf`) — raw RPC response text is never stored, and reader failures throw bounded messages (status/code only), so a compromised endpoint cannot write crafted strings into the warehouse or the sync DLQ. Anchors with an empty tx_ref are counted in the run details
 (`anchor_verification_no_tx_ref`) and never sent to the RPC. First live
 verification (2026-12-31): 489 anchors, 489 finalized.
 

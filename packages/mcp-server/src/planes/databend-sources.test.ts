@@ -2,7 +2,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { TCPSocketListener } from "bun";
 import { andaRecallWarehouseRow } from "../../../../scripts/databend-sync.ts";
-import { anchorChainStatusOf, anchorVerdictOf, bumpWarehouseGeneration, readAnchorChainStatusesSource, readAndaRecallRunsSource, readCacheSnapshotSource, readEventsSource, readMemorySource } from "./databend-sources.ts";
+import { anchorChainStatusOf, anchorErrSummaryOf, anchorVerdictOf, bumpWarehouseGeneration, readAnchorChainStatusesSource, readAndaRecallRunsSource, readCacheSnapshotSource, readEventsSource, readMemorySource } from "./databend-sources.ts";
 
 /** Accepts every connection and never answers. */
 let silent: TCPSocketListener<undefined>;
@@ -71,6 +71,18 @@ describe("anchor chain statuses (Phase 168, D4)", () => {
 		expect(anchorChainStatusOf({ slot: 42, confirmationStatus: "confirmed", err: null })).toEqual({ slot: 42, confirmationStatus: "confirmed", err: null });
 		expect(anchorChainStatusOf({ slot: 43, confirmationStatus: "finalized", err: { InstructionError: [0, "Custom"] } })).toEqual({ slot: 43, confirmationStatus: "finalized", err: '{"InstructionError":[0,"Custom"]}' });
 		expect(anchorChainStatusOf({})).toEqual({ slot: null, confirmationStatus: null, err: null });
+	});
+
+	test("anchorErrSummaryOf builds the persisted err text from validated parts only (F-1)", () => {
+		expect(anchorErrSummaryOf(null)).toBeNull();
+		expect(anchorErrSummaryOf("BlockhashNotFound")).toBe("BlockhashNotFound");
+		expect(anchorErrSummaryOf({ InstructionError: [0, "Custom"] })).toBe('{"InstructionError":[0,"Custom"]}');
+		expect(anchorErrSummaryOf({ InstructionError: [2, { Custom: 6001 }] })).toBe('{"InstructionError":[2,{"Custom":6001}]}');
+		// Free text, hostile keys and unvalidated values never reach the column.
+		expect(anchorErrSummaryOf("crafted'); DROP TABLE wh_anchor_verifications; --")).toBe("unrecognized_error");
+		expect(anchorErrSummaryOf({ "bad key": "x", note: "free text here" })).toBe("unrecognized_error");
+		expect(anchorErrSummaryOf({ Custom: "not-a-token value" })).toBe("unrecognized_error");
+		expect(anchorErrSummaryOf(true)).toBe("unrecognized_error");
 	});
 
 	test("anchorVerdictOf: an error outranks finality, an unseen signature is not_found", () => {
