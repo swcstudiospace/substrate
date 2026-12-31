@@ -150,11 +150,29 @@ export function driftReport(
 			mismatched.push({ surface: row.surface, expectedBank: null, expectedSpace: null, foundBank: row.bank, foundSpace: row.space });
 		}
 	}
-	const bankCounts = new Map<string, number>();
-	for (const row of registry.mappings) if (row.bank !== null) bankCounts.set(row.bank, (bankCounts.get(row.bank) ?? 0) + 1);
-	const duplicateBanks = [...bankCounts.entries()].filter(([, count]) => count > 1).map(([bank]) => bank);
+	const claimsOf = (rows: readonly SpaceMapping[]): Map<string, Set<string>> => {
+		const claims = new Map<string, Set<string>>();
+		for (const row of rows) {
+			if (row.bank === null) continue;
+			const surfaces = claims.get(row.bank) ?? new Set<string>();
+			surfaces.add(row.surface);
+			claims.set(row.bank, surfaces);
+		}
+		return claims;
+	};
+	const bankClaims = claimsOf(registry.mappings);
+	const derivedClaims = claimsOf(derived.mappings);
+	const claimsMatchDerived = (bank: string): boolean => {
+		const claimed = bankClaims.get(bank);
+		const derivedForBank = derivedClaims.get(bank);
+		return claimed !== undefined && derivedForBank !== undefined && claimed.size === derivedForBank.size && [...claimed].every((surface) => derivedForBank.has(surface));
+	};
+	// A bank shared by exactly the surfaces the derivation shares it across (the bankForSurface alias:
+	// muse writes to claude-code's bank) is the derived topology, not drift; any other multi-surface
+	// claim on one bank is duplicate drift.
+	const duplicateBanks = [...bankClaims.entries()].filter(([bank, surfaces]) => surfaces.size > 1 && !claimsMatchDerived(bank)).map(([bank]) => bank);
 	// A bank claimed by duplicate rows is denied by spaceForBank, so it must read unmapped here, never mapped/clean.
-	const mappedBanks = new Set([...bankCounts.keys()].filter((bank) => bankCounts.get(bank) === 1));
+	const mappedBanks = new Set([...bankClaims.keys()].filter((bank) => claimsMatchDerived(bank)));
 	const mappedSpaces = new Set(registry.mappings.map((row) => row.space));
 	const unmappedBanks = observedBanks.filter((bank) => !mappedBanks.has(bank));
 	const unmappedSpaces = observedSpaces.filter((space) => !mappedSpaces.has(space));

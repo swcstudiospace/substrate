@@ -14,6 +14,7 @@ export function fakeDatabend() {
 		const body: unknown = JSON.parse(String(init?.body));
 		const sql = body !== null && typeof body === "object" && "sql" in body ? String(body.sql) : "";
 		statements.push(sql);
+		if (sql.startsWith("CREATE ") || sql.startsWith("ALTER ")) return reply([], []);
 		if (sql.startsWith("SELECT id")) return reply(["id", "graph_id"], [...rows].filter(([id]) => sql.includes(`'${id}'`)).map(([id, row]) => [id, row.graph_id]));
 		if (sql.startsWith("INSERT INTO")) {
 			for (const match of sql.matchAll(/\('((?:[^'\\]|\\.)*)', '([^']*)', '([^']*)', (\d+), '([^']*)', '[^']*', '([^']*)', (?:NULL|'[^']*'), (?:NULL|'[^']*'), '([^']*)', '([^']*)', '([^']*)', (\d+)/g)) {

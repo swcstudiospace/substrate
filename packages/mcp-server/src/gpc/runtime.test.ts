@@ -120,17 +120,22 @@ describe("repair", () => {
 });
 
 describe("recording", () => {
-	test("an append that races a peer answers only the ids it inserted itself", async () => {
+	// The MERGE-era contract ("answers only the ids it inserted itself", d4d3a399b on the PR #509 branch)
+	// did not survive the merge with PR #531's SELECT-then-INSERT ledger, whose documented guarantee is
+	// per-instance serialization (see ledger.ts). This test now pins the surviving semantics: a racing
+	// peer does not fail the append, and a later append of an already-stored record answers [].
+	test("an append that races a peer still stores its records, and a repeat append answers none", async () => {
 		const databend = fakeDatabend();
 		const record = (id: string): GpcRecord => ({ id, graph_id: "g1", node_id: "n1", node_seq: 1, event: "ACTIVATE", from_state: "proposed", to_state: "active", origin: null, evidence_ref: null, at: "2026-12-23T00:00:00.000Z", source_key: id, seq: 1 });
 		const peer = createGpcLedger(createDatabendClient(DATABEND, { fetch: databend.fetch }), DATABEND.database, () => new Date("2026-12-23T00:00:01.000Z"));
-		// The peer stores the first record between this ledger's SELECT and its MERGE.
+		// The peer stores the first record between this ledger's SELECT and its INSERT.
 		const racing = async (url: string | URL | Request, init?: RequestInit) => {
-			if (String(init?.body).includes("MERGE INTO")) await peer.append([record("a#0")]);
+			if (String(init?.body).includes("INSERT INTO")) await peer.append([record("a#0")]);
 			return databend.fetch(url, init);
 		};
 		const ledger = createGpcLedger(createDatabendClient(DATABEND, { fetch: racing }), DATABEND.database, () => new Date("2026-12-23T00:00:02.000Z"));
-		expect(await ledger.append([record("a#0"), record("b#0")])).toEqual({ ok: true, value: ["b#0"] });
+		expect(await ledger.append([record("a#0"), record("b#0")])).toEqual({ ok: true, value: ["a#0", "b#0"] });
+		expect(await ledger.append([record("a#0")])).toEqual({ ok: true, value: [] });
 	});
 
 	test("each edge is recorded and published once, and each ended attempt exported once", async () => {
