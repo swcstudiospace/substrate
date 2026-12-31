@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import type { BreakerSnapshot, BurnResult, CapacitySloResult, NotifyRecord, PlaneName, PlaneSloResult, SloResult } from "@substrate/observability";
 import { loadConfig } from "./config.ts";
-import { NOTIFY_SESSION, NOTIFY_SUMMARY_MAX, SloNotifier, notifyConditions, transitionEvent, type NotifyInputs, type SloEmitResult } from "./slo-notify.ts";
+import { NOTIFY_SESSION, NOTIFY_SUMMARY_MAX, SloNotifier, notifyConditions, transitionEvent, type NotifyInputs } from "./slo-notify.ts";
 import type { EventInput } from "./types.ts";
 import { defined } from "./test-support.ts";
 
@@ -73,7 +73,7 @@ interface World {
 	logs: string[];
 }
 
-function world(env: Record<string, string> = { SUBSTRATE_SLO_NOTIFY: "1" }, options: { webhook?: (url: string, init: RequestInit) => Promise<Response>; emit?: (event: EventInput) => Promise<SloEmitResult>; records?: Record<string, NotifyRecord> } = {}): World {
+function world(env: Record<string, string> = { SUBSTRATE_SLO_NOTIFY: "1" }, options: { webhook?: (url: string, init: RequestInit) => Promise<Response>; emit?: (event: EventInput) => Promise<unknown>; records?: Record<string, NotifyRecord> } = {}): World {
 	const emitted: EventInput[] = [];
 	const records = options.records ?? {};
 	const posts: Array<{ url: string; body: unknown }> = [];
@@ -314,14 +314,22 @@ describe("SloNotifier", () => {
 		expect(calls).toBe(2);
 		expect(w.logs.filter((line) => line.includes("not stored"))).toHaveLength(1);
 		expect(w.posts).toHaveLength(1);
-		// The ledger recovers: after the doubled wait (120 s) the transition stores once, reusing the alert's webhook result.
+		// The ledger recovers: after the doubled wait (120 s) the transition stores once; the episode was
+		// already returned with its alert, so this tick reports no second transition and posts nothing.
 		down = false;
 		w.clock.now = T0 + 180_000;
-		const stored = await w.notifier.tick();
-		expect(stored).toHaveLength(1);
-		expect(stored[0]).toMatchObject({ objective: "brief.p95", state: "breached", webhook: "sent" });
+		expect(await w.notifier.tick()).toEqual([]);
 		expect(w.records["brief.p95"]).toEqual({ state: "breached", at: T0 + 180_000 });
 		expect(w.posts).toHaveLength(1);
+		expect(await w.notifier.tick()).toEqual([]);
+	});
+
+	test("an emit that resolves without a verdict counts as delivered, as the old fire-and-forget call did", async () => {
+		const w = world({ SUBSTRATE_SLO_NOTIFY: "1", SUBSTRATE_SLO_NOTIFY_SUSTAIN_S: "0" }, { emit: async () => undefined });
+		w.set(inputs({ catalogue: [catalogue("breached")] }));
+		const transitions = await w.notifier.tick();
+		expect(transitions).toHaveLength(1);
+		expect(w.records["brief.p95"]).toEqual({ state: "breached", at: T0 });
 		expect(await w.notifier.tick()).toEqual([]);
 	});
 

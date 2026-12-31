@@ -150,10 +150,10 @@ export async function sessionEvent(deps: FeatureDeps, sessionId: string, eventId
 	let otherSession = false;
 	try {
 		const rows = await store(deps).eventsByIds([eventId], true);
-		for (const row of rows) {
-			// Only the row of the requested id counts; a store that returns anything else is ignored.
-			if (String(row.id) !== eventId) continue;
-			const event = rowToEvent(row);
+		// Only the row of the requested id counts; anything else the store returns is ignored.
+		const match = rows.find((row) => String(row.id) === eventId);
+		if (match !== undefined) {
+			const event = rowToEvent(match);
 			if (event.session_id === sessionId) return event;
 			otherSession = true;
 		}
