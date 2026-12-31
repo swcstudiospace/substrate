@@ -213,3 +213,45 @@ fixed or evidenced on the PR; scores recorded as achieved (incumbent
 
 Run 3 re-pins REVIEWER_REF to 2d8c0907. Success remains a `ran`
 verdict; anything short of it is recorded, not claimed.
+
+## Third gate - post-run pristine vs plan-step effects (run 3, characterised)
+
+Run 3 (head 0b4c93b2, driver pin 2d8c0907, window held) passed the
+lease gate: the stage acquired, materialised, and EXECUTED the plan.
+Review score 5/5. The TREX stage then failed at the post-run integrity
+check:
+
+> TREX (shadow): failed sandbox transport: runner worktree was
+> tampered with during the run; refusing to return its result as the
+> verdict.
+
+Isolated locally with an instrumented runner host (scratch only) on
+this tree at the pinned commit. A no-op run (/bin/true) passes every
+check. The plan's first light step, `bun install --frozen-lockfile`,
+trips exactly three of the nine tamper branches:
+
+    TAMPERDBG {"during":true, "tamperFp":true, "pristine":true,
+               "config":false, "planted":false, "sourcePlants":false,
+               "gitEnv":false, "indexStamp":false, "indexDigest":false}
+
+In a plain clone the same steps leave `git status`, `git diff` and the
+index byte-identical - no tracked content changes at all. What changes
+is the filesystem around the tracked content: install creates
+node_modules/ inside the worktree. The host's post-run model requires
+the worktree to remain the pinned tree exactly - verifyPristine does a
+full-tree walk that rejects any extra entry, and the fingerprint set
+is ctime-based, polled during the run. That model was built for the
+review loop, where the executed payload is untrusted and any tree
+change invalidates the verdict. The repro stage instead runs the
+repo's own trusted plan steps, whose purpose is to change filesystem
+state (install, build, test). Under the current semantics no plan with
+an install or build step can produce a `ran` verdict on a real tree.
+
+This is a design question for the TREX owners, recorded here rather
+than patched around: how should the repro stage reconcile plan-step
+side-effects with verdict integrity (re-baselining expected step
+effects, verifying tracked content instead of the whole tree, running
+steps in a disposable copy, or another shape)? The caller-side fixes
+from gates 1 and 2 stand on their own and are landed by this PR; the
+goal_023ef75a691d caveat does NOT discharge - success remains a `ran`
+verdict, which now waits on the owners' ruling on this gate.
