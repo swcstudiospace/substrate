@@ -1,42 +1,46 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (20/52)","sourcesHash":"987cddde5e5ba6106b613c09f6050b0d6f63521439ba51ddf2631efca96ce6be","sourceSha":"c305f9b68c684e0969fbba9104642c2f983c22b2","sources":["packages/mcp-server/src/fsm-contract-gate.ts","packages/mcp-server/src/gate-precedent.ts","packages/mcp-server/src/git.ts","packages/mcp-server/src/golden-recall-eval.ts","packages/mcp-server/src/governed-forget.ts","packages/mcp-server/src/greptime-errors.ts","packages/mcp-server/src/greptime-mode.ts","packages/mcp-server/src/greptime-recall.ts","packages/mcp-server/src/greptime.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (20/52)","sourcesHash":"88247369b7301165c30b5a475181cf6f0374bf9e012f6d99c95f4944f2224228","sourceSha":"ee4323dea20eed73b5037f9b85eeb2d3684a3749","sources":["packages/mcp-server/src/fsm-contract-gate.ts","packages/mcp-server/src/gate-precedent.ts","packages/mcp-server/src/git.ts","packages/mcp-server/src/golden-recall-eval.ts","packages/mcp-server/src/governed-forget.ts","packages/mcp-server/src/greptime-errors.ts","packages/mcp-server/src/greptime-mode.ts","packages/mcp-server/src/greptime-recall.ts","packages/mcp-server/src/greptime.ts"]} -->
 # packages/mcp-server/src (20/52)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` provides pure gate, precedent, recall-eval and forget helpers, a read-only local git reader, and the GreptimeDB ledger client.
+This part of `packages/mcp-server/src` provides contract gating, gate precedent, local Git reads, recall evaluation, governed forgetting, and Greptime ledger support for the MCP server.
 
-## Interface
+## Interface (exported names and what calls them)
 
-- `packages/mcp-server/src/fsm-contract-gate.ts` exports `FSM_MODES`, `FsmMode`, `FSM_MAX_BINDINGS`, `DEFAULT_CONTRACT_ID`, `parseFsmMode`, `FsmBinding`, `parseFsmBindings`, `parseTableVersion`, `compareVersions`, `VersionRefusal`, `versionPolicy`, `PublicationStatus`, `PinFacts`, `SubmissionFacts`, `publicationStatus`, `isAllowedToRun`, `ClaimDecision`, and `claimDecision`.
-- `packages/mcp-server/src/gate-precedent.ts` exports `PRECEDENT_APPLIED_ACTION`, `PRECEDENT_SESSION_PREFIX`, `PRECEDENT_MIN_SCORE`, `PRECEDENT_MAX_AGE_DAYS`, `PRECEDENT_MAX_MATCHES`, `PRECEDENT_MAX_RULINGS`, `gatePrecedentFromEnv`, `PrecedentRow`, `PrecedentQuery`, `contentWords`, `jaccard`, `Ruling`, `PrecedentMatch`, `PrecedentResult`, and `findPrecedents`.
-- `packages/mcp-server/src/git.ts` exports `GitTip`, `isReadableCheckout`, `readGitTip`, `checkoutKnowsCommit`, and `checkoutHead`, using `Bun.spawnSync` with fixed `git -C` argv.
-- `packages/mcp-server/src/golden-recall-eval.ts` exports `GoldenPlane`, `GOLDEN_PLANES`, `remoteGoldenPlanes`, `GoldenRecallFixture`, `GOLDEN_RECALL_FIXTURES`, `GoldenPlanePort`, `GoldenFinding`, `GoldenPlaneTally`, `GoldenEvalReport`, `GOLDEN_RECALL_TOP_K`, `GOLDEN_RECALL_CALL_TIMEOUT_MS`, and `evaluateGoldenRecall`.
-- `packages/mcp-server/src/governed-forget.ts` exports `FORGET_NOTE_MAX`, `FORGET_NOT_REACHED`, `ForgetSelector`, `parseSelector`, `EntryState`, `entryState`, `PlanEntry`, `planEntry`, `planDigest`, `parseNote`, `Receipt`, `buildReceipt`, and re-exports `FORGET_PAYLOAD_ENTRY_IDS`.
-- `packages/mcp-server/src/greptime-errors.ts` exports `GreptimeError`; `packages/mcp-server/src/greptime-mode.ts` exports `GreptimeRecallMode`, `parseGreptimeRecallMode`, `RECORDED_GREPTIME_SOAK_ROWS`, `greptimeEvidenceRow`, `resolveGreptimeRecallMode`, and `assertGreptimeEnforceAllowed`; `packages/mcp-server/src/greptime-recall.ts` re-exports those mode names and exports `GREPTIME_RECALL_ROWS`, `GREPTIME_RECALL_MAX_GRAPHS`, `GREPTIME_RECALL_MAX_HITS`, `queryTerms`, `greptimeEventsFor`, and `greptimeAdditions`.
-- `packages/mcp-server/src/greptime.ts` (part 1 of 2 only) exports constants and types including `DEFAULT_TIMEOUT_MS`, `EVENT_COLUMNS`, `QUERYABLE_COLUMNS`, `MAX_QUERY_LIMIT`, `GreptimeClientOptions`, `GreptimeUnavailable`, `GreptimeBreakerOpen`, `DialectRefusal`, `IngestNotRecorded`, `EventQuery`, and `GreptimeClient` with methods shown such as `sql`, `migrate`, `alterTtl`, `insertEvent`, `insertEvents`, `recordIngest`, `readEvent`, and `eventStored`.
+- `packages/mcp-server/src/fsm-contract-gate.ts`: `FSM_MODES`, `FSM_MAX_BINDINGS`, `DEFAULT_CONTRACT_ID`, `parseFsmMode`, `parseFsmBindings`, `parseTableVersion`, `compareVersions`, `versionPolicy`, `publicationStatus`, `isAllowedToRun`, and `claimDecision`, plus related types.
+- `packages/mcp-server/src/gate-precedent.ts`: `PRECEDENT_*` constants, `gatePrecedentFromEnv`, `contentWords`, `jaccard`, and `findPrecedents`, plus row, query, ruling, match, and result types.
+- `packages/mcp-server/src/git.ts`: `GitTip`, `isReadableCheckout`, `readGitTip`, `checkoutKnowsCommit`, and `checkoutHead`.
+- `packages/mcp-server/src/golden-recall-eval.ts`: `GOLDEN_PLANES`, `GOLDEN_RECALL_FIXTURES`, `GOLDEN_RECALL_TOP_K`, `GOLDEN_RECALL_CALL_TIMEOUT_MS`, `remoteGoldenPlanes`, and `evaluateGoldenRecall`, plus fixture, port, finding, tally, and report types.
+- `packages/mcp-server/src/governed-forget.ts`: `FORGET_NOTE_MAX`, `FORGET_NOT_REACHED`, `parseSelector`, `entryState`, `planEntry`, `planDigest`, `parseNote`, `buildReceipt`, related types, and a re-export of `FORGET_PAYLOAD_ENTRY_IDS`.
+- `packages/mcp-server/src/greptime-errors.ts`: `GreptimeError`, with a `missingTable` flag set only when the option is exactly `true`.
+- `packages/mcp-server/src/greptime-mode.ts`: `parseGreptimeRecallMode`, `greptimeEvidenceRow`, `RECORDED_GREPTIME_SOAK_ROWS`, `resolveGreptimeRecallMode`, and `assertGreptimeEnforceAllowed`.
+- `packages/mcp-server/src/greptime-recall.ts`: re-exports from `packages/mcp-server/src/greptime-mode.ts`, plus `GREPTIME_RECALL_*` constants, `queryTerms`, `greptimeEventsFor`, and `greptimeAdditions`.
+- `packages/mcp-server/src/greptime.ts`: shown only in part 1, it exports `GreptimeClient`, error subclasses, SQL and ledger constants, row types, `sqlOp`, `queryLimit`, `chainTip`, `ttlOf`, and `epochMsAnyUnit`. No external call sites are shown except the re-export noted above.
 
-## Contracts
+## Contracts (invariants and failure behaviour the code enforces)
 
-- `parseFsmMode` returns `off` unless the trimmed lowercased value is `shadow` or `enforce`; `parseFsmBindings` rejects invalid JSON, non-objects, more than 100 entries, empty repository keys, unknown fields, and names failing `NAME`, and stores repositories trimmed and lowercased. `versionPolicy` rejects unparsable versions, same-version different-digest as `version_immutable`, and older versions as `version_not_forward`; `publicationStatus` applies the order `unpublished`, `contract-stale`, `unverified-pin`, `unevaluated`, `corpus-stale`, then pass/fail, and only `conformant` passes `isAllowedToRun`; `claimDecision` blocks only in `enforce`.
-- `findPrecedents` groups by fingerprint, scores non-exact groups by Jaccard over `contentWords`, caps matches and rulings at 5, and marks `binding` only for exact matches with at least two rulings, agreement 1, recent latest ruling, and applicable top answer; otherwise `advisory`, with recommendation `ask` unless a binding match exists.
-- `isReadableCheckout` requires an absolute non-NUL path with existing path and `.git`; git helpers return null on non-zero exit or timeout, `checkoutKnowsCommit` distinguishes `false` for exit 1/128 from `null` otherwise, and `checkoutHead` accepts only 40- or 64-hex.
-- `evaluateGoldenRecall` never counts unqueried fixtures, preserves hits before a plane failure, adds failing planes to `skippedPlanes`, emits a finding only when queried hits fall below a defined baseline, and returns a full skip report for non-positive or NaN `topK`. Timeouts are chunked at the `setTimeout` ceiling.
-- `parseSelector` requires exactly one of `entry_ids` or `scope` with `subject`, dedupes and sorts ids, and rejects empty or oversized id lists; `planDigest` hashes sorted `[id, state, scope, kind]` rows; `buildReceipt` is complete only when `plane_pending` is 0 and the ledger emitted.
-- `resolveGreptimeRecallMode` throws for `enforce` without a row present in `recordedRows` after `greptimeEvidenceRow` normalisation. `greptimeAdditions` dedupes by id and normalised text and caps output at 5.
-- In the seen part of `packages/mcp-server/src/greptime.ts`, `sql` calls `assertAppendOnly` before `send`, `send` maps transport/5xx/breaker failures to `GreptimeUnavailable` subclasses, diagnostics pass through credential scrubbing before clipping, and `insertEvent` throws `DialectRefusal` when the dialect is unprobed and the event carries a backslash.
+- `parseFsmMode` returns `off` unless the normalized value is `shadow` or `enforce`. `parseFsmBindings` returns a failure outcome for invalid JSON, non-object input, more than 100 entries, empty repository keys, unexpected fields, or names failing its pattern; repository keys are trimmed and lowercased.
+- `versionPolicy` rejects unparsable versions, same-version changes with a different digest, and older versions; the same version and digest is a republish. `publicationStatus` checks, in order, missing pin, stale contract, unverified pin, missing verdict, stale corpus, then pass or fail. Only `conformant` satisfies `isAllowedToRun`; `claimDecision` blocks it only in `enforce` mode.
+- In `packages/mcp-server/src/gate-precedent.ts`, a `binding` match requires an exact fingerprint, at least two rulings, complete agreement, recency within the configured age, and applicability to the offered options. `findPrecedents` returns at most five matches and five rulings per match.
+- `packages/mcp-server/src/git.ts` accepts only absolute paths without NUL bytes where the path and `.git` exist, invokes `git` through `Bun.spawnSync`, and uses a 3,000 ms timeout. Read failures produce `null` fields or an `unavailable` value rather than a thrown error in `readGitTip`; `checkoutKnowsCommit` returns `null` when Git gives neither success nor exit code 1 or 128.
+- `evaluateGoldenRecall` treats a non-positive or non-finite top-K as a no-op report, skips a plane after a failed or timed-out call, preserves earlier tallies, and creates a regression finding only when a queried plane has a baseline and fewer hits. `GOLDEN_RECALL_FIXTURES` is empty in the shown source.
+- `parseSelector` requires exactly one selection form, deduplicates and sorts entry IDs, and bounds their count by `MAX_FORGET_ENTRIES`. `buildReceipt` is complete only when no plane deletion is pending and the ledger emission succeeded.
+- `assertGreptimeEnforceAllowed` throws for `enforce` unless the normalized evidence row appears in `recordedRows`; the shown registry is empty. In the shown part of `packages/mcp-server/src/greptime.ts`, `sql` applies `assertAppendOnly` before sending, transport and 5xx failures become `GreptimeUnavailable`, and `recordIngest` throws `IngestNotRecorded` after its bounded attempts.
 
-## Connections
+## Connections (what it depends on)
 
-- Imports include `ParseOutcome` from `packages/mcp-server/src/repo-scope.ts`, `envFlag`, `htilShapeFingerprint` from `loop-htil-bus.ts`, `canonicalJson`/`sha256Hex` from `event.ts`, forget constants from `memory-forget.ts`, `reduceEvent` and recall types, `normalizeRecallText`, `BreakerOpenError`/`callPlane` from `@​substrate/observability`, ledger settings, `assertAppendOnly`/`quote` from `sql-literal.ts`, redaction helpers, `seqOf`, period-archive helpers, and `@​substrate/ledger` hour helpers. `packages/mcp-server/src/greptime.ts` reads `GreptimeConfig` and `LedgerSettings` types and uses `globalThis.fetch` unless a transport is injected.
+- `packages/mcp-server/src/fsm-contract-gate.ts` and `packages/mcp-server/src/governed-forget.ts` import `ParseOutcome` from `packages/mcp-server/src/repo-scope.ts`; the latter also imports from `packages/mcp-server/src/event.ts`, `packages/mcp-server/src/memory-forget.ts`, and `packages/mcp-server/src/types.ts`.
+- `packages/mcp-server/src/gate-precedent.ts` imports `envFlag` and `htilShapeFingerprint`. `packages/mcp-server/src/git.ts` imports Node filesystem and path functions and uses the global `Bun` runtime.
+- `packages/mcp-server/src/golden-recall-eval.ts` imports types from `packages/mcp-server/src/anda/recall-compose.ts` and `packages/mcp-server/src/config.ts`.
+- `packages/mcp-server/src/greptime-recall.ts` imports from `packages/mcp-server/src/memory-graph.ts`, `packages/mcp-server/src/memory-recall.ts`, `packages/mcp-server/src/memory-search.ts`, and `packages/mcp-server/src/anda/wiring.ts`.
+- The shown part of `packages/mcp-server/src/greptime.ts` imports from `@​substrate/observability`, `@​substrate/ledger`, and multiple sibling modules including `packages/mcp-server/src/config.ts`, `packages/mcp-server/src/greptime-errors.ts`, `packages/mcp-server/src/sql-literal.ts`, `packages/mcp-server/src/redact.ts`, and `packages/mcp-server/src/event.ts`.
 
-## Review notes
+## Review notes (what to check when it changes)
 
-- Check changes to mode defaults, binding limits and name validation, version comparison with missing parts, and the precedence order in `publicationStatus`, since reordering changes run eligibility.
-- Check precedent binding strictness, stop-word/stemming changes in `contentWords`, tally selection, and age/score thresholds, since loosening any one creates `binding` matches.
-- Check git argv construction, timeout handling, and the `null` versus `false` distinction in `checkoutKnowsCommit`.
-- Check golden-eval skipping, denominator counting, baseline absence, timeout chunking, and top-K normalisation to avoid manufactured or hidden regressions.
-- Check forget selector exclusivity, digest inputs, and `complete` requiring both plane and ledger success.
-- In Greptime changes, check every `send` bypass of `assertAppendOnly`, credential scrubbing order, dialect probing, chain-tip cache invalidation on insert failure, and ingest budget/record ordering.
+- Check precedence and boundary changes in status, version, selector, and precedent calculations, especially caps, sorting, digest comparisons, and timeout handling.
+- Check whether failures remain explicit outcomes, skipped planes, unavailable Git results, or thrown ledger errors as the current code distinguishes them.
+- Check changes to exported constants and empty registries or fixtures, since callers may depend on their current values.
+- For `packages/mcp-server/src/greptime.ts`, review only the shown part 1 here; statements about the unseen remainder require the rest of the file.
 
 <!-- openwiki:generated -->
 
