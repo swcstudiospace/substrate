@@ -100,8 +100,8 @@
 	"alter view wh_v_tool_calls_daily": "5777c66af839d1d3eea3e43383f1e98544a5c5920b8a92d017c17b557beecae7",
 	"create view wh_v_docindex_datasets": "43395d2f56e4f602ed1e082eed300f068d099ce8b4635bdb9572e841064c2b50",
 	"alter view wh_v_docindex_datasets": "9762e380c182441f4ab65e6144c5cae155c15919ac57c6527814e51404ea3256",
-	"create view wh_v_docindex_lag": "e3441295a6588ddad6edb596dbf0c5dbee0518cbfacc063712ef9eafec00c3d8",
-	"alter view wh_v_docindex_lag": "652be2afdec9e81b75d841e3617f2ce4f7d63b8d52a45ac7547791721ab99ce9",
+	"create view wh_v_docindex_lag": "ef9f4d29b19ccf74a95e2c301fb7c040fa6aa41ee1c533d52b7e3453eeb75716",
+	"alter view wh_v_docindex_lag": "db82cee7920d3179cd1c9832a8901e69634afd146171c014d73bea39e1297c49",
 	"create view wh_v_anchor_verification": "117b9fd5000fb773d8cc35fdd1b0ae0e98fe52aad8d8fbec2ac6d6d042e494ce",
 	"alter view wh_v_anchor_verification": "d375dfd9e1538e9716547af43452b107c4db9aee75fd611525298c968cba17ad"
 }

@@ -71,6 +71,10 @@ describe("anchor chain statuses (Phase 168, D4)", () => {
 		expect(anchorChainStatusOf({ slot: 42, confirmationStatus: "confirmed", err: null })).toEqual({ slot: 42, confirmationStatus: "confirmed", err: null });
 		expect(anchorChainStatusOf({ slot: 43, confirmationStatus: "finalized", err: { InstructionError: [0, "Custom"] } })).toEqual({ slot: 43, confirmationStatus: "finalized", err: '{"InstructionError":[0,"Custom"]}' });
 		expect(anchorChainStatusOf({})).toEqual({ slot: null, confirmationStatus: null, err: null });
+		// An out-of-vocabulary status is endpoint text: it lands in the bounded
+		// marker, never in the column or the verdict (F-2/F-4).
+		expect(anchorChainStatusOf({ slot: 7, confirmationStatus: "crafted status text", err: null })).toEqual({ slot: 7, confirmationStatus: "unknown", err: null });
+		expect(anchorVerdictOf({ slot: 7, confirmationStatus: "unknown", err: null })).toBe("unknown");
 	});
 
 	test("anchorErrSummaryOf builds the persisted err text from validated parts only (F-1)", () => {

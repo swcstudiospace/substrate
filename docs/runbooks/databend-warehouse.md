@@ -844,7 +844,7 @@ Two new sync sources, landed under the Databend + Anda programme's Phase 2
 ### 15.2 New views
 
 - `wh_v_docindex_datasets` — the newest statistics snapshot per dataset.
-- `wh_v_docindex_lag` — per-dataset document count, newest update and lag
+- `wh_v_docindex_lag` — per-dataset distinct document count (the register holds one row per document version, so the count is over distinct document ids), newest update and lag
   hours over the mirrored documents (the index counterpart of
   `wh_v_corpus_lag`, which reads the file mirror).
 - `wh_v_anchor_verification` — the newest verdict per anchor transaction.

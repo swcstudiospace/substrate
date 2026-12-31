@@ -230,6 +230,7 @@ describe("buildSchemaSql", () => {
 		expect(joined).toContain("verdict STRING, confirmation_status STRING, slot BIGINT, err STRING");
 		expect(joined).toContain("arg_max(verdict, verified_at) AS verdict");
 		expect(joined).toContain("arg_max(document_count, sampled_at) AS document_count");
+		expect(joined).toContain("count(distinct document_id) AS doc_count");
 		expect(joined).toContain("FROM substrate_warehouse.wh_docindex_documents GROUP BY dataset");
 		expect(joined).toContain("ADD COLUMN IF NOT EXISTS latency_ms BIGINT");
 		expect(joined).toContain("ADD COLUMN IF NOT EXISTS hit_count BIGINT");

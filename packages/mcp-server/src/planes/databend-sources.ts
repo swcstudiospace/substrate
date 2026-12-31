@@ -561,7 +561,11 @@ export function anchorChainStatusOf(value: unknown): AnchorChainStatus | null {
 	if (value === null || value === undefined) return null;
 	if (!isRecordRow(value)) return null;
 	const slot = typeof value.slot === "number" && Number.isFinite(value.slot) ? value.slot : null;
-	const confirmationStatus = typeof value.confirmationStatus === "string" ? value.confirmationStatus : null;
+	// The status is validated against the chain's own vocabulary, never
+	// passed through: an out-of-vocabulary string is endpoint text, and it
+	// lands in the bounded marker instead of the column (review F-2/F-4).
+	const rawStatus = typeof value.confirmationStatus === "string" ? value.confirmationStatus : null;
+	const confirmationStatus = rawStatus === null ? null : rawStatus === "processed" || rawStatus === "confirmed" || rawStatus === "finalized" ? rawStatus : "unknown";
 	return { slot, confirmationStatus, err: anchorErrSummaryOf(value.err) };
 }
 
@@ -569,7 +573,8 @@ export function anchorChainStatusOf(value: unknown): AnchorChainStatus | null {
  * The warehouse verdict for one anchor: a transaction the chain reports in
  * error never landed its anchor, however final it is; an unseen signature
  * is not_found; anything else carries its confirmation status (processed
- * when the RPC omits it).
+ * when the RPC omits it, unknown when the RPC answered outside the chain's
+ * vocabulary).
  */
 export function anchorVerdictOf(status: AnchorChainStatus | null): string {
 	if (status === null) return "not_found";

@@ -389,7 +389,7 @@ export function buildSchemaSql(database: string): string[] {
 		// snapshot per dataset (arg_max by sampled_at, the hindsight-trend shape), and the index counterpart of
 		// wh_v_corpus_lag over the mirrored documents themselves.
 		wh_v_docindex_datasets: `SELECT dataset, arg_max(document_count, sampled_at) AS document_count, arg_max(chunk_count, sampled_at) AS chunk_count, arg_max(chunk_rows, sampled_at) AS chunk_rows, arg_max(total_content_chars, sampled_at) AS total_content_chars, arg_max(avg_chunk_chars, sampled_at) AS avg_chunk_chars, arg_max(newest_doc_updated_at, sampled_at) AS newest_doc_updated_at, max(sampled_at) AS sampled_at FROM ${database}.wh_docindex_dataset_stats GROUP BY dataset`,
-		wh_v_docindex_lag: `SELECT dataset, count(*) AS doc_count, max(updated_at) AS newest_updated_at, datediff('hour', max(updated_at), now()) AS lag_hours FROM ${database}.wh_docindex_documents GROUP BY dataset`,
+		wh_v_docindex_lag: `SELECT dataset, count(distinct document_id) AS doc_count, max(updated_at) AS newest_updated_at, datediff('hour', max(updated_at), now()) AS lag_hours FROM ${database}.wh_docindex_documents GROUP BY dataset`,
 		// Phase 168 (programme Phase 2, D4): the newest chain verdict per anchor transaction — arg_max by the
 		// instant the verdict was observed, so a status change (processed -> finalized, or a late failure)
 		// supersedes the earlier observation without rewriting it.
