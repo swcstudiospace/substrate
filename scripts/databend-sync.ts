@@ -966,13 +966,15 @@ export function docIndexDatasetStatsWarehouseRow(row: WarehouseRow, sampledAt: s
  * wh_v_anchor_verification reads the newest observation per transaction.
  */
 export function anchorVerificationWarehouseRow(row: WarehouseRow, status: AnchorChainStatus | null, verifiedAt: string): WarehouseRow {
-	const txRef = String(row.tx_sig ?? "");
+	// Ledger text fields get the same redact + cap treatment as every other
+	// mirrored field in this PR (review F-10, the F-6 invariant).
+	const txRef = scrubCapped(redact(String(row.tx_sig ?? "")), 128);
 	const verdict = anchorVerdictOf(status);
 	const slot = status?.slot ?? null;
 	const err = status?.err === null || status?.err === undefined ? "" : scrubCapped(redact(status.err), 500);
 	return {
 		tx_ref: txRef,
-		merkle_root: String(row.root ?? ""),
+		merkle_root: scrubCapped(redact(String(row.root ?? "")), 256),
 		hour_start: toIsoTimestamp(row.period_start),
 		verdict,
 		confirmation_status: status?.confirmationStatus ?? "",
