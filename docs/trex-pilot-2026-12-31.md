@@ -178,5 +178,5 @@ directory down, where it is not an ancestor of the worktrees. No
 driver code or security semantics changed. The same placement fix
 is owed by every other caller workflow carrying the
 `$RUNNER_TEMP/bunfig.toml` line before TREX can fire there. The
-pin also moves to ultrathink main `e65a0e4e` so this PR's first run
+pin also moves to ultrathink main `1b91f83f` so this PR's first run
 is the pilot re-run under a stillness window on the driver repo.
