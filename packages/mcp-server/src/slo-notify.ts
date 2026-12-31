@@ -38,6 +38,10 @@ import type { EventInput } from "./types.ts";
 export const NOTIFY_SUMMARY_MAX = 200;
 /** How long one webhook POST may take. One attempt, never a retry. */
 export const WEBHOOK_TIMEOUT_MS = 5000;
+/** The first wait after a transition the ledger did not store; each failure doubles it up to {@link RETRY_MAX_MS}. */
+export const RETRY_BASE_MS = 60_000;
+/** The longest wait between retries of a transition the ledger did not store. */
+export const RETRY_MAX_MS = 1_800_000;
 /** The `session_id` every transition carries, so they chain in one place on the ledger. */
 export const NOTIFY_SESSION = "slo:notify";
 
@@ -72,10 +76,8 @@ export interface SloNotifierDeps {
 	/** The evaluators, read fresh each tick; `/slo` serves the same arrays. */
 	evaluate(): NotifyInputs;
 	/**
-	 * `Substrate.emit`. Resolves `{ stored: false, buffered?: true, error? }` when the
-	 * ledger did not take the event; `buffered: true` still counts as stored (flushed
-	 * later). A rejection or an unbuffered `stored: false` is logged and the record
-	 * rolled back, so a later tick asks the ledger again.
+	 * `Substrate.emit`. Only a resolved `{ stored: true }` or `{ buffered: true }` counts as
+	 * stored; any other answer or a rejection is logged once and retried later with backoff.
 	 */
 	emit(event: EventInput): Promise<unknown>;
 	/** `Observability.notifyRecords`, mutated in place and saved with the checkpoint. */
@@ -148,7 +150,9 @@ export class SloNotifier {
 	/** When each objective's current condition was first seen, by objective; cleared when the condition changes. */
 	readonly #since = new Map<string, { state: NotifyState; at: number }>();
 	/** The state whose alert webhook went out while its ledger event is still being retried, by objective. */
-	readonly #webhookSent = new Map<string, NotifyState>();
+	readonly #alerts = new Map<string, NotifyState>();
+	/** Consecutive failed stores of a pending transition, by objective: the backoff clock. */
+	readonly #retries = new Map<string, { state: NotifyState; attempts: number; nextAt: number }>();
 	#timer: ReturnType<typeof setInterval> | null = null;
 	#inFlight: Promise<NotifyTransition[]> | null = null;
 	/** Webhook failures are logged once per reason, so a dead endpoint is one line, not one per transition. */
@@ -198,58 +202,68 @@ export class SloNotifier {
 		const sustainMs = this.deps.settings.sustainS * 1000;
 		const transitions: NotifyTransition[] = [];
 		for (const condition of notifyConditions(this.deps.evaluate())) {
-			const last = this.deps.records[condition.objective];
+			const objective = condition.objective;
+			const last = this.deps.records[objective];
 			// The state this condition would announce: its own when active, `recovered`
 			// when clear and something was announced before. A clear objective that was
 			// never announced has nothing to recover from.
 			const wanted: NotifyState | null =
 				condition.state !== null ? condition.state : last !== undefined && last.state !== "recovered" ? "recovered" : null;
 			if (wanted === null || last?.state === wanted) {
-				this.#since.delete(condition.objective);
-				this.#webhookSent.delete(condition.objective);
+				this.#since.delete(objective);
+				this.#alerts.delete(objective);
+				this.#retries.delete(objective);
 				continue;
 			}
-			const seen = this.#since.get(condition.objective);
+			const seen = this.#since.get(objective);
 			if (seen === undefined || seen.state !== wanted) {
-				this.#since.set(condition.objective, { state: wanted, at: now });
+				this.#since.set(objective, { state: wanted, at: now });
+				this.#alerts.delete(objective);
+				this.#retries.delete(objective);
 				if (sustainMs > 0) continue;
 			} else if (now - seen.at < sustainMs) {
 				continue;
 			}
-			// Written before the emit resolves so concurrent work sees the transition
-			// in flight; rolled back unless the ledger took it (or buffered it), so a
-			// failed store is not mistaken for an announced transition next tick.
-			const prev = this.deps.records[condition.objective];
-			this.deps.records[condition.objective] = { state: wanted, at: now };
+			const retry = this.#retries.get(objective);
+			if (retry !== undefined && retry.state === wanted && now < retry.nextAt) continue;
 			const event = transitionEvent(condition, wanted);
-			let failure: string | null = null;
-			try {
-				const result = await this.deps.emit(event);
-				if (typeof result === "object" && result !== null) {
-					const { stored, buffered, error } = result as { stored?: unknown; buffered?: unknown; error?: unknown };
-					if (stored === false && buffered !== true) failure = error === undefined ? "unknown error" : String(error);
-				}
-			} catch (cause) {
-				failure = cause instanceof Error ? cause.message : String(cause);
-			}
+			const failure = await this.#store(event);
 			if (failure !== null) {
-				if (prev === undefined) delete this.deps.records[condition.objective];
-				else this.deps.records[condition.objective] = prev;
-				// The sustain anchor stays, so the next tick retries the ledger store without another full sustain;
-				// the independent webhook alert still goes out while the ledger is down.
-				this.#log(`slo transition ${condition.objective} ${wanted} not stored: ${failure}`);
-				// One alert per pending transition: a later retry while the ledger is still down does not post the hook again.
-				if (this.#webhookSent.get(condition.objective) !== wanted) {
-					await this.#webhook(event, now, condition.objective);
-					this.#webhookSent.set(condition.objective, wanted);
+				// Not stored: the record is not written and the sustain anchor stays, so a later tick
+				// retries; the wait doubles per failure up to RETRY_MAX_MS and the log line is said once per episode.
+				const attempts = retry !== undefined && retry.state === wanted ? retry.attempts + 1 : 1;
+				this.#retries.set(objective, { state: wanted, attempts, nextAt: now + Math.min(RETRY_BASE_MS * 2 ** (attempts - 1), RETRY_MAX_MS) });
+				if (attempts === 1) this.#log(`slo transition ${objective} ${wanted} not stored: ${failure}`);
+				// The independent webhook alert still goes out, once per pending transition.
+				if (this.#alerts.get(objective) !== wanted) {
+					this.#alerts.set(objective, wanted);
+					await this.#webhook(event, now, objective);
 				}
 				continue;
 			}
-			this.#since.delete(condition.objective);
-			this.#webhookSent.delete(condition.objective);
-			transitions.push({ objective: condition.objective, state: wanted, event, webhook: await this.#webhook(event, now, condition.objective) });
+			// Stored (or buffered for retry): the transition is announced once and the checkpoint records it.
+			this.deps.records[objective] = { state: wanted, at: now };
+			this.#since.delete(objective);
+			this.#alerts.delete(objective);
+			this.#retries.delete(objective);
+			transitions.push({ objective, state: wanted, event, webhook: await this.#webhook(event, now, objective) });
 		}
 		return transitions;
+	}
+
+	/** The ledger's answer to one transition: null when it stored or buffered the event, else why not. */
+	async #store(event: EventInput): Promise<string | null> {
+		try {
+			const result = await this.deps.emit(event);
+			if (typeof result === "object" && result !== null) {
+				const { stored, buffered, error } = result as { stored?: unknown; buffered?: unknown; error?: unknown };
+				if (stored === true || buffered === true) return null;
+				return typeof error === "string" && error.length > 0 ? error : "the ledger did not store the event";
+			}
+			return "the ledger did not acknowledge the event";
+		} catch (cause) {
+			return cause instanceof Error ? cause.message : String(cause);
+		}
 	}
 
 	/** One bounded POST of the payload. Never throws; a failure is one log line per reason, and never the URL. */

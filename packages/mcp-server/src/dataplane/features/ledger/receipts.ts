@@ -64,63 +64,11 @@ async function receiptEvent(deps: FeatureDeps, data: ReceiptData): Promise<Subst
 	return null;
 }
 
-const CHAINED_EVENT_CAP = 256;
-const CHAINED_EVENT_TTL_MS = 60_000;
-type ChainedEvent = { event: SubstrateEvent; at: number };
-/** Receipt events just appended or found, per ledger client, so chain's guard and data do not walk the ledger again. */
-const chainedEvents = new WeakMap<object, Map<string, ChainedEvent>>();
-/** The receipt the cached event belongs to: a hit for a different receipt's data must not be reused. */
-const chainedEventKey = (record: FeatureRecord<ReceiptData>): string =>
-	`${record.feature}:${record.key}:${record.version}:${record.data.sessionId}:${record.data.toolCallId}:${record.data.tool}:${record.data.argsDigest}:${record.data.surface}`;
-
-function chainedEntry(deps: FeatureDeps, create: boolean): Map<string, ChainedEvent> | undefined {
-	const client = deps.substrate.greptime;
-	if (client === null || client === undefined) return undefined;
-	let entries = chainedEvents.get(client);
-	if (entries === undefined && create) {
-		entries = new Map();
-		chainedEvents.set(client, entries);
-	}
-	return entries;
-}
-
-function remember(deps: FeatureDeps, record: FeatureRecord<ReceiptData>, event: SubstrateEvent): void {
-	const entries = chainedEntry(deps, true);
-	if (entries === undefined) return;
-	const key = chainedEventKey(record);
-	if (!entries.has(key) && entries.size >= CHAINED_EVENT_CAP) entries.delete(entries.keys().next().value ?? "");
-	entries.set(key, { event, at: deps.now().getTime() });
-}
-
-/** The live cached entry for this record's receipt data, or undefined when absent, expired or from a clock that moved back. */
-function liveChained(deps: FeatureDeps, record: FeatureRecord<ReceiptData>): ChainedEvent | undefined {
-	const hit = chainedEntry(deps, false)?.get(chainedEventKey(record));
-	if (hit === undefined) return undefined;
-	const age = deps.now().getTime() - hit.at;
-	return age >= 0 && age < CHAINED_EVENT_TTL_MS ? hit : undefined;
-}
-
-function peek(deps: FeatureDeps, record: FeatureRecord<ReceiptData>): SubstrateEvent | undefined {
-	return liveChained(deps, record)?.event;
-}
-
-function take(deps: FeatureDeps, record: FeatureRecord<ReceiptData>): SubstrateEvent | undefined {
-	const entries = chainedEntry(deps, false);
-	if (entries === undefined) return undefined;
-	const event = liveChained(deps, record)?.event;
-	entries.delete(chainedEventKey(record));
-	return event;
-}
-
 /** Puts the receipt on the session chain unless it is there, then moves the record. A ledger that is down leaves it queued. */
 async function deliver(context: ServerContext, record: FeatureRecord<ReceiptData>): Promise<void> {
 	const data = record.data;
-	let event: SubstrateEvent;
 	try {
-		const found = await receiptEvent(context.deps, data);
-		if (found !== null) {
-			event = found;
-		} else {
+		if ((await receiptEvent(context.deps, data)) === null) {
 			const result = await context.deps.substrate.emit({
 				surface: data.surface as Surface,
 				kind: "tool.call",
@@ -143,9 +91,7 @@ async function deliver(context: ServerContext, record: FeatureRecord<ReceiptData
 				},
 			}, { writer: data.surface as Surface });
 			if (!result.stored) return;
-			event = result.event;
 		}
-		remember(context.deps, record, event);
 	} catch {
 		return;
 	}
@@ -207,16 +153,9 @@ export const receipts: FeatureModule = feature<ReceiptData>({
 			to: "chained",
 			role: "server",
 			input: noInput,
-			guard: ({ deps, record }) =>
-				refusal(async () => {
-					if (peek(deps, record) !== undefined) return null;
-					const found = await receiptEvent(deps, record.data);
-					if (found === null) return "the ledger has not appended this receipt";
-					remember(deps, record, found);
-					return null;
-				}),
+			guard: ({ deps, record }) => refusal(async () => ((await receiptEvent(deps, record.data)) === null ? "the ledger has not appended this receipt" : null)),
 			data: async ({ deps, record }) => {
-				const event = take(deps, record) ?? (await receiptEvent(deps, record.data));
+				const event = await receiptEvent(deps, record.data);
 				if (event === null) throw new Error("the receipt event is gone from the ledger");
 				return { ...record.data, eventId: event.id, hash: event.hash, prev: event.prev };
 			},

@@ -118,13 +118,17 @@ export class World {
 				up();
 				return this.evm.get(ms) ?? null;
 			},
-			eventsByIds: async (ids: string[], includePayload = false) => {
+			eventsByIds: async (ids: readonly string[], includePayload = false) => {
 				up();
 				return this.events
 					.filter((stored) => ids.includes(stored.id))
 					.map((stored) => ({
 						id: stored.id,
-						ts: Date.parse(stored.ts),
+						ts: (() => {
+							const ms = Date.parse(stored.ts);
+							if (!Number.isFinite(ms)) throw new Error(`testkit eventsByIds: event ${stored.id} has an unreadable ts`);
+							return ms;
+						})(),
 						surface: stored.surface,
 						session_id: stored.session_id,
 						graph_id: stored.graph_id,
