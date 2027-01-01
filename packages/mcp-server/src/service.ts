@@ -14155,12 +14155,16 @@ export class Substrate {
 		let entries: readonly PresenceEntry[] = boardEntries;
 		// CF-SESSIONS-04: stored focus (TTL-bounded, read per surface) survives a restart of this process, which the board does not.
 		if (sessionsRun(this.dataplane)) {
-			const context = this.dataplane.serverContext();
-			entries = await mergeFocusHolders(
-				boardEntries,
-				() => focusHolders(context, { repo: null, repos: null }),
-				(focus) => focus.surface === surface,
-			);
+			try {
+				const context = this.dataplane.serverContext();
+				entries = await mergeFocusHolders(
+					boardEntries,
+					() => focusHolders(context, { repo: null, repos: null }),
+					(focus) => focus.surface === surface,
+				);
+			} catch {
+				// The durable read only enriches the board: when context or storage fails, the board's entries alone.
+			}
 		}
 		const { findings, memory } = evaluateWorkDrift(entries, nowMs, this.config.workDrift, previous);
 		const unqueued = new Set(findings);
@@ -14266,12 +14270,16 @@ export class Substrate {
 		let holders: readonly NudgeHolder[] = boardHolders;
 		// CF-SESSIONS-04: stored focus (TTL-bounded, read per surface) survives a restart of this process, which the board does not.
 		if (board !== null && sessionsRun(this.dataplane)) {
-			const context = this.dataplane.serverContext();
-			holders = await mergeFocusHolders(
-				boardHolders,
-				() => focusHolders(context, { repo, repos: null }),
-				() => true,
-			);
+			try {
+				const context = this.dataplane.serverContext();
+				holders = await mergeFocusHolders(
+					boardHolders,
+					() => focusHolders(context, { repo, repos: null }),
+					() => true,
+				);
+			} catch {
+				// The durable read only enriches the board: when context or storage fails, the board's holders alone.
+			}
 		}
 		const own = holders.find((held) => held.surface === surface && held.session_id === sessionId);
 		const goal = own === undefined || own.intent === "" ? undefined : own.intent;

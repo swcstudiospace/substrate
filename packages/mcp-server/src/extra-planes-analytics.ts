@@ -41,7 +41,7 @@ export class Analytics {
 		private readonly onDriftAlert: (state: DriftState) => void = () => {},
 	) {
 		this.drift = settings.embeddingDrift ? new EmbeddingDriftDetector() : null;
-		// A two-feed round can carry up to 2 * SINK_BATCH records; SINK_INSERTER flushes at 4 batches and buffers 10, so a full round fits before any flush.
+		// maxRows = 4 * REDPANDA_MAX_POLL (4,000) exceeds a 2 * SINK_BATCH (2,000) two-feed round, so a full round fits before any flush; maxBuffered holds five rounds.
 		this.inserter = settings.telemetrySink && redpanda !== null && clickhouse !== null ? new BatchInserter({ plane: clickhouse, ...SINK_INSERTER }) : null;
 		this.sink = this.inserter !== null && redpanda !== null ? createTelemetrySink({ redpanda, inserter: this.inserter, ...(settings.toolTelemetry ? { feeds: [TOOL_SINK_FEED] } : {}), onCaughtUp: () => { this.sinkFreshAtMs = Date.now(); } }) : null;
 	}

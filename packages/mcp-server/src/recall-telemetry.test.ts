@@ -61,6 +61,9 @@ describe("publish and sink (NF22)", () => {
 		const clickhouse = new ClickHousePlane({ mode: "shadow", port: ch, deadlineMs: 50 });
 		const inserter = new BatchInserter({ plane: clickhouse, ...SINK_INSERTER });
 		for (let i = 0; i < SINK_BATCH * 2; i++) await inserter.add(RECALL_EVENTS_TABLE, { event_id: String(i) });
+		// maxRows (4 * SINK_BATCH) is above the whole backlog, so nothing flushed mid-round and nothing was dropped.
+		expect(ch.tables.get(RECALL_EVENTS_TABLE) ?? []).toHaveLength(0);
+		expect(inserter.buffered).toBe(SINK_BATCH * 2);
 		await inserter.flush();
 		expect(ch.tables.get(RECALL_EVENTS_TABLE)).toHaveLength(SINK_BATCH * 2);
 		expect(inserter.dropped).toBe(0);
