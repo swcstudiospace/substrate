@@ -531,6 +531,8 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	// phase-F12:end
 	// phase-F16:begin
 	skill_lend_grant: "write",
+	operator_token_revoke: "write",
+	operator_token_revocations: "read",
 	skill_borrow: "write",
 	skill_lend_status: "read",
 	// phase-F16:end

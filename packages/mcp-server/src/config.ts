@@ -6,6 +6,7 @@
  * EnvironmentFile. Nothing here ever reads a secret from the repo.
  */
 import { type AnalyticsSettings, loadAnalyticsSettings } from "./analytics-settings.ts";
+import { DEFAULT_TOKEN_REVOCATIONS_PATH, TokenRevocationStore, tokenRevocationStoreFor } from "./token-revocations.ts";
 import { FABRIC_MODES, type FabricConfig, type FabricMode } from "./fabric-auth.ts";
 import { type CognitionSettings, loadCognitionSettings } from "./cognition-settings.ts";
 import type { BankTopologyMode } from "./memory-banks.ts";
@@ -846,6 +847,13 @@ export interface SubstrateConfig {
 	 * else an operator can do. Keyed by surface name.
 	 */
 	operatorScopes: Map<string, Set<string>>;
+	/**
+	 * FR-20.2: the token revocations store path (`SUBSTRATE_TOKEN_REVOCATIONS_PATH`,
+	 * default `/var/lib/substrate/token-revocations.json`). The file holds SHA-256
+	 * digests only; it is validated at boot (a corrupt file refuses the boot) and
+	 * mtime-checked on the auth path, so revocation and expiry land without a restart.
+	 */
+	tokenRevocationsPath: string;
 	/**
 	 * The Identity & Capability Fabric middleware (Identity Fabric W2):
 	 * per-surface modes (`SUBSTRATE_FABRIC_MODE_<SURFACE>`), the pinned
@@ -2326,6 +2334,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 				.filter((token) => token.length > 0),
 		),
 		operatorScopes: readOperatorScopes(env.SUBSTRATE_OPERATOR_SCOPES),
+		tokenRevocationsPath: tokenRevocationsPathFromEnv(env),
 		allowDeduplicatingLedger: envFlag(env.SUBSTRATE_ALLOW_DEDUPLICATING_LEDGER),
 		memoryReviewTokens: readReviewTokens(env.SUBSTRATE_MEMORY_REVIEW_TOKENS),
 		memoryGrants: parseGrants(env.SUBSTRATE_MEMORY_GRANTS, (message) =>
@@ -3819,12 +3828,23 @@ function configuredMatch(configured: Iterable<string>, presented: string): strin
 	return match;
 }
 
+/** The revocations store path, validated at boot: an existing corrupt file refuses the boot (FR-20.2). */
+function tokenRevocationsPathFromEnv(env: NodeJS.ProcessEnv): string {
+	const path = env.SUBSTRATE_TOKEN_REVOCATIONS_PATH?.trim() || DEFAULT_TOKEN_REVOCATIONS_PATH;
+	TokenRevocationStore.bootCheck(path);
+	return path;
+}
+
 /** Resolve a request's bearer token to the surface it belongs to. */
 export function surfaceForToken(config: SubstrateConfig, authorization: string | null): Surface | null {
 	const token = bearer(authorization);
 	if (token === null) return null;
 	const match = configuredMatch(config.tokens.keys(), token);
-	return match === undefined ? null : config.tokens.get(match) ?? null;
+	if (match === undefined) return null;
+	// FR-20.2: a revoked (or expired) token resolves to no surface, on the next
+	// request after the revocation lands — the store is mtime-checked, no restart.
+	if (tokenRevocationStoreFor(config.tokenRevocationsPath).isRefusedToken(match)) return null;
+	return config.tokens.get(match) ?? null;
 }
 
 /** Parse `SUBSTRATE_OPERATOR_SCOPES`: `surface=op1,op2;surface2=op3`. Malformed entries are dropped, never fatal. */
@@ -3885,6 +3905,8 @@ export function isOperator(config: SubstrateConfig, authorization: string | null
 	const token = bearer(authorization);
 	const match = token === null ? undefined : configuredMatch(config.operatorTokens, token);
 	if (match === undefined) return false;
+	// FR-20.2: a revoked operator token loses operator authority with its surface.
+	if (tokenRevocationStoreFor(config.tokenRevocationsPath).isRefusedToken(match)) return false;
 	const named = config.tokens.get(match);
 	// Once any surface token exists, operator authority is an attribute of one of
 	// them. A bearer listed only in SUBSTRATE_OPERATOR_TOKENS used to be 401; the

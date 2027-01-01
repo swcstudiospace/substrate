@@ -4000,6 +4000,41 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	);
 
 	server.registerTool(
+		"operator_token_revoke",
+		{
+			title: "Revoke a surface token (operator only)",
+			description:
+				"Operator-only (FR-20.2): revoke a surface token, or schedule its expiry, without a server restart. Give the token value or its SHA-256 digest; only the digest is stored, in the governed revocations file, and the token is refused on its next request.",
+			inputSchema: {
+				surface: surfaceSchema.describe("The surface the token belongs to."),
+				token: z.string().optional().describe("The token value to revoke. Digested server-side; never stored or logged."),
+				digest: z.string().optional().describe("The token's SHA-256 hex digest, when the value itself is not at hand."),
+				reason: z.string().optional().describe("Why the token is being revoked."),
+				expires_at: z.string().optional().describe("ISO timestamp: schedule expiry instead of revoking now."),
+			},
+			annotations: { destructiveHint: true, idempotentHint: false },
+		},
+		async (args) => {
+			const reply = await substrate.operatorTokenRevoke(callerSurface, isOperator, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"operator_token_revocations",
+		{
+			title: "Token revocations (operator only)",
+			description: "Operator-only, read-only (FR-20.2): the revocation store's entries — digests, surfaces and timestamps only, never a token value.",
+			inputSchema: {},
+			annotations: { readOnlyHint: true },
+		},
+		async () => {
+			const reply = await substrate.operatorTokenRevocations(isOperator);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
 		"skill_borrow",
 		{
 			title: "Borrow another surface's skill",

@@ -167,6 +167,8 @@ export const SERVED_TOOL_NAMES: readonly string[] = [
 	// F16 (SPE-51531): cross-agent skill lending.
 	"skill_lend_grant",
 	"skill_lend_status",
+	"operator_token_revoke",
+	"operator_token_revocations",
 	"skill_borrow",
 	// F7 (SPE-51535): loop state as of a cut.
 	"graph_state_as_of",

@@ -107,6 +107,9 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	"skill_lend_grant",
 	"skill_lend_status",
 	"skill_borrow",
+	// FR-20.2: a revocation changes who may authenticate and the list names those digests, so both are recorded before they run, like skill_lend_grant.
+	"operator_token_revoke",
+	"operator_token_revocations",
 	// F13 (SPE-51525): a shadow read exposes another session's recorded activity and a grant opens that door, so both are recorded before they run, like `memory_scope_grant`.
 	"session_shadow_grant",
 	"session_shadow_read",
