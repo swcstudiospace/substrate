@@ -5,6 +5,7 @@ import { deriveBatchEventId } from "../event.ts";
 import type { GreptimeClient } from "../greptime.ts";
 import { Substrate } from "../service.ts";
 import { FakeLedger } from "../session-rollback.testkit.ts";
+import { transitionEvent } from "../slo-notify.ts";
 import type { EventInput, SubstrateEvent } from "../types.ts";
 import { fakeDatabend } from "./databend.testkit.ts";
 
@@ -94,6 +95,18 @@ describe("enforce", () => {
 		const huge = move("n3", "PHASE_QUEUED", "PHASE_DISCUSSED", [], { notes: Array.from({ length: 6 }, () => "x".repeat(4000)) });
 		expect(await substrate.emit(huge)).toMatchObject({ stored: false, error: expect.stringContaining("continuum: unrecordable") });
 		expect(ledger.events).toHaveLength(0);
+	});
+
+	test("a registered slo.transition is stored under enforce; only loop transitions are judged", async () => {
+		const { substrate, ledger } = world("enforce");
+		const slo = transitionEvent({ objective: "brief.p95", observed: 1200, target: 800 }, "breached");
+		expect(await substrate.emit(slo)).toMatchObject({ stored: true });
+		const lookalike = move("n7", "PHASE_QUEUED", "PHASE_EXECUTING");
+		const variant: EventInput = { ...lookalike, payload: { ...(lookalike.payload ?? {}), action: " LOOP.TRANSITION " } };
+		expect(await substrate.emit(variant)).toMatchObject({ stored: false, error: expect.stringContaining("continuum: unrecordable") });
+		expect(ledger.events).toHaveLength(1);
+		expect(ledger.events[0]?.payload["action"]).toBe("slo.transition");
+		await substrate.stopContinuum();
 	});
 });
 
