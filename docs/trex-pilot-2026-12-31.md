@@ -255,3 +255,33 @@ steps in a disposable copy, or another shape)? The caller-side fixes
 from gates 1 and 2 stand on their own and are landed by this PR; the
 goal_023ef75a691d caveat does NOT discharge - success remains a `ran`
 verdict, which now waits on the owners' ruling on this gate.
+
+## Fourth gate — gate 3 ruled and fixed; run 4 (2027-01-01)
+
+- **Owner ruling (2027-01-01 11:39 AEDT):** "Verify tracked content
+  only — install/build side-effects are expected step effects." The
+  design question run 3 left open is answered: the repro stage
+  verifies tracked content; untracked step effects are not tampering.
+  The ruling was confirmed unchanged at 12:28 AEDT, after the fix
+  PR's review put the detection-loss challenge to the owner directly
+  through the wave question on that PR.
+- **Driver fix landed:** swcstudiospace/ultrathink PR #756 (merge
+  `ebfca923`) — `verifyPristine` gained a tracked-content mode used
+  for the post-run judgement on every run and for the entry gate of
+  a handle that has completed a judged run (`completedJudgedRun`);
+  in-workdir ancestor directories left the per-run tamper
+  fingerprint set. Tracked entries are still verified exactly
+  (index records/flags re-derived against the pinned tree, per-entry
+  blob/mode/symlink checks, `.git`/HEAD/config validation, gitlink
+  emptiness), and tracked tampering — write, delete, directory or
+  symlink replacement, gitlink content — still rejects, pinned by
+  tests. Review: incumbent 3/5 recorded as achieved; F-3 fixed in
+  code and closed; F-1/F-2/F-4/F-5 and re-raises F-6–F-9
+  dispositioned as ruled behaviour (F-7's mechanism disproven by
+  code) on the PR; merged on the recorded basis — the two Bun legs
+  are baseline-red on main (Bun latest: 3 tsc errors in untouched
+  files; Bun 1.2.x: 23 failing tests byte-identical to main's own
+  CI run 52922210951, none in the trex surface).
+- **This PR is the pilot re-run (run 4).** It re-pins REVIEWER_REF
+  `2d8c0907` → `ebfca923`. Success remains a `ran` verdict; anything
+  short of it is recorded, not claimed.
