@@ -14147,7 +14147,7 @@ export class Substrate {
 		await Promise.all(Array.from(this.workDrift.values(), (held) => held.pass));
 	}
 
-	/** Each due finding of `surface` is queued as an `annotate` for its session, and only a queued one counts as steered. */
+	/** Each due finding of `surface` is queued as an `annotate` for a live session matched by repo, session id and surface; only a queued one counts as steered. */
 	private async queueWorkDrift(surface: string, state: { memory: WorkDriftMemory }, nowMs: number): Promise<void> {
 		const previous = state.memory;
 		const board = this.presenceBoardOf();

@@ -6,7 +6,7 @@ import type { AnalyticsSettings } from "./analytics-settings.ts";
 import { EmbeddingDriftDetector, type DriftState } from "./embedding-drift.ts";
 import { BatchInserter, type ClickHousePlane } from "./planes/clickhouse.ts";
 import type { RedpandaPlane } from "./planes/redpanda.ts";
-import { type PublishOutcome, type RecallTelemetryEvent, SINK_BATCH, type SinkTally, createTelemetrySink, publishRecallEvent } from "./recall-telemetry.ts";
+import { type PublishOutcome, type RecallTelemetryEvent, SINK_INSERTER, type SinkTally, createTelemetrySink, publishRecallEvent } from "./recall-telemetry.ts";
 import { TOOL_SINK_FEED, type ToolCallReport, buildToolEvent, publishToolEvent } from "./tool-telemetry.ts";
 
 export interface PublishTally {
@@ -41,8 +41,8 @@ export class Analytics {
 		private readonly onDriftAlert: (state: DriftState) => void = () => {},
 	) {
 		this.drift = settings.embeddingDrift ? new EmbeddingDriftDetector() : null;
-		// A sink round can poll both feeds; allow up to two sink batches before a flush and five batches buffered, above BatchInserter's 500/5000 defaults.
-		this.inserter = settings.telemetrySink && redpanda !== null && clickhouse !== null ? new BatchInserter({ plane: clickhouse, maxRows: SINK_BATCH * 2, maxBuffered: SINK_BATCH * 5 }) : null;
+		// A two-feed round can carry up to 2 * SINK_BATCH records; SINK_INSERTER flushes at 4 batches and buffers 10, so a full round fits before any flush.
+		this.inserter = settings.telemetrySink && redpanda !== null && clickhouse !== null ? new BatchInserter({ plane: clickhouse, ...SINK_INSERTER }) : null;
 		this.sink = this.inserter !== null && redpanda !== null ? createTelemetrySink({ redpanda, inserter: this.inserter, ...(settings.toolTelemetry ? { feeds: [TOOL_SINK_FEED] } : {}), onCaughtUp: () => { this.sinkFreshAtMs = Date.now(); } }) : null;
 	}
 

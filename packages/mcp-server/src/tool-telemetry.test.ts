@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { BatchInserter, ClickHousePlane, createFakeClickHousePort } from "./planes/clickhouse.ts";
 import { RedpandaPlane, createFakeRedpandaPort } from "./planes/redpanda.ts";
-import { RECALL_EVENTS_TABLE, buildRecallEvent, createTelemetrySink, publishRecallEvent } from "./recall-telemetry.ts";
+import { RECALL_EVENTS_TABLE, SINK_BATCH, SINK_INSERTER, buildRecallEvent, createTelemetrySink, publishRecallEvent } from "./recall-telemetry.ts";
 import { TOOL_EVENTS_TABLE, TOOL_SINK_FEED, TOOL_TELEMETRY_TOPIC, buildToolEvent, parseToolEvent, publishToolEvent, toToolRow } from "./tool-telemetry.ts";
 
 const at = Date.parse("2026-12-29T10:00:00Z");
@@ -33,16 +33,16 @@ describe("one sink, two topics", () => {
 		expect(port.tables.get(RECALL_EVENTS_TABLE)).toHaveLength(1);
 		expect(sink.tally).toMatchObject({ inserted: 2, malformed: 1 });
 	});
-	test("one 1000-record round across both feeds lands every row in the default buffers", async () => {
+	test("a maximum single sink round split across both feeds lands every row in the production sink buffer", async () => {
 		const redpanda = new RedpandaPlane({ mode: "shadow", port: createFakeRedpandaPort(), deadlineMs: 50 });
 		const port = createFakeClickHousePort();
-		const inserter = new BatchInserter({ plane: new ClickHousePlane({ mode: "shadow", port, deadlineMs: 50 }), maxRows: 500, maxBuffered: 5000 });
+		const inserter = new BatchInserter({ plane: new ClickHousePlane({ mode: "shadow", port, deadlineMs: 50 }), ...SINK_INSERTER });
 		const sink = createTelemetrySink({ redpanda, inserter, feeds: [TOOL_SINK_FEED] });
-		for (let i = 0; i < 600; i++) await publishToolEvent(redpanda, buildToolEvent(report, at + i));
-		for (let i = 0; i < 400; i++) await publishRecallEvent(redpanda, buildRecallEvent({ surface: "omp", query: "q", scope: undefined, entries: 1, derived: 0, degraded: false, latencyMs: 5, hybrid: "off", atMs: at + i }));
+		for (let i = 0; i < SINK_BATCH / 2; i++) await publishToolEvent(redpanda, buildToolEvent(report, at + i));
+		for (let i = 0; i < SINK_BATCH / 2; i++) await publishRecallEvent(redpanda, buildRecallEvent({ surface: "omp", query: "q", scope: undefined, entries: 1, derived: 0, degraded: false, latencyMs: 5, hybrid: "off", atMs: at + i }));
 		expect(await sink.runOnce()).toBe("committed");
-		expect(port.tables.get(TOOL_EVENTS_TABLE)).toHaveLength(600);
-		expect(port.tables.get(RECALL_EVENTS_TABLE)).toHaveLength(400);
-		expect(sink.tally).toMatchObject({ inserted: 1000, malformed: 0, failedRounds: 0 });
+		expect(port.tables.get(TOOL_EVENTS_TABLE)).toHaveLength(SINK_BATCH / 2);
+		expect(port.tables.get(RECALL_EVENTS_TABLE)).toHaveLength(SINK_BATCH / 2);
+		expect(sink.tally).toMatchObject({ inserted: SINK_BATCH, malformed: 0, failedRounds: 0 });
 	});
 });

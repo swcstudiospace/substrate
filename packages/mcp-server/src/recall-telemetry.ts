@@ -123,8 +123,10 @@ const RECALL_FEED: SinkFeed = {
 	},
 };
 
-/** Records one sink round takes: the broker poll maximum; the production BatchInserter uses it as maxRows and its 500-row/5000-buffered defaults still hold a full round, named so a short poll can be told from a full one. */
+/** Records one sink round takes: the broker poll maximum, named so a short poll can be told from a full one. */
 export const SINK_BATCH = REDPANDA_MAX_POLL;
+/** Production BatchInserter bounds: a two-feed round can carry up to 2 * SINK_BATCH records; flush at four batches and buffer ten. */
+export const SINK_INSERTER = { maxRows: REDPANDA_MAX_POLL * 4, maxBuffered: REDPANDA_MAX_POLL * 10 } as const;
 
 export interface SinkTally {
 	rounds: number;
