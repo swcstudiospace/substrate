@@ -22,6 +22,8 @@ export interface FocusData {
 	readonly intent: string;
 	/** Absent on records stored before work items. */
 	readonly items?: readonly PresenceItem[];
+	/** Set only when the server door wrote the focus; direct feature writes are not trusted for signals or drift. */
+	readonly trusted?: boolean;
 	readonly expiresAt: string;
 }
 
@@ -64,6 +66,7 @@ const focus = feature<FocusData>({
 			files: context.input.files,
 			intent: context.input.intent,
 			items: context.input.items ?? [],
+			...(context.actor.isServer ? { trusted: true } : {}),
 			expiresAt: focusExpiry(context, context.input.ttl_s),
 		}),
 	}),
@@ -91,7 +94,16 @@ const focus = feature<FocusData>({
 			input: RepublishInput,
 			event: "sessions.focus.published",
 			guard: own,
-			data: (context) => ({ ...context.record.data, files: context.input.files, intent: context.input.intent, items: context.input.items ?? [], expiresAt: focusExpiry(context, context.input.ttl_s) }),
+			data: (context) => ({
+				surface: context.record.data.surface,
+				sessionId: context.record.data.sessionId,
+				repo: context.record.data.repo,
+				files: context.input.files,
+				intent: context.input.intent,
+				items: context.input.items ?? [],
+				...(context.actor.isServer ? { trusted: true } : {}),
+				expiresAt: focusExpiry(context, context.input.ttl_s),
+			}),
 		}),
 	},
 	sweep: {
@@ -164,10 +176,13 @@ export async function retractFocus(context: ServerContext, surface: Surface, ses
 }
 
 /** The unexpired stored focus of `repo`, or of the repositories in `repos` (null: all). Never throws. */
-export async function focusHolders(context: ServerContext, filter: { readonly repo: string | null; readonly repos: readonly string[] | null }): Promise<{ holders: FocusData[]; degraded: boolean }> {
+export async function focusHolders(context: ServerContext, filter: { readonly repo: string | null; readonly repos: readonly string[] | null; readonly surface?: string }): Promise<{ holders: FocusData[]; degraded: boolean }> {
 	const holders: FocusData[] = [];
 	try {
-		const where = filter.repo === null ? { state: "live" } : { state: "live", repo: scopeRepoId(filter.repo) };
+		const where = {
+			...(filter.surface === undefined ? {} : { keyPrefix: `${filter.surface}|` }),
+			...(filter.repo === null ? { state: "live" } : { state: "live", repo: scopeRepoId(filter.repo) }),
+		};
 		for await (const record of walkRecords<FocusData>(context, FOCUS, where)) {
 			if (!lapsed(context, record.data) && (filter.repos === null || filter.repos.includes(record.data.repo))) holders.push(record.data);
 		}

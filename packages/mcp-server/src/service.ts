@@ -14088,6 +14088,7 @@ export class Substrate {
 				const overlap = wanted.length === 0 ? [] : focus.files.filter((file) => wanted.some((query) => pathsOverlap(file, query)));
 				if (wanted.length > 0 && overlap.length === 0) continue;
 				seen.add(key);
+				if (focus.trusted !== true) continue;
 				const held = presenceEntryOfFocus(focus, "");
 				holders.push({ ...presenceHolderBody({ ...held, state: derivePresenceState(held.items, Date.now(), this.config.workDrift.stallMs), overlap }), published_at: null });
 			}
@@ -14152,15 +14153,15 @@ export class Substrate {
 		const previous = state.memory;
 		const board = this.presenceBoardOf();
 		const boardEntries: readonly PresenceEntry[] = board.who({}).filter((entry) => entry.surface === surface);
-		let entries: readonly PresenceEntry[] = boardEntries;
+		let entries: readonly PresenceEntry[] = [...boardEntries];
 		// CF-SESSIONS-04: stored focus (TTL-bounded, read per surface) survives a restart of this process, which the board does not.
 		if (sessionsRun(this.dataplane)) {
 			try {
 				const context = this.dataplane.serverContext();
 				entries = await mergeFocusHolders(
 					boardEntries,
-					() => focusHolders(context, { repo: null, repos: null }),
-					(focus) => focus.surface === surface,
+					() => focusHolders(context, { repo: null, repos: null, surface }),
+					(focus) => focus.surface === surface && focus.trusted === true,
 				);
 			} catch {
 				// The durable read only enriches the board: when context or storage fails, the board's entries alone.
@@ -14267,7 +14268,7 @@ export class Substrate {
 		const now = Date.now();
 		const board = this.config.presence.enabled ? this.presenceBoardOf() : null;
 		const boardHolders: readonly PresenceHolder[] = board?.who({ repo }) ?? [];
-		let holders: readonly NudgeHolder[] = boardHolders;
+		let holders: readonly NudgeHolder[] = [...boardHolders];
 		// CF-SESSIONS-04: stored focus (TTL-bounded, read per surface) survives a restart of this process, which the board does not.
 		if (board !== null && sessionsRun(this.dataplane)) {
 			try {
@@ -14275,7 +14276,7 @@ export class Substrate {
 				holders = await mergeFocusHolders(
 					boardHolders,
 					() => focusHolders(context, { repo, repos: null }),
-					() => true,
+					(focus) => focus.trusted === true,
 				);
 			} catch {
 				// The durable read only enriches the board: when context or storage fails, the board's holders alone.

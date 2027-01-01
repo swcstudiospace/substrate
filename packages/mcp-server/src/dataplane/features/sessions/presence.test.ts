@@ -26,6 +26,17 @@ describe("focus board", () => {
 		expect(await stored()).toEqual([]);
 	});
 
+	test("a direct feature write is untrusted; a server publishFocus is trusted and surface-scoped reads see only that surface", async () => {
+		const h = harness({ now: clock().now });
+		const made = await h.create(omp, "CF-SESSIONS-04", { session_id: "direct", repo: REPO, files: ["src/a.ts"], intent: "" });
+		if (!made.ok) throw new Error(made.error);
+		expect(made.record.data.trusted).toBeUndefined();
+		const context = server(new MemoryFeatureStore(), {}, clock().now).serverContext();
+		await publishFocus(context, "omp", publication);
+		const scoped = await focusHolders(context, { repo: REPO, repos: null, surface: "omp" });
+		expect(scoped.holders.map((holder) => holder.trusted)).toEqual([true]);
+		expect((await focusHolders(context, { repo: REPO, repos: null, surface: "codex" })).holders).toEqual([]);
+	});
 	test("Given surface B uses surface A's session id, when B clears, then A's focus is unchanged.", async () => {
 		const h = harness({ now: clock().now });
 		const made = await h.create(omp, "CF-SESSIONS-04", { session_id: "shared", repo: REPO, files: ["src/a.ts"], intent: "" });
