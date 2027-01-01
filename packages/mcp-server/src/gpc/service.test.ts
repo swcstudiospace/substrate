@@ -104,6 +104,12 @@ describe("enforce", () => {
 		const lookalike = move("n7", "PHASE_QUEUED", "PHASE_EXECUTING");
 		const variant: EventInput = { ...lookalike, payload: { ...(lookalike.payload ?? {}), action: " LOOP.TRANSITION " } };
 		expect(await substrate.emit(variant)).toMatchObject({ stored: false, error: expect.stringContaining("continuum: unrecordable") });
+		const recovery = transitionEvent({ objective: "brief.p95", observed: 1200, target: 800 }, "recovered");
+		const shaped: EventInput = {
+			...recovery,
+			payload: { ...(recovery.payload ?? {}), node_id: "n1", from_state: "PHASE_QUEUED", to_state: "PHASE_EXECUTING", idempotency_key: "slo-shaped" },
+		};
+		expect(await substrate.emit(shaped)).toMatchObject({ stored: false, error: expect.stringContaining("continuum: unrecordable") });
 		expect(ledger.events).toHaveLength(1);
 		expect(ledger.events[0]?.payload["action"]).toBe("slo.transition");
 		await substrate.stopContinuum();

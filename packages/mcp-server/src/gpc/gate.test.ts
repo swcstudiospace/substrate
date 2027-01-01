@@ -30,8 +30,24 @@ describe("couldBeLoopTransition", () => {
 		expect(couldBeLoopTransition(slo)).toBe(false);
 	});
 
-	test("an unrelated action that contains transition is not a candidate", () => {
-		expect(couldBeLoopTransition(event({ action: "docs.transition" }))).toBe(false);
+	test("a spelling variant of slo.transition stays fail-closed", () => {
+		for (const action of ["SLO.TRANSITION", "slo.transition ", " slo.transition"]) {
+			const variant = event({ ...sloPayload, action });
+			expect(couldBeLoopTransition(variant)).toBe(true);
+			expect(judgeTransition(variant)).toBeNull();
+		}
+	});
+
+	test("another action that mentions transition stays fail-closed as a candidate", () => {
+		const other = event({ action: "docs.transition" });
+		expect(couldBeLoopTransition(other)).toBe(true);
+		expect(judgeTransition(other)).toBeNull();
+	});
+
+	test("a transition-shaped payload carrying slo.transition stays fail-closed", () => {
+		const shaped = event({ ...sloPayload, node_id: "n1", from_state: "PHASE_QUEUED", to_state: "PHASE_EXECUTING", idempotency_key: "gpc-gate-key-4" });
+		expect(couldBeLoopTransition(shaped)).toBe(true);
+		expect(judgeTransition(shaped)).toBeNull();
 	});
 
 	test("loop.transition and its case or whitespace variants are candidates; only the exact action is judged", () => {
