@@ -26,17 +26,21 @@ export function unjudgedEvent(input: EventInput): SubstrateEvent {
 	return input as unknown as SubstrateEvent;
 }
 
-/** Whether an input could be (or become, under normalization) a loop transition: its action names `loop.transition` (case and whitespace variants included), or the payload is transition-shaped with no other action. Fail-closed classification for the enforce path: judgeTransition returning null must never be the only evidence that an event is not a transition. */
+/** Whether an input could be (or become, under normalization) a loop transition: its payload or typed action names `loop.transition` (case and whitespace variants included), or the payload is transition-shaped with no other action. Fail-closed classification for the enforce path: judgeTransition returning null must never be the only evidence that an event is not a transition. */
 export function couldBeLoopTransition(input: EventInput | SubstrateEvent): boolean {
-	const payload = (input as EventInput | null | undefined)?.payload;
-	if (payload === null || payload === undefined || typeof payload !== "object" || Array.isArray(payload)) return isLoopTransition(input);
+	const raw = input as EventInput | null | undefined;
+	const payload = raw?.payload;
+	// The explicit typed action wins over the payload action when promotion writes it back into the payload.
+	const typedAction = raw?.action;
+	if (payload === null || payload === undefined || typeof payload !== "object" || Array.isArray(payload)) return isLoopTransition(input) || namesLoopTransition(typedAction);
 	try {
 		if (isLoopTransition(input)) return true;
 	} catch {
 		return true;
 	}
 	const action = (payload as Record<string, unknown>)["action"];
-	if (namesLoopTransition(action)) return true;
+	const transitionAction = namesLoopTransition(action) || namesLoopTransition(typedAction);
+	if (transitionAction) return true;
 	const record = payload as Record<string, unknown>;
 	const has = (field: string) => record[field] !== undefined && record[field] !== null && record[field] !== "";
 	// No seq/wall_ts requirement: normalization can drop, convert or supply those, so their absence on the raw
@@ -46,16 +50,18 @@ export function couldBeLoopTransition(input: EventInput | SubstrateEvent): boole
 		const snapshot = structuredClone(input);
 		if (isLoopTransition(snapshot)) return true;
 		// A parked event is already stored-shaped; normalization reads it as input, tolerating its nulls.
-		const stored = normalizeEvent(snapshot as EventInput, null);
+		// Promotion is simulated as on (its most permissive form): a typed action can be written back into the payload.
+		const stored = normalizeEvent(snapshot as EventInput, null, undefined, { typedFields: true });
 		if (isLoopTransition(stored)) return true;
+		if (namesLoopTransition(stored.action)) return true;
 		const storedAction = (stored.payload as Record<string, unknown>)?.["action"];
 		if (namesLoopTransition(storedAction)) return true;
 		if (transitionFromPayload(stored.payload) !== null) return true;
 	} catch {
 		// An unreadable snapshot is itself fail-closed evidence when the payload is transition-shaped or names the loop transition.
-		if (transitionShaped || namesLoopTransition(action)) return true;
+		if (transitionShaped || transitionAction) return true;
 	}
-	return transitionShaped && (typeof action !== "string" || action.trim() === "" || namesLoopTransition(action));
+	return transitionShaped && (typeof action !== "string" || action.trim() === "" || transitionAction);
 }
 
 /** Null for an input that is not a loop transition. A transition that cannot be normalized is unrecordable, never unjudged. */

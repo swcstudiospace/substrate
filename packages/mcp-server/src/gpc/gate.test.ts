@@ -49,6 +49,18 @@ describe("couldBeLoopTransition", () => {
 		expect(judgeTransition(shaped)).toBeNull();
 	});
 
+	test("an explicit typed action naming loop.transition is a candidate even when the payload action is not", () => {
+		const smuggled = event(sloPayload, { action: "loop.transition" });
+		expect(couldBeLoopTransition(smuggled)).toBe(true);
+		expect(judgeTransition(smuggled)).toBeNull();
+		expect(couldBeLoopTransition(event({}, { action: " LOOP.TRANSITION " }))).toBe(true);
+	});
+
+	test("an explicit typed action names loop.transition with a non-object payload stays a candidate", () => {
+		const shaped = event("not-an-object" as never, { action: "loop.transition" });
+		expect(couldBeLoopTransition(shaped)).toBe(true);
+	});
+
 	test("a transition-shaped payload with no action stays a candidate when normalization throws", () => {
 		const shaped = event(
 			{ node_id: "n1", from_state: "PHASE_QUEUED", to_state: "PHASE_EXECUTING", idempotency_key: "gpc-gate-key-3" },

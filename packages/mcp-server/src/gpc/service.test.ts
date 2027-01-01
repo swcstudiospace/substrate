@@ -29,10 +29,10 @@ class ContinuumLedger extends FakeLedger {
 	}
 }
 
-function world(mode: string | undefined) {
+function world(mode: string | undefined, extra: Record<string, string> = {}) {
 	const ledger = new ContinuumLedger();
 	const databend = fakeDatabend();
-	const env = mode === undefined ? {} : { SUBSTRATE_GPC: mode, SUBSTRATE_EVENT_BATCH: "on", [GREPTIME_URL_KEY]: "http://127.0.0.1:9", DATABEND_URL: "http://127.0.0.1:9", DATABEND_USER: "u", DATABEND_PASSWORD: "p" };
+	const env = mode === undefined ? {} : { SUBSTRATE_GPC: mode, SUBSTRATE_EVENT_BATCH: "on", [GREPTIME_URL_KEY]: "http://127.0.0.1:9", DATABEND_URL: "http://127.0.0.1:9", DATABEND_USER: "u", DATABEND_PASSWORD: "p", ...extra };
 	const substrate = new Substrate(loadConfig(env), { index: null, greptime: ledger as unknown as GreptimeClient, steering: { history: null, liveSessions: null }, databendFetch: databend.fetch });
 	return { substrate, ledger, databend };
 }
@@ -104,6 +104,16 @@ describe("enforce", () => {
 		const lookalike = move("n7", "PHASE_QUEUED", "PHASE_EXECUTING");
 		const variant: EventInput = { ...lookalike, payload: { ...(lookalike.payload ?? {}), action: " LOOP.TRANSITION " } };
 		expect(await substrate.emit(variant)).toMatchObject({ stored: false, error: expect.stringContaining("continuum: unrecordable") });
+		expect(ledger.events).toHaveLength(1);
+		expect(ledger.events[0]?.payload["action"]).toBe("slo.transition");
+		await substrate.stopContinuum();
+	});
+
+	test("typed-field promotion cannot smuggle a loop.transition past the judge", async () => {
+		const { substrate, ledger } = world("enforce", { SUBSTRATE_EVENT_TYPED_FIELDS: "on" });
+		expect(await substrate.emit(transitionEvent({ objective: "brief.p95", observed: 1200, target: 800 }, "breached"))).toMatchObject({ stored: true });
+		const smuggled = { ...transitionEvent({ objective: "brief.p95", observed: 1200, target: 800 }, "recovered"), action: "loop.transition" };
+		expect(await substrate.emit(smuggled)).toMatchObject({ stored: false, error: expect.stringContaining("continuum: unrecordable") });
 		expect(ledger.events).toHaveLength(1);
 		expect(ledger.events[0]?.payload["action"]).toBe("slo.transition");
 		await substrate.stopContinuum();
