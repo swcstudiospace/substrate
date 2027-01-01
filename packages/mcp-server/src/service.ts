@@ -372,7 +372,7 @@ import { archiveCapsule, focusHolders, publishFocus, retractFocus, shadowGrantAl
 import { FEATURE_MODULES } from "./dataplane/engine/registry.ts";
 import { UnavailableFeatureStore } from "./dataplane/engine/store.ts";
 import { BankSink, type BankSinkCounts } from "./dataplane/bank-sink.ts";
-import { receiptId } from "./dataplane/contracts.ts";
+import { memberForTool, ownToolName, receiptId } from "./dataplane/contracts.ts";
 import { buildToolCallReceipt, captureOf, inputCapture, isReceiptEvent, pinReceipt, receiptKey } from "./dataplane/receipts.ts";
 import { ServerReceipts } from "./dataplane/server-receipts.ts";
 import { ReceiptWriter, type ReceiptCounts } from "./dataplane/receipts-store.ts";
@@ -785,7 +785,7 @@ import type { BriefDigestInput } from "./brief-sessions.ts";
 import { ObservationLog, parseShadowGrant, SHADOW_WINDOW, shadowAllowed, shadowLimit, shadowPage, type ShadowGrant } from "./session-shadow.ts";
 // phase-F13:end
 // phase-F1:begin
-import { derivePresenceState, PRESENCE_MAX_FILE_LENGTH, PRESENCE_MAX_FILES, PRESENCE_MAX_INTENT, PRESENCE_MAX_ITEM_ID, PRESENCE_MAX_ITEM_TEXT, PresenceBoard, normalizePresencePath, pathsOverlap, presenceTtlS, readWorkItems, type PresenceHolder } from "./presence.ts";
+import { derivePresenceState, PRESENCE_MAX_FILE_LENGTH, PRESENCE_MAX_FILES, PRESENCE_MAX_INTENT, PRESENCE_MAX_ITEM_ID, PRESENCE_MAX_ITEM_TEXT, PresenceBoard, normalizePresencePath, pathsOverlap, presenceTtlS, readWorkItems, type PresenceEntry, type PresenceHolder } from "./presence.ts";
 import { evaluate as evaluateWorkDrift, restoreUnqueued, type WorkDriftMemory } from "./work-drift.ts";
 import { peekContext, type Peek, type PEEK_INPUT, type PeekRefused } from "./context-window/peek.ts";
 import { followAccess, followJudge, noteObserved } from "./dataplane/features/sessions/shadow.ts";
@@ -1729,6 +1729,9 @@ function derivedSource(bank: string): RankedSourceName {
 	if (bank === "greptime" || bank === "lightrag") return bank;
 	return /anda|nexus/.test(bank) ? "anda" : "hindsight";
 }
+
+/** What nudge signals read of a holder: the board's entries and a stored focus alike. */
+type NudgeHolder = Pick<PresenceEntry, "surface" | "session_id" | "repo" | "files" | "intent" | "items" | "steering_session_id">;
 
 export class Substrate {
 	readonly index: IndexStore | null;
@@ -4387,6 +4390,9 @@ export class Substrate {
 			this.observer.eventReplay?.({ result: "deduplicated" });
 			return result;
 		}
+		// CDP-158-04: only the server's own receipt of a call it dispatched counts as follow-through;
+		// a caller-emitted `tool.receipt` can be fabricated for its own surface (Muse F-5).
+		if (options.serverReceipt === true && result.stored === true) this.noteServerReceiptFollowThrough(result.event);
 		if (this.serverReceipts !== null && options.serverReceipt !== true && (result.stored || result.buffered === true)) {
 			const capture = inputCapture(input);
 			if (capture !== null) this.serverReceipts.reported(input.surface, capture, input.session_id);
@@ -4436,6 +4442,16 @@ export class Substrate {
 		// phase-F21:begin
 		if (this.config.loopCheckpoint !== "off" && event.graph_id !== undefined && event.graph_id !== null && event.payload?.["action"] === "loop.transition") this.queueLoopSnapshot(event.graph_id, event.id);
 		// phase-F21:end
+	}
+
+	/** Nudge follow-through from the server's own receipt: a call the dispatch hook never saw still counts. Caller-emitted receipts never do. */
+	private noteServerReceiptFollowThrough(event: SubstrateEvent): void {
+		if (this.config.nudges === "off" || isGuestSurface(event.surface)) return;
+		const capture = captureOf(event);
+		if (capture === null || capture.outcome !== "ok") return;
+		const parsed = Date.parse(event.ts);
+		if (!Number.isFinite(parsed)) return;
+		this.observeToolCall(event.surface, ownToolName(memberForTool(capture.tool), capture.tool), parsed);
 	}
 
 	/** Reports a non-SQL dataset this server writes (CF-SUBSTRATE-01). */
@@ -14229,7 +14245,25 @@ export class Substrate {
 	private async nudgeSignals(surface: Surface, sessionId: string, repo: string, steeringSessionId: string | undefined): Promise<NudgeSignals> {
 		const now = Date.now();
 		const board = this.config.presence.enabled ? this.presenceBoardOf() : null;
-		const holders = board?.who({ repo }) ?? [];
+		const boardHolders: readonly PresenceHolder[] = board?.who({ repo }) ?? [];
+		let holders: readonly NudgeHolder[] = boardHolders;
+		// CF-SESSIONS-04: stored focus survives a restart of this process, which the board does not.
+		if (board !== null && sessionsRun(this.dataplane)) {
+			try {
+				const seen = new Set(boardHolders.map((held) => `${held.surface}\u0000${held.session_id}\u0000${held.repo}`));
+				const stored = await focusHolders(this.dataplane.serverContext(), { repo, repos: null });
+				const merged: NudgeHolder[] = [...boardHolders];
+				for (const focus of stored.holders) {
+					const key = `${focus.surface}\u0000${focus.sessionId}\u0000${focus.repo}`;
+					if (seen.has(key)) continue;
+					seen.add(key);
+					merged.push({ surface: focus.surface, session_id: focus.sessionId, repo: focus.repo, files: focus.files, intent: focus.intent, items: focus.items ?? [] });
+				}
+				holders = merged;
+			} catch {
+				// The durable read only enriches the board: when it fails or is degraded, the board's holders alone.
+			}
+		}
 		const own = holders.find((held) => held.surface === surface && held.session_id === sessionId);
 		const goal = own === undefined || own.intent === "" ? undefined : own.intent;
 		const space = spaceForSurface(surface);

@@ -6,7 +6,9 @@ import type { AddressInfo } from "node:net";
 import { loadConfig, type SubstrateConfig } from "./config.ts";
 import { MemoryContextStore } from "./context-window/store.ts";
 import { ContextWindow, useContextWindow } from "./context-window/tool.ts";
+import { MemoryFeatureStore } from "./dataplane/engine/memory-store.ts";
 import type { GreptimeClient } from "./greptime.ts";
+import type { IndexStore } from "./index-store.ts";
 import { createMcpServer } from "./mcp.ts";
 import { createObservability, type Observability } from "./observe.ts";
 import { createTestLiveSessionAuthority, issueLiveSession } from "./planning/live-session.test-support.ts";
@@ -71,7 +73,12 @@ async function http(w: World) {
 	const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 	return async (path: string, body: unknown, token: string | null = OMP_TOKEN) => {
 		const reply = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(token === null ? {} : { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body), signal: AbortSignal.timeout(4_000) });
-		return { status: reply.status, body: (await reply.json()) as Record<string, unknown> };
+		const text = await reply.text();
+		try {
+			return { status: reply.status, body: JSON.parse(text) as Record<string, unknown> };
+		} catch {
+			return { status: reply.status, body: { text } };
+		}
 	};
 }
 
@@ -189,6 +196,68 @@ describe("next_action", () => {
 		expect(await peeks("off", ["s1"])).toEqual([]);
 		expect(await peeks("on", [])).toEqual([]);
 		expect(await peeks("on", ["s1"])).toEqual([{ target_session_id: "s1" }]);
+	});
+
+	test("a stored focus answers next_action after a restart", async () => {
+		closers.push(() => setSystemTime());
+		const store = new MemoryFeatureStore();
+		const fake = { featureStore: () => store, featureSql: () => null, close: async () => {} } as unknown as IndexStore;
+		const env = { SUBSTRATE_NUDGES: "on", SUBSTRATE_PRESENCE: "on", SUBSTRATE_DATAPLANE: "on" };
+		const first = await world(env, { index: fake, steering: { history: null, liveSessions: null } });
+		await first.substrate.presencePublish("omp", { ...board, files: ["src/a.ts"], intent: "refactor the parser" });
+		const second = await world(env, { index: fake, steering: { history: null, liveSessions: null } });
+		setSystemTime(new Date(Date.now() + second.config.workDrift.stallMs + 1000));
+		const nudges = (await second.substrate.nextAction("omp", { session_id: "s1", repo: REPO })).body.nudges as Array<{
+			tool: string;
+			args: Record<string, unknown>;
+		}>;
+		expect(nudges).toContainEqual(expect.objectContaining({ tool: "presence_who", args: expect.objectContaining({ repo: REPO }) }));
+		expect(nudges).toContainEqual(
+			expect.objectContaining({ tool: "memory_recall", args: expect.objectContaining({ query: "refactor the parser", repo: REPO }) }),
+		);
+	});
+
+	test("a server receipt follows a delivered nudge; a caller-emitted receipt does not", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on", SUBSTRATE_TOOL_RECEIPTS: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const nudges = async () => ((await call("next_action", { session_id: "s1", repo: REPO })).body.nudges as Array<{ tool: string }>).map((n) => n.tool);
+		expect(await nudges()).toEqual(["memory_brief"]);
+		const observed = spyOn(w.observability.observer as Required<Observability["observer"]>, "nudge");
+		const receipt: EventInput = {
+			surface: "omp",
+			kind: "tool.call",
+			session_id: "s1",
+			summary: "memory_brief ok",
+			payload: {
+				action: "tool.receipt",
+				call_id: "call-follow-1",
+				tool: "mcp__substrate__memory_brief",
+				outcome: "ok",
+				started_at: new Date().toISOString(),
+				duration_ms: 2,
+				args_digest: "0".repeat(64),
+				args_keys: [],
+			},
+		};
+		expect((await w.substrate.emit(receipt)).stored).toBe(true);
+		expect(observed).not.toHaveBeenCalled();
+		expect(await nudges()).toEqual(["memory_brief"]);
+		w.substrate.serverReceipts?.offer({ surface: "omp", call: { id: null, tool: "memory_brief", args: {} }, outcome: "ok", startedAt: Date.now(), durationMs: 1 });
+		await w.substrate.serverReceipts?.flush();
+		expect(observed).toHaveBeenCalledWith({ tool: "memory_brief", outcome: "followed", mode: "on" });
+		expect(await nudges()).toEqual([]);
+	});
+
+	test("a served REST route for a nudged tool follows the nudge", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const post = await http(w);
+		const nudges = async () => ((await call("next_action", { session_id: "s1", repo: REPO })).body.nudges as Array<{ tool: string }>).map((n) => n.tool);
+		expect(await nudges()).toEqual(["memory_brief"]);
+		expect((await post("/brief", { repo: REPO, session_id: "s1", profile: "not-a-profile" })).status).toBe(400);
+		expect(await nudges()).toEqual(["memory_brief"]);
+		expect((await post("/brief", { repo: REPO, session_id: "s1" })).status).toBe(200);
+		expect(await nudges()).toEqual([]);
 	});
 });
 
