@@ -285,3 +285,47 @@ verdict, which now waits on the owners' ruling on this gate.
 - **This PR is the pilot re-run (run 4).** It re-pins REVIEWER_REF
   `2d8c0907` → `ebfca923`. Success remains a `ran` verdict; anything
   short of it is recorded, not claimed.
+
+## Run 4 outcome (2027-01-01, later)
+
+- **Vehicle:** PR #737 (merge `ba3e342a`), Muse Review run
+  `53070002009`. Reviewer: the gate-3 driver itself (`ebfca923`).
+  Incumbent score 5/5, round 1; one minor finding (F-1, the ruled
+  semantics restated by the ai-security stage) dispositioned as
+  ruled behaviour on the PR.
+- **TREX verdict (verbatim):** `failed sandbox transport: runner
+  worktree was tampered with during the run; refusing to return
+  its result as the verdict.` A `ran` verdict was not achieved;
+  the goal_023ef75a691d caveat does NOT discharge.
+- **What moved underneath the identical verdict:** isolated locally
+  with an instrumented runner host (scratch only) on this tree at
+  the PR #737 head (`42f3baf8`), driving the merged driver through
+  the plan's light steps on one handle. The install step threw the
+  same transport error with this post-run judgement map:
+  `{"during":true, "tamperFp":true, "pristine":false,
+  "config":false, "planted":false, "sourcePlants":false,
+  "gitEnv":false, "indexStamp":false, "indexDigest":false}`.
+  Run 3's map had `pristine:true` — the gate-3 fix closes that
+  branch: the post-run tracked-content `verifyPristine` accepts
+  the worktree with the install's untracked step effects present.
+- **The remaining refusal is the ctime fingerprint half
+  (`during`/`tamperFp`).** The changed-fingerprint paths at
+  judgement contained no tracked working-tree file and nothing
+  inside the workdir. They group as: (i) the host's own
+  trusted-home directory — the poll's first trip; the run's
+  tooling writes into its HOME during install; (ii) the source's
+  git admin files the host itself maintains (`.git/config`,
+  `.git/info/attributes`, `.git/info`, the worktree's
+  `config.worktree`); (iii) absent-path plant probes
+  (`node_modules`/`bunfig.toml`/`.bunfig.toml`/`package.json`/
+  `tsconfig.json`) in ancestor directories of the workdir and the
+  source; (iv) the git executables' paths — the reproduction ran
+  on a shared machine, and that group is not attributed to the
+  run.
+- **Narrowed remainder:** the fingerprint set's non-content paths
+  still move for reasons other than tracked-content changes, so a
+  plan step that writes through its HOME (any real install) still
+  cannot earn a `ran` verdict. A distinct, smaller question than
+  gate 3 — the fingerprint set's non-content paths, not tracked vs
+  untracked content — recorded here for the TREX owners rather
+  than patched around. The caveat stays live in this form.
