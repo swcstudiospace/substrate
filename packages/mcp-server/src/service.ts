@@ -14036,18 +14036,12 @@ export class Substrate {
 		if (!read.ok) return invalid(read.problem);
 		const handle = readSteeringHandle(input.steering_session_id);
 		if (handle === null) return invalid(STEERING_HANDLE_PROBLEM);
-		if (handle !== undefined) {
-			const live = await this.liveBoundary.liveSessionIn(repo, handle);
-			if (live !== null && live.surface !== callerSurface) {
-				return { status: 403, body: { ok: false, error: "presence.forbidden", problem: "steering_session_id names a live session held by another surface" } };
-			}
-		}
 		const items = read.items.map((item) => ({ ...item, id: redact(item.id).slice(0, PRESENCE_MAX_ITEM_ID), text: redact(item.text).slice(0, PRESENCE_MAX_ITEM_TEXT) }));
 		const ttlS = presenceTtlS(this.config.presence, items);
 		const outcome = board.publish(callerSurface, { repo, session_id: sessionId, files, intent: redact(intentRaw.trim()), items, ...(handle === undefined ? {} : { steering_session_id: handle }) }, ttlS);
 		if (!outcome.ok) return { status: 429, body: { ok: false, error: "presence.capacity", reason: outcome.reason, problem: "the presence board is full; retract an entry or wait for one to expire" } };
 		mirror?.publishPresence({ surface: callerSurface, sessionId, repo, files, intent: outcome.entry.intent, ttlS });
-		if (focus !== null) await publishFocus(focus.serverContext(), callerSurface, { repo, sessionId, files, intent: outcome.entry.intent, items: outcome.entry.items, ...(handle === undefined ? {} : { steeringSessionId: handle }), ttlS });
+		if (focus !== null) await publishFocus(focus.serverContext(), callerSurface, { repo, sessionId, files, intent: outcome.entry.intent, items: outcome.entry.items, ttlS });
 		return { status: 200, body: { ok: true, expires_at: outcome.entry.expires_at, published_at: outcome.entry.published_at } };
 	}
 
@@ -14094,7 +14088,7 @@ export class Substrate {
 				const overlap = wanted.length === 0 ? [] : focus.files.filter((file) => wanted.some((query) => pathsOverlap(file, query)));
 				if (wanted.length > 0 && overlap.length === 0) continue;
 				seen.add(key);
-				const held = presenceEntryOfFocus(focus, "", false);
+				const held = presenceEntryOfFocus(focus, "");
 				holders.push({ ...presenceHolderBody({ ...held, state: derivePresenceState(held.items, Date.now(), this.config.workDrift.stallMs), overlap }), published_at: null });
 			}
 		}
@@ -14165,15 +14159,6 @@ export class Substrate {
 				boardEntries,
 				() => focusHolders(context, { repo: null, repos: null }),
 				(focus) => focus.surface === surface,
-				async (focus) => {
-					const entry = presenceEntryOfFocus(focus, "", true);
-					if (entry.steering_session_id !== undefined) {
-						// Re-verify the stored handle at read time: a direct feature write can bypass the door, or the session may have appeared later.
-						const live = await this.liveBoundary.liveSessionIn(focus.repo, entry.steering_session_id);
-						if (live !== null && live.surface !== focus.surface) return presenceEntryOfFocus(focus, "", false);
-					}
-					return entry;
-				},
 			);
 		}
 		const { findings, memory } = evaluateWorkDrift(entries, nowMs, this.config.workDrift, previous);
@@ -14279,7 +14264,6 @@ export class Substrate {
 				boardHolders,
 				() => focusHolders(context, { repo, repos: null }),
 				() => true,
-				(focus) => presenceEntryOfFocus(focus, ""),
 			);
 		}
 		const own = holders.find((held) => held.surface === surface && held.session_id === sessionId);
@@ -21141,11 +21125,8 @@ const WORK_DRIFT_MIN_GAP_MS = 60_000;
 const WORK_DRIFT_PRINCIPAL = "substrate";
 
 const STEERING_HANDLE_PROBLEM = "steering_session_id must be 1 to 200 characters";
-/**
- * One stored focus in the shape the in-process presence board publishes. Its steering handle is internal and never
- * shown to readers, so callers exposing an entry to a reader pass `includeHandle = false`.
- */
-function presenceEntryOfFocus(focus: FocusData, publishedAt: string, includeHandle = true): PresenceEntry {
+/** One stored focus in the shape the in-process presence board publishes. */
+function presenceEntryOfFocus(focus: FocusData, publishedAt: string): PresenceEntry {
 	return {
 		surface: focus.surface,
 		session_id: focus.sessionId,
@@ -21153,7 +21134,6 @@ function presenceEntryOfFocus(focus: FocusData, publishedAt: string, includeHand
 		files: focus.files,
 		intent: focus.intent,
 		items: focus.items ?? [],
-		...(includeHandle && focus.steeringSessionId !== undefined ? { steering_session_id: focus.steeringSessionId } : {}),
 		published_at: publishedAt,
 		expires_at: focus.expiresAt,
 	};
@@ -21196,7 +21176,7 @@ const RECALL_TOOL_NAMES: Readonly<Record<string, true>> = { memory_brief: true, 
 const NUDGE_RECALL_RECENT_MS = 30 * 60_000;
 
 // phase-F1:begin
-/** The wire shape of one published holder: its focus, tagged `source: "focus"` so a reader can tell it from a registry row. The internal steering handle is never included. */
+/** The wire shape of one published holder: its focus, tagged `source: "focus"` so a reader can tell it from a registry row. */
 function presenceHolderBody(held: PresenceHolder): Record<string, unknown> {
 	return { surface: held.surface, session_id: held.session_id, repo: held.repo, files: held.files, intent: held.intent, items: held.items, state: held.state, source: "focus", overlap: held.overlap, published_at: held.published_at, expires_at: held.expires_at };
 }

@@ -16,4 +16,3 @@ GRANT SELECT ON substrate_warehouse.wh_v_error_burn TO ROLE superset_reader;
 GRANT SELECT ON substrate_warehouse.wh_v_graph_progress TO ROLE superset_reader;
 GRANT SELECT ON substrate_warehouse.wh_v_sync_dlq_trend TO ROLE superset_reader;
 GRANT SELECT ON substrate_warehouse.wh_v_sync_lag TO ROLE superset_reader;
-GRANT SELECT ON substrate_warehouse.wh_v_tool_calls_daily TO ROLE superset_reader;

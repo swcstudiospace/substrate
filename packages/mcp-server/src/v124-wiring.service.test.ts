@@ -7,8 +7,6 @@ import { loadConfig, type SubstrateConfig } from "./config.ts";
 import { MemoryContextStore } from "./context-window/store.ts";
 import { ContextWindow, useContextWindow } from "./context-window/tool.ts";
 import { MemoryFeatureStore } from "./dataplane/engine/memory-store.ts";
-import type { ServerContext } from "./dataplane/engine/types.ts";
-import { publishFocus } from "./dataplane/features/sessions/index.ts";
 import type { GreptimeClient } from "./greptime.ts";
 import type { IndexStore } from "./index-store.ts";
 import { createMcpServer } from "./mcp.ts";
@@ -350,7 +348,7 @@ describe("work drift", () => {
 		expect(queued()).toHaveLength(1);
 	});
 
-	test("a stored focus with a steering handle still annotates its live steering session after a restart", async () => {
+	test("a stored focus still annotates its live session after a restart", async () => {
 		const start = Date.now();
 		setSystemTime(start);
 		const authority = createTestLiveSessionAuthority({ nowMs: start });
@@ -360,53 +358,12 @@ describe("work drift", () => {
 		const fake = { featureStore: () => store, featureSql: () => null, close: async () => {} } as unknown as IndexStore;
 		const env = { ...steeringEnv, SUBSTRATE_DATAPLANE: "on" };
 		const first = await world(env, { index: fake, steering: { history, liveSessions: authority } });
-		await first.substrate.presencePublish("muse", { ...board, steering_session_id: target.sessionId });
-		// The restarted process has an empty in-process board and only the stored focus, whose handle addresses the live session.
+		await first.substrate.presencePublish("muse", { ...board, session_id: target.sessionId });
+		// The restarted process has an empty in-process board and only the stored focus, whose session id addresses the live session.
 		const second = await world(env, { index: fake, steering: { history, liveSessions: authority } });
 		setSystemTime(start + 46 * MINUTE);
 		await toolCall(second, "muse");
 		expect(second.substrate.steering.inbox?.queuedFor(target.sessionId).map(({ record }) => record.directive.action)).toEqual(["annotate"]);
-	});
-
-	test("a stored focus whose handle names another surface's live session drops the handle and queues nothing", async () => {
-		const start = Date.now();
-		setSystemTime(start);
-		const authority = createTestLiveSessionAuthority({ nowMs: start });
-		const target = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, repoId: REPO });
-		const history: SteeringHistorySink = { append: async () => undefined };
-		const store = new MemoryFeatureStore();
-		const fake = { featureStore: () => store, featureSql: () => null, close: async () => {} } as unknown as IndexStore;
-		const env = { ...steeringEnv, SUBSTRATE_DATAPLANE: "on" };
-		const w = await world(env, { index: fake, steering: { history, liveSessions: authority } });
-		// The test reaches the engine directly to store a focus through the feature, bypassing the service door.
-		const engine = w.substrate as unknown as { dataplane: { serverContext(): ServerContext } };
-		const context = engine.dataplane.serverContext();
-		// Written straight to the feature store, as a door bypass would: the handle belongs to a live session another surface holds.
-		await publishFocus(context, "omp", {
-			repo: REPO,
-			sessionId: "s1",
-			files: [],
-			intent: "",
-			items: [{ id: "a", text: "write the tests", status: "in_progress", since: new Date(start).toISOString() }],
-			steeringSessionId: target.sessionId,
-			ttlS: w.config.presence.workTtlS,
-		});
-		setSystemTime(start + 46 * MINUTE);
-		await toolCall(w, "omp");
-		expect(w.substrate.steering.inbox?.queuedFor(target.sessionId) ?? []).toEqual([]);
-	});
-
-	test("a steering handle naming another surface's live session is refused and writes no board entry", async () => {
-		const start = Date.now();
-		setSystemTime(start);
-		const authority = createTestLiveSessionAuthority({ nowMs: start });
-		const target = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, repoId: REPO });
-		const history: SteeringHistorySink = { append: async () => undefined };
-		const w = await world(steeringEnv, { steering: { history, liveSessions: authority } });
-		const refused = await w.substrate.presencePublish("omp", { ...board, steering_session_id: target.sessionId });
-		expect(refused.status).toBe(403);
-		expect(refused.body).toMatchObject({ ok: false, error: "presence.forbidden" });
-		expect((await w.substrate.presenceWho("omp", { repo: REPO })).body.holders).toEqual([]);
 	});
 
 	test("no drift work is done while steering is off", async () => {

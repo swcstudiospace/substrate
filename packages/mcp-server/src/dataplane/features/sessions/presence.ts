@@ -22,8 +22,6 @@ export interface FocusData {
 	readonly intent: string;
 	/** Absent on records stored before work items. */
 	readonly items?: readonly PresenceItem[];
-	/** The publisher's live-steering handle, when its session id is a host id. Never shown to readers. */
-	readonly steeringSessionId?: string;
 	readonly expiresAt: string;
 }
 
@@ -34,7 +32,6 @@ const focusFields = {
 		.array(z.strictObject({ id: z.string().min(1).max(PRESENCE_MAX_ITEM_ID), text: z.string().max(PRESENCE_MAX_ITEM_TEXT), status: z.enum(["pending", "in_progress", "completed", "blocked"]), since: z.iso.datetime() }))
 		.max(PRESENCE_MAX_ITEMS)
 		.optional(),
-	steering_session_id: z.string().min(1).max(200).optional(),
 	ttl_s: z.number().int().min(30).max(86_400).optional(),
 };
 const FocusInput = z.strictObject({ session_id: SessionId, repo: RepoName, ...focusFields, surface: SurfaceName.optional() });
@@ -67,10 +64,6 @@ const focus = feature<FocusData>({
 			files: context.input.files,
 			intent: context.input.intent,
 			items: context.input.items ?? [],
-			// The service door verifies this handle belongs to the caller's surface before publishing focus.
-			...(context.input.steering_session_id === undefined
-				? {}
-				: { steeringSessionId: context.input.steering_session_id }),
 			expiresAt: focusExpiry(context, context.input.ttl_s),
 		}),
 	}),
@@ -98,18 +91,7 @@ const focus = feature<FocusData>({
 			input: RepublishInput,
 			event: "sessions.focus.published",
 			guard: own,
-			data: (context) => ({
-				surface: context.record.data.surface,
-				sessionId: context.record.data.sessionId,
-				repo: context.record.data.repo,
-				files: context.input.files,
-				intent: context.input.intent,
-				items: context.input.items ?? [],
-				...(context.input.steering_session_id === undefined
-					? {}
-					: { steeringSessionId: context.input.steering_session_id }),
-				expiresAt: focusExpiry(context, context.input.ttl_s),
-			}),
+			data: (context) => ({ ...context.record.data, files: context.input.files, intent: context.input.intent, items: context.input.items ?? [], expiresAt: focusExpiry(context, context.input.ttl_s) }),
 		}),
 	},
 	sweep: {
@@ -128,7 +110,6 @@ export interface FocusPublication {
 	readonly files: readonly string[];
 	readonly intent: string;
 	readonly items?: readonly PresenceItem[];
-	readonly steeringSessionId?: string;
 	readonly ttlS: number;
 }
 
@@ -144,7 +125,6 @@ export async function publishFocus(context: ServerContext, surface: Surface, pub
 		intent: redact(publication.intent),
 		// Redaction can lengthen a text past its bound, which would refuse the whole focus.
 		items: (publication.items ?? []).map((item) => ({ ...item, text: redact(item.text).slice(0, PRESENCE_MAX_ITEM_TEXT) })),
-		...(publication.steeringSessionId === undefined ? {} : { steering_session_id: publication.steeringSessionId }),
 		ttl_s: publication.ttlS,
 	};
 	try {
