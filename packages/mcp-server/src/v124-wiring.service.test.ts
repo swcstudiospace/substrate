@@ -348,6 +348,24 @@ describe("work drift", () => {
 		expect(queued()).toHaveLength(1);
 	});
 
+	test("a stored focus still annotates its live session after a restart", async () => {
+		const start = Date.now();
+		setSystemTime(start);
+		const authority = createTestLiveSessionAuthority({ nowMs: start });
+		const target = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, repoId: REPO });
+		const history: SteeringHistorySink = { append: async () => undefined };
+		const store = new MemoryFeatureStore();
+		const fake = { featureStore: () => store, featureSql: () => null, close: async () => {} } as unknown as IndexStore;
+		const env = { ...steeringEnv, SUBSTRATE_DATAPLANE: "on" };
+		const first = await world(env, { index: fake, steering: { history, liveSessions: authority } });
+		await first.substrate.presencePublish("muse", { ...board, session_id: target.sessionId });
+		// The restarted process has an empty in-process board and only the stored focus, whose session id addresses the live session.
+		const second = await world(env, { index: fake, steering: { history, liveSessions: authority } });
+		setSystemTime(start + 46 * MINUTE);
+		await toolCall(second, "muse");
+		expect(second.substrate.steering.inbox?.queuedFor(target.sessionId).map(({ record }) => record.directive.action)).toEqual(["annotate"]);
+	});
+
 	test("no drift work is done while steering is off", async () => {
 		const start = Date.now();
 		setSystemTime(start);

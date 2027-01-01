@@ -1,8 +1,8 @@
 /**
  * The data mesh registry (ADR 0037): every domain's data product, the event currents it publishes and the warehouse views,
- * Superset datasets and telemetry topics that serve it. It is the machine-checked half of `docs/data-mesh/README.md`:
- * `products.test.ts` fails when a fabric subject, a warehouse view, a Superset dataset or a `fabric-telemetry.` topic has no
- * owning product, so none of these joins the mesh unowned.
+ * Superset datasets, dashboards and telemetry topics that serve it. It is the machine-checked half of `docs/data-mesh/README.md`:
+ * `products.test.ts` fails when a fabric subject, a warehouse view, a Superset dataset, a Superset dashboard or a
+ * `fabric-telemetry.` topic has no owning product, so none of these joins the mesh unowned.
  *
  * Among subjects and views, a name ending in `.` or `_` is a family: a new one inside it needs no edit here. Any other name
  * is one subject (and its `.` descendants) or exactly one view. The longest match wins. Datasets and topics are always exact
@@ -30,6 +30,8 @@ export interface DataProduct {
 	views: readonly string[];
 	/** Superset datasets it serves from outside the warehouse, by table name. */
 	datasets: readonly string[];
+	/** Superset dashboards it owns, by slug. */
+	dashboards: readonly string[];
 	/** Redpanda telemetry topics that carry its facts. */
 	topics: readonly string[];
 }
@@ -43,6 +45,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		currents: ["ledger.", "alert.anchor.", "alert.ledger", "alert.audit."],
 		views: ["wh_v_ledger_chain", "wh_v_anchor_", "wh_v_error_burn"],
 		datasets: [],
+		dashboards: ["ledger"],
 		topics: [],
 	},
 	{
@@ -53,6 +56,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		currents: ["lease.", "gpc."],
 		views: ["wh_v_graph_", "wh_v_lease_", "wh_v_loop_", "wh_v_swarm_", "wh_v_handoff_"],
 		datasets: [],
+		dashboards: [],
 		topics: [],
 	},
 	{
@@ -63,6 +67,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		currents: ["steering."],
 		views: ["wh_v_steering"],
 		datasets: [],
+		dashboards: [],
 		topics: [],
 	},
 	{
@@ -73,6 +78,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		currents: ["recall.", "telemetry.", "learn.", "alert.recall", "alert.consolidation."],
 		views: ["wh_v_memory_", "wh_v_recall_", "wh_v_contradictions", "wh_v_hindsight_", "wh_v_corpus_", "wh_v_docs_"],
 		datasets: ["memory_recall_events", "memory_plane_spans"],
+		dashboards: ["memory-fabric", "recall-latency"],
 		topics: ["fabric-telemetry.recall"],
 	},
 	{
@@ -83,6 +89,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		currents: ["anda."],
 		views: ["wh_v_anda_"],
 		datasets: [],
+		dashboards: [],
 		topics: [],
 	},
 	{
@@ -93,6 +100,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		currents: [],
 		views: ["wh_v_tool_calls_", "wh_v_resource_"],
 		datasets: ["memory_tool_events"],
+		dashboards: [],
 		topics: ["fabric-telemetry.tool"],
 	},
 	{
@@ -103,6 +111,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		currents: ["dlq.", "view.", "alert.consumer.", "alert.sequence.", "alert.superset.", "alert.anomaly"],
 		views: ["wh_v_sync_"],
 		datasets: [],
+		dashboards: ["fabric-health"],
 		topics: [],
 	},
 ];
@@ -133,3 +142,7 @@ export const productOfSubject = (subject: string): DataProduct | null =>
 
 /** The product a warehouse view serves, or null when the mesh has no owner for it. */
 export const productOfView = (view: string): DataProduct | null => ownerBy(view, (product) => product.views, null);
+
+/** The product that owns a Superset dashboard, by slug, or null when the mesh has no owner for it. */
+export const productOfDashboard = (slug: string): DataProduct | null =>
+	DATA_PRODUCTS.find((product) => product.dashboards.includes(slug)) ?? null;
