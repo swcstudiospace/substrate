@@ -41,8 +41,8 @@ export class Analytics {
 		private readonly onDriftAlert: (state: DriftState) => void = () => {},
 	) {
 		this.drift = settings.embeddingDrift ? new EmbeddingDriftDetector() : null;
-		// One full sink round fits in the buffer: maxRows = SINK_BATCH and maxBuffered = 5 rounds, instead of BatchInserter's 500/5000 defaults.
-		this.inserter = settings.telemetrySink && redpanda !== null && clickhouse !== null ? new BatchInserter({ plane: clickhouse, maxRows: SINK_BATCH, maxBuffered: SINK_BATCH * 5 }) : null;
+		// A sink round can poll both feeds; allow up to two sink batches before a flush and five batches buffered, above BatchInserter's 500/5000 defaults.
+		this.inserter = settings.telemetrySink && redpanda !== null && clickhouse !== null ? new BatchInserter({ plane: clickhouse, maxRows: SINK_BATCH * 2, maxBuffered: SINK_BATCH * 5 }) : null;
 		this.sink = this.inserter !== null && redpanda !== null ? createTelemetrySink({ redpanda, inserter: this.inserter, ...(settings.toolTelemetry ? { feeds: [TOOL_SINK_FEED] } : {}), onCaughtUp: () => { this.sinkFreshAtMs = Date.now(); } }) : null;
 	}
 

@@ -14077,7 +14077,7 @@ export class Substrate {
 				holders.push(presenceHolderBody(held));
 			}
 		}
-		// CF-SESSIONS-04: stored focus survives a restart of this process, which the board does not.
+		// CF-SESSIONS-04: stored focus (TTL-bounded, read per surface) survives a restart of this process, which the board does not.
 		let focusDegraded = false;
 		if (sessionsRun(this.dataplane) && (repos === null || repos.length > 0)) {
 			const stored = await focusHolders(this.dataplane.serverContext(), { repo, repos });
@@ -14150,9 +14150,10 @@ export class Substrate {
 	/** Each due finding of `surface` is queued as an `annotate` for its session, and only a queued one counts as steered. */
 	private async queueWorkDrift(surface: string, state: { memory: WorkDriftMemory }, nowMs: number): Promise<void> {
 		const previous = state.memory;
-		const boardEntries: readonly PresenceEntry[] = this.presenceBoardOf().who({}).filter((entry) => entry.surface === surface);
+		const board = this.presenceBoardOf();
+		const boardEntries: readonly PresenceEntry[] = board.who({}).filter((entry) => entry.surface === surface);
 		let entries: readonly PresenceEntry[] = boardEntries;
-		// CF-SESSIONS-04: stored focus survives a restart of this process, which the board does not.
+		// CF-SESSIONS-04: stored focus (TTL-bounded, read per surface) survives a restart of this process, which the board does not.
 		if (sessionsRun(this.dataplane)) {
 			const context = this.dataplane.serverContext();
 			entries = await mergeFocusHolders(
@@ -14163,11 +14164,16 @@ export class Substrate {
 		}
 		const { findings, memory } = evaluateWorkDrift(entries, nowMs, this.config.workDrift, previous);
 		const unqueued = new Set(findings);
-		try {
+		try { // one failing live lookup skips only its finding; other findings still queue
 			for (const finding of findings) {
-				// A publisher names its own session id or handle, so the directive goes only to a live session that surface really holds.
+				// A publisher names its own session id or handle; the directive goes only to a live session that surface really holds (a failed lookup skips just this finding).
 				const targetId = finding.steering_session_id ?? finding.session_id;
-				const target = await this.liveBoundary.liveSessionIn(finding.repo, targetId);
+				let target: { surface: string } | null;
+				try {
+					target = await this.liveBoundary.liveSessionIn(finding.repo, targetId);
+				} catch {
+					continue;
+				}
 				// Stored focus rows are written only by their own surface (CF-SESSIONS-04 guard `own`); deliver only to a live session of that surface.
 				if (target === null || target.surface !== finding.surface) continue;
 				const result = await enqueueAgentMessage(this.steering, WORK_DRIFT_PRINCIPAL, { target_session_id: targetId, action: "annotate", body: finding.directive });
@@ -14258,7 +14264,7 @@ export class Substrate {
 		const board = this.config.presence.enabled ? this.presenceBoardOf() : null;
 		const boardHolders: readonly PresenceHolder[] = board?.who({ repo }) ?? [];
 		let holders: readonly NudgeHolder[] = boardHolders;
-		// CF-SESSIONS-04: stored focus survives a restart of this process, which the board does not.
+		// CF-SESSIONS-04: stored focus (TTL-bounded, read per surface) survives a restart of this process, which the board does not.
 		if (board !== null && sessionsRun(this.dataplane)) {
 			const context = this.dataplane.serverContext();
 			holders = await mergeFocusHolders(
@@ -21158,11 +21164,21 @@ async function mergeFocusHolders(
 		return merged;
 	}
 	for (const focus of stored.holders) {
-		if (!accept(focus)) continue;
+		let accepted: boolean;
+		try {
+			accepted = accept(focus);
+		} catch {
+			continue;
+		}
+		if (!accepted) continue;
 		const key = `${focus.surface}\u0000${focus.sessionId}\u0000${focus.repo}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
-		merged.push(map(focus));
+		try {
+			merged.push(map(focus));
+		} catch {
+			// One bad stored row is skipped; the board and the other rows still serve.
+		}
 	}
 	return merged;
 }

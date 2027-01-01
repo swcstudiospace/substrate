@@ -19,7 +19,7 @@ function datasetNames(database: string): string[] {
 	return readdirSync(directory).map((file) => /^table_name:\s*(\S+)/m.exec(readFileSync(join(directory, file), "utf8"))?.[1] ?? file);
 }
 
-/** The slugs of the Superset dashboard assets. */
+/** The slugs of the Superset dashboard assets; the owner test asserts the directory exists. */
 function dashboardSlugs(): string[] {
 	if (!existsSync(DASHBOARDS)) return [];
 	return readdirSync(DASHBOARDS)
@@ -68,6 +68,7 @@ describe("data products", () => {
 
 	// Equal as sorted lists: an unowned slug, a second owner, a duplicate name and an entry nothing backs all fail.
 	test("every Superset dashboard has exactly one owner", () => {
+		expect(existsSync(DASHBOARDS), "infra/superset/assets/dashboards must exist").toBe(true);
 		const names = dashboardSlugs();
 		expect(names.length).toBeGreaterThan(0);
 		expect(new Set(names).size).toBe(names.length);
