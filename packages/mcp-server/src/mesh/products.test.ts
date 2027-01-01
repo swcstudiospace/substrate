@@ -21,6 +21,7 @@ function datasetNames(database: string): string[] {
 
 /** The slugs of the Superset dashboard assets. */
 function dashboardSlugs(): string[] {
+	if (!existsSync(DASHBOARDS)) return [];
 	return readdirSync(DASHBOARDS)
 		.filter((file) => file.endsWith(".yaml"))
 		.map((file) => {

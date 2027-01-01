@@ -14159,11 +14159,6 @@ export class Substrate {
 				boardEntries,
 				() => focusHolders(context, { repo: null, repos: null }),
 				(focus) => focus.surface === surface,
-				// Only a stored focus whose session is live for that same surface can receive drift steering.
-				async (focus) => {
-					const live = await this.liveBoundary.liveSessionIn(focus.repo, focus.sessionId);
-					return live !== null && live.surface === focus.surface ? presenceEntryOfFocus(focus, "") : null;
-				},
 			);
 		}
 		const { findings, memory } = evaluateWorkDrift(entries, nowMs, this.config.workDrift, previous);
@@ -14173,7 +14168,8 @@ export class Substrate {
 				// A publisher names its own session id or handle, so the directive goes only to a live session that surface really holds.
 				const targetId = finding.steering_session_id ?? finding.session_id;
 				const target = await this.liveBoundary.liveSessionIn(finding.repo, targetId);
-				if (target?.surface !== finding.surface) continue;
+				// Stored focus rows are written only by their own surface (CF-SESSIONS-04 guard `own`); deliver only to a live session of that surface.
+				if (target === null || target.surface !== finding.surface) continue;
 				const result = await enqueueAgentMessage(this.steering, WORK_DRIFT_PRINCIPAL, { target_session_id: targetId, action: "annotate", body: finding.directive });
 				if (result.status === "queued") unqueued.delete(finding);
 				else if (!this.workDriftRefusalLogged) {
@@ -21151,7 +21147,7 @@ async function mergeFocusHolders(
 	board: readonly PresenceEntry[],
 	read: () => Promise<{ holders: readonly FocusData[] }>,
 	accept: (focus: FocusData) => boolean,
-	map: (focus: FocusData) => Promise<PresenceEntry | null> | PresenceEntry | null = (focus) => presenceEntryOfFocus(focus, ""),
+	map: (focus: FocusData) => PresenceEntry = (focus) => presenceEntryOfFocus(focus, ""),
 ): Promise<PresenceEntry[]> {
 	const seen = new Set(board.map((entry) => `${entry.surface}\u0000${entry.session_id}\u0000${entry.repo}`));
 	const merged: PresenceEntry[] = [...board];
@@ -21166,8 +21162,7 @@ async function mergeFocusHolders(
 		const key = `${focus.surface}\u0000${focus.sessionId}\u0000${focus.repo}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
-		const entry = await map(focus);
-		if (entry !== null) merged.push(entry);
+		merged.push(map(focus));
 	}
 	return merged;
 }

@@ -35,7 +35,8 @@ describe("publish and sink (NF22)", () => {
 		const redpanda = new RedpandaPlane({ mode: "shadow", port: rp, deadlineMs: 50, breaker: { failureThreshold: 99, openMs: 1000 } });
 		const ch = createFakeClickHousePort();
 		const clickhouse = new ClickHousePlane({ mode: chMode, port: ch, deadlineMs: 50, breaker: { failureThreshold: 99, openMs: 1000 } });
-		const inserter = new BatchInserter({ plane: clickhouse });
+		// BatchInserter's default bounds, pinned here so a default change cannot silently break the full-round fit.
+		const inserter = new BatchInserter({ plane: clickhouse, maxRows: 500, maxBuffered: 5000 });
 		return { rp, redpanda, ch, clickhouse, inserter, sink: createTelemetrySink({ redpanda, inserter }) };
 	};
 	test("a published event lands as one row; a redelivery inserts nothing new", async () => {
