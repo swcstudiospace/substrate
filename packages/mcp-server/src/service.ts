@@ -1730,6 +1730,9 @@ function derivedSource(bank: string): RankedSourceName {
 	return /anda|nexus/.test(bank) ? "anda" : "hindsight";
 }
 
+/** What nudge signals read of a holder: the board's entries and a stored focus alike. */
+type NudgeHolder = Pick<PresenceEntry, "surface" | "session_id" | "repo" | "files" | "intent" | "items" | "steering_session_id">;
+
 export class Substrate {
 	readonly index: IndexStore | null;
 	/** Phase 68: the registry store a test injected, `null` for none; undefined builds it from the index on first use (see `worktreeAccess`). */
@@ -4387,6 +4390,9 @@ export class Substrate {
 			this.observer.eventReplay?.({ result: "deduplicated" });
 			return result;
 		}
+		// CDP-158-04: only the server's own receipt of a call it dispatched counts as follow-through;
+		// a caller-emitted `tool.receipt` can be fabricated for its own surface (Muse F-5).
+		if (options.serverReceipt === true && result.stored === true) this.noteServerReceiptFollowThrough(result.event);
 		if (this.serverReceipts !== null && options.serverReceipt !== true && (result.stored || result.buffered === true)) {
 			const capture = inputCapture(input);
 			if (capture !== null) this.serverReceipts.reported(input.surface, capture, input.session_id);
@@ -4429,7 +4435,6 @@ export class Substrate {
 		this.publishHint(event);
 		this.noteAnchorFormation(event);
 		this.noteDataPlane(event);
-		this.noteNudgeFollowThrough(event);
 		this.dataplane?.observe(event);
 		// A held or suppressed row must leave the answers already cached and the briefs already saved.
 		if (changesRecall(event)) void Promise.all([this.cache.bump(RECALL_GENERATION_KEY), this.cache.bump(MEMORY_GENERATION_KEY), this.cache.markForget(forgetMarkTtlS(this.config.briefSnapshotTtlS))]);
@@ -4439,13 +4444,14 @@ export class Substrate {
 		// phase-F21:end
 	}
 
-	/** Nudge follow-through from a stored tool receipt: a call the dispatch hook never saw still counts. */
-	private noteNudgeFollowThrough(event: SubstrateEvent): void {
-		if (this.config.nudges === "off") return;
+	/** Nudge follow-through from the server's own receipt: a call the dispatch hook never saw still counts. Caller-emitted receipts never do. */
+	private noteServerReceiptFollowThrough(event: SubstrateEvent): void {
+		if (this.config.nudges === "off" || isGuestSurface(event.surface)) return;
 		const capture = captureOf(event);
-		if (capture === null || capture.outcome === "denied") return;
+		if (capture === null || capture.outcome !== "ok") return;
 		const parsed = Date.parse(event.ts);
-		this.observeToolCall(event.surface, ownToolName(memberForTool(capture.tool), capture.tool), Number.isFinite(parsed) ? parsed : Date.now());
+		if (!Number.isFinite(parsed)) return;
+		this.observeToolCall(event.surface, ownToolName(memberForTool(capture.tool), capture.tool), parsed);
 	}
 
 	/** Reports a non-SQL dataset this server writes (CF-SUBSTRATE-01). */
@@ -14239,20 +14245,24 @@ export class Substrate {
 	private async nudgeSignals(surface: Surface, sessionId: string, repo: string, steeringSessionId: string | undefined): Promise<NudgeSignals> {
 		const now = Date.now();
 		const board = this.config.presence.enabled ? this.presenceBoardOf() : null;
-		const boardHolders = board?.who({ repo }) ?? [];
-		let holders: readonly PresenceEntry[] = boardHolders;
+		const boardHolders: readonly PresenceHolder[] = board?.who({ repo }) ?? [];
+		let holders: readonly NudgeHolder[] = boardHolders;
 		// CF-SESSIONS-04: stored focus survives a restart of this process, which the board does not.
 		if (board !== null && sessionsRun(this.dataplane)) {
-			const seen = new Set(boardHolders.map((held) => `${held.surface}\u0000${held.session_id}`));
-			const stored = await focusHolders(this.dataplane.serverContext(), { repo, repos: null });
-			const merged: PresenceEntry[] = [...boardHolders];
-			for (const focus of stored.holders) {
-				const key = `${focus.surface}\u0000${focus.sessionId}`;
-				if (seen.has(key)) continue;
-				seen.add(key);
-				merged.push({ surface: focus.surface, session_id: focus.sessionId, repo: focus.repo, files: focus.files, intent: focus.intent, items: focus.items ?? [], published_at: "", expires_at: focus.expiresAt });
+			try {
+				const seen = new Set(boardHolders.map((held) => `${held.surface}\u0000${held.session_id}\u0000${held.repo}`));
+				const stored = await focusHolders(this.dataplane.serverContext(), { repo, repos: null });
+				const merged: NudgeHolder[] = [...boardHolders];
+				for (const focus of stored.holders) {
+					const key = `${focus.surface}\u0000${focus.sessionId}\u0000${focus.repo}`;
+					if (seen.has(key)) continue;
+					seen.add(key);
+					merged.push({ surface: focus.surface, session_id: focus.sessionId, repo: focus.repo, files: focus.files, intent: focus.intent, items: focus.items ?? [] });
+				}
+				holders = merged;
+			} catch {
+				// The durable read only enriches the board: when it fails or is degraded, the board's holders alone.
 			}
-			holders = merged;
 		}
 		const own = holders.find((held) => held.surface === surface && held.session_id === sessionId);
 		const goal = own === undefined || own.intent === "" ? undefined : own.intent;

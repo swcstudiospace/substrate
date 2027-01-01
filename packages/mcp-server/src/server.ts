@@ -1001,9 +1001,10 @@ export function createHttpServer(
 		if (substrate.serverReceipts && surface !== null && !isGuestSurface(surface) && req.headers[REPORT_HEADER] === undefined && req.headers["x-substrate-replay"] === undefined) {
 			restReceipts.set(res, substrate.serverReceipts);
 		}
-		// v1.24: a served REST call counts as a tool call for nudge follow-through, under the route's mapped
-		// operation (`/brief` -> `memory_brief`, etc.) so it matches the nudge's tool name. A 401/403 is a
-		// refusal, not a served call; guests and unmapped `rest:/...` routes have no nudge tool.
+		// v1.24: a served REST call counts as a tool call for nudge follow-through, using the route's mapped
+		// operation (`/brief` -> `memory_brief`, etc.) so it matches the nudge's tool name. Only a success
+		// response counts: a refusal or validation failure (400/401/403/404/405/500, ...) is not a served call;
+		// guests and unmapped `rest:/...` routes have no nudge tool.
 		if (
 			surface !== null &&
 			!isGuestSurface(surface) &&
@@ -1013,7 +1014,7 @@ export function createHttpServer(
 			req.method !== "OPTIONS"
 		) {
 			res.once("finish", () => {
-				if (res.statusCode === 401 || res.statusCode === 403) return;
+				if (res.statusCode < 200 || res.statusCode >= 300) return;
 				substrate.observeToolCall(surface, fabricOperation);
 			});
 		}

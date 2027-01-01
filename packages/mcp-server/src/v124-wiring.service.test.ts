@@ -8,6 +8,7 @@ import { MemoryContextStore } from "./context-window/store.ts";
 import { ContextWindow, useContextWindow } from "./context-window/tool.ts";
 import { MemoryFeatureStore } from "./dataplane/engine/memory-store.ts";
 import type { GreptimeClient } from "./greptime.ts";
+import type { IndexStore } from "./index-store.ts";
 import { createMcpServer } from "./mcp.ts";
 import { createObservability, type Observability } from "./observe.ts";
 import { createTestLiveSessionAuthority, issueLiveSession } from "./planning/live-session.test-support.ts";
@@ -70,15 +71,15 @@ async function http(w: World) {
 		await closed.promise;
 	});
 	const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-		return async (path: string, body: unknown, token: string | null = OMP_TOKEN) => {
-			const reply = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(token === null ? {} : { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body), signal: AbortSignal.timeout(4_000) });
-			const text = await reply.text();
-			try {
-				return { status: reply.status, body: JSON.parse(text) as Record<string, unknown> };
-			} catch {
-				return { status: reply.status, body: { text } };
-			}
-		};
+	return async (path: string, body: unknown, token: string | null = OMP_TOKEN) => {
+		const reply = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(token === null ? {} : { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body), signal: AbortSignal.timeout(4_000) });
+		const text = await reply.text();
+		try {
+			return { status: reply.status, body: JSON.parse(text) as Record<string, unknown> };
+		} catch {
+			return { status: reply.status, body: { text } };
+		}
+	};
 }
 
 const board = { repo: REPO, session_id: "s1", items: [{ id: "a", text: "write the tests", status: "in_progress" }] };
@@ -198,13 +199,13 @@ describe("next_action", () => {
 	});
 
 	test("a stored focus answers next_action after a restart", async () => {
-		const store = new MemoryFeatureStore();
-		const fake = { featureStore: () => store, featureSql: () => null, close: async () => {} };
-		const env = { SUBSTRATE_NUDGES: "on", SUBSTRATE_PRESENCE: "on", SUBSTRATE_DATAPLANE: "on" };
-			const first = await world(env, { index: fake as never, steering: { history: null, liveSessions: null } });
-			await first.substrate.presencePublish("omp", { ...board, files: ["src/a.ts"], intent: "refactor the parser" });
-			const second = await world(env, { index: fake as never, steering: { history: null, liveSessions: null } });
 		closers.push(() => setSystemTime());
+		const store = new MemoryFeatureStore();
+		const fake = { featureStore: () => store, featureSql: () => null, close: async () => {} } as unknown as IndexStore;
+		const env = { SUBSTRATE_NUDGES: "on", SUBSTRATE_PRESENCE: "on", SUBSTRATE_DATAPLANE: "on" };
+		const first = await world(env, { index: fake, steering: { history: null, liveSessions: null } });
+		await first.substrate.presencePublish("omp", { ...board, files: ["src/a.ts"], intent: "refactor the parser" });
+		const second = await world(env, { index: fake, steering: { history: null, liveSessions: null } });
 		setSystemTime(new Date(Date.now() + second.config.workDrift.stallMs + 1000));
 		const nudges = (await second.substrate.nextAction("omp", { session_id: "s1", repo: REPO })).body.nudges as Array<{
 			tool: string;
@@ -216,8 +217,8 @@ describe("next_action", () => {
 		);
 	});
 
-	test("a stored tool receipt follows a delivered nudge", async () => {
-		const w = await world({ SUBSTRATE_NUDGES: "on" });
+	test("a server receipt follows a delivered nudge; a caller-emitted receipt does not", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on", SUBSTRATE_TOOL_RECEIPTS: "on" });
 		const call = await mcp(w.substrate, "omp");
 		const nudges = async () => ((await call("next_action", { session_id: "s1", repo: REPO })).body.nudges as Array<{ tool: string }>).map((n) => n.tool);
 		expect(await nudges()).toEqual(["memory_brief"]);
@@ -239,6 +240,10 @@ describe("next_action", () => {
 			},
 		};
 		expect((await w.substrate.emit(receipt)).stored).toBe(true);
+		expect(observed).not.toHaveBeenCalled();
+		expect(await nudges()).toEqual(["memory_brief"]);
+		w.substrate.serverReceipts?.offer({ surface: "omp", call: { id: null, tool: "memory_brief", args: {} }, outcome: "ok", startedAt: Date.now(), durationMs: 1 });
+		await w.substrate.serverReceipts?.flush();
 		expect(observed).toHaveBeenCalledWith({ tool: "memory_brief", outcome: "followed", mode: "on" });
 		expect(await nudges()).toEqual([]);
 	});
@@ -248,6 +253,8 @@ describe("next_action", () => {
 		const call = await mcp(w.substrate, "omp");
 		const post = await http(w);
 		const nudges = async () => ((await call("next_action", { session_id: "s1", repo: REPO })).body.nudges as Array<{ tool: string }>).map((n) => n.tool);
+		expect(await nudges()).toEqual(["memory_brief"]);
+		expect((await post("/brief", { repo: REPO, session_id: "s1", profile: "not-a-profile" })).status).toBe(400);
 		expect(await nudges()).toEqual(["memory_brief"]);
 		expect((await post("/brief", { repo: REPO, session_id: "s1" })).status).toBe(200);
 		expect(await nudges()).toEqual([]);
