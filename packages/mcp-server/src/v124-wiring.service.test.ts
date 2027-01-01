@@ -366,6 +366,19 @@ describe("work drift", () => {
 		expect(second.substrate.steering.inbox?.queuedFor(target.sessionId).map(({ record }) => record.directive.action)).toEqual(["annotate"]);
 	});
 
+	test("a steering handle naming another surface's live session is refused and writes no board entry", async () => {
+		const start = Date.now();
+		setSystemTime(start);
+		const authority = createTestLiveSessionAuthority({ nowMs: start });
+		const target = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, repoId: REPO });
+		const history: SteeringHistorySink = { append: async () => undefined };
+		const w = await world(steeringEnv, { steering: { history, liveSessions: authority } });
+		const refused = await w.substrate.presencePublish("omp", { ...board, steering_session_id: target.sessionId });
+		expect(refused.status).toBe(403);
+		expect(refused.body).toMatchObject({ ok: false, error: "presence.forbidden" });
+		expect((await w.substrate.presenceWho("omp", { repo: REPO })).body.holders).toEqual([]);
+	});
+
 	test("no drift work is done while steering is off", async () => {
 		const start = Date.now();
 		setSystemTime(start);

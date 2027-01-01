@@ -368,7 +368,7 @@ import { cancelSubscription, cancelSubscriptions, insightsRun, loadSubscriptions
 import { sessionNoteLines, sessionsRun, sessionsWindowPlane } from "./dataplane/hooks/sessions.ts";
 import { recordCalibrationSample, seedSubscriptions } from "./dataplane/features/insights/index.ts";
 import type { CacheCounters, DigestEntry, DigestFilter, FabricReport, ObjectiveReading, ObjectiveSample, RollupLayer } from "./dataplane/features/insights/ports.ts";
-import { archiveCapsule, focusHolders, publishFocus, retractFocus, shadowGrantAllows } from "./dataplane/features/sessions/index.ts";
+import { archiveCapsule, focusHolders, publishFocus, retractFocus, shadowGrantAllows, type FocusData } from "./dataplane/features/sessions/index.ts";
 import { FEATURE_MODULES } from "./dataplane/engine/registry.ts";
 import { UnavailableFeatureStore } from "./dataplane/engine/store.ts";
 import { BankSink, type BankSinkCounts } from "./dataplane/bank-sink.ts";
@@ -14036,6 +14036,12 @@ export class Substrate {
 		if (!read.ok) return invalid(read.problem);
 		const handle = readSteeringHandle(input.steering_session_id);
 		if (handle === null) return invalid(STEERING_HANDLE_PROBLEM);
+		if (handle !== undefined) {
+			const live = await this.liveBoundary.liveSessionIn(repo, handle);
+			if (live !== null && live.surface !== callerSurface) {
+				return { status: 403, body: { ok: false, error: "presence.forbidden", problem: "steering_session_id names a live session held by another surface" } };
+			}
+		}
 		const items = read.items.map((item) => ({ ...item, id: redact(item.id).slice(0, PRESENCE_MAX_ITEM_ID), text: redact(item.text).slice(0, PRESENCE_MAX_ITEM_TEXT) }));
 		const ttlS = presenceTtlS(this.config.presence, items);
 		const outcome = board.publish(callerSurface, { repo, session_id: sessionId, files, intent: redact(intentRaw.trim()), items, ...(handle === undefined ? {} : { steering_session_id: handle }) }, ttlS);
@@ -14088,8 +14094,8 @@ export class Substrate {
 				const overlap = wanted.length === 0 ? [] : focus.files.filter((file) => wanted.some((query) => pathsOverlap(file, query)));
 				if (wanted.length > 0 && overlap.length === 0) continue;
 				seen.add(key);
-				const items = focus.items ?? [];
-				holders.push({ ...presenceHolderBody({ surface: focus.surface, session_id: focus.sessionId, repo: focus.repo, files: focus.files, intent: focus.intent, items, state: derivePresenceState(items, Date.now(), this.config.workDrift.stallMs), published_at: "", expires_at: focus.expiresAt, overlap }), published_at: null });
+				const held = presenceEntryOfFocus(focus, "");
+				holders.push({ ...presenceHolderBody({ ...held, state: derivePresenceState(held.items, Date.now(), this.config.workDrift.stallMs), overlap }), published_at: null });
 			}
 		}
 		const registry = await this.sessionRegistrySnapshot({ repo }, callerSurface);
@@ -14150,7 +14156,7 @@ export class Substrate {
 	/** Each due finding of `surface` is queued as an `annotate` for its session, and only a queued one counts as steered. */
 	private async queueWorkDrift(surface: string, state: { memory: WorkDriftMemory }, nowMs: number): Promise<void> {
 		const previous = state.memory;
-		const boardEntries = this.presenceBoardOf().who({}).filter((entry) => entry.surface === surface);
+		const boardEntries: readonly PresenceEntry[] = this.presenceBoardOf().who({}).filter((entry) => entry.surface === surface);
 		let entries: readonly PresenceEntry[] = boardEntries;
 		// CF-SESSIONS-04: stored focus survives a restart of this process, which the board does not.
 		if (sessionsRun(this.dataplane)) {
@@ -14163,17 +14169,7 @@ export class Substrate {
 					const key = `${focus.surface}\u0000${focus.sessionId}\u0000${focus.repo}`;
 					if (seen.has(key)) continue;
 					seen.add(key);
-					merged.push({
-						surface: focus.surface,
-						session_id: focus.sessionId,
-						repo: focus.repo,
-						files: focus.files,
-						intent: focus.intent,
-						items: focus.items ?? [],
-						...(focus.steeringSessionId === undefined ? {} : { steering_session_id: focus.steeringSessionId }),
-						published_at: "",
-						expires_at: focus.expiresAt,
-					});
+					merged.push(presenceEntryOfFocus(focus, ""));
 				}
 				entries = merged;
 			} catch {
@@ -14286,15 +14282,7 @@ export class Substrate {
 					const key = `${focus.surface}\u0000${focus.sessionId}\u0000${focus.repo}`;
 					if (seen.has(key)) continue;
 					seen.add(key);
-					merged.push({
-						surface: focus.surface,
-						session_id: focus.sessionId,
-						repo: focus.repo,
-						files: focus.files,
-						intent: focus.intent,
-						items: focus.items ?? [],
-						...(focus.steeringSessionId === undefined ? {} : { steering_session_id: focus.steeringSessionId }),
-					});
+					merged.push(presenceEntryOfFocus(focus, ""));
 				}
 				holders = merged;
 			} catch {
@@ -21160,6 +21148,20 @@ const WORK_DRIFT_MIN_GAP_MS = 60_000;
 const WORK_DRIFT_PRINCIPAL = "substrate";
 
 const STEERING_HANDLE_PROBLEM = "steering_session_id must be 1 to 200 characters";
+/** One stored focus in the shape the in-process presence board publishes. */
+function presenceEntryOfFocus(focus: FocusData, publishedAt: string): PresenceEntry {
+	return {
+		surface: focus.surface,
+		session_id: focus.sessionId,
+		repo: focus.repo,
+		files: focus.files,
+		intent: focus.intent,
+		items: focus.items ?? [],
+		...(focus.steeringSessionId === undefined ? {} : { steering_session_id: focus.steeringSessionId }),
+		published_at: publishedAt,
+		expires_at: focus.expiresAt,
+	};
+}
 /** The optional live-steering handle of a request: undefined when absent, null when it is not a bounded string. */
 function readSteeringHandle(raw: unknown): string | null | undefined {
 	if (raw === undefined) return undefined;

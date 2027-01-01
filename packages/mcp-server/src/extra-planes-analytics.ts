@@ -6,7 +6,7 @@ import type { AnalyticsSettings } from "./analytics-settings.ts";
 import { EmbeddingDriftDetector, type DriftState } from "./embedding-drift.ts";
 import { BatchInserter, type ClickHousePlane } from "./planes/clickhouse.ts";
 import type { RedpandaPlane } from "./planes/redpanda.ts";
-import { type PublishOutcome, type RecallTelemetryEvent, type SinkTally, createTelemetrySink, publishRecallEvent } from "./recall-telemetry.ts";
+import { type PublishOutcome, type RecallTelemetryEvent, SINK_BATCH, type SinkTally, createTelemetrySink, publishRecallEvent } from "./recall-telemetry.ts";
 import { TOOL_SINK_FEED, type ToolCallReport, buildToolEvent, publishToolEvent } from "./tool-telemetry.ts";
 
 export interface PublishTally {
@@ -41,7 +41,8 @@ export class Analytics {
 		private readonly onDriftAlert: (state: DriftState) => void = () => {},
 	) {
 		this.drift = settings.embeddingDrift ? new EmbeddingDriftDetector() : null;
-		this.inserter = settings.telemetrySink && redpanda !== null && clickhouse !== null ? new BatchInserter({ plane: clickhouse }) : null;
+		// One full sink round fits in the buffer: maxRows = SINK_BATCH and maxBuffered = 5 rounds, instead of BatchInserter's 500/5000 defaults.
+		this.inserter = settings.telemetrySink && redpanda !== null && clickhouse !== null ? new BatchInserter({ plane: clickhouse, maxRows: SINK_BATCH, maxBuffered: SINK_BATCH * 5 }) : null;
 		this.sink = this.inserter !== null && redpanda !== null ? createTelemetrySink({ redpanda, inserter: this.inserter, ...(settings.toolTelemetry ? { feeds: [TOOL_SINK_FEED] } : {}), onCaughtUp: () => { this.sinkFreshAtMs = Date.now(); } }) : null;
 	}
 

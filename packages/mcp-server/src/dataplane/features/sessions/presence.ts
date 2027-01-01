@@ -67,7 +67,10 @@ const focus = feature<FocusData>({
 			files: context.input.files,
 			intent: context.input.intent,
 			items: context.input.items ?? [],
-			...(context.input.steering_session_id === undefined ? {} : { steeringSessionId: context.input.steering_session_id }),
+			// The service door verifies this handle belongs to the caller's surface before publishing focus.
+			...(context.input.steering_session_id === undefined
+				? {}
+				: { steeringSessionId: context.input.steering_session_id }),
 			expiresAt: focusExpiry(context, context.input.ttl_s),
 		}),
 	}),
@@ -102,7 +105,9 @@ const focus = feature<FocusData>({
 				files: context.input.files,
 				intent: context.input.intent,
 				items: context.input.items ?? [],
-				...(context.input.steering_session_id === undefined ? {} : { steeringSessionId: context.input.steering_session_id }),
+				...(context.input.steering_session_id === undefined
+					? {}
+					: { steeringSessionId: context.input.steering_session_id }),
 				expiresAt: focusExpiry(context, context.input.ttl_s),
 			}),
 		}),
