@@ -1001,6 +1001,22 @@ export function createHttpServer(
 		if (substrate.serverReceipts && surface !== null && !isGuestSurface(surface) && req.headers[REPORT_HEADER] === undefined && req.headers["x-substrate-replay"] === undefined) {
 			restReceipts.set(res, substrate.serverReceipts);
 		}
+		// v1.24: a served REST call counts as a tool call for nudge follow-through, under the route's mapped
+		// operation (`/brief` -> `memory_brief`, etc.) so it matches the nudge's tool name. A 401/403 is a
+		// refusal, not a served call; guests and unmapped `rest:/...` routes have no nudge tool.
+		if (
+			surface !== null &&
+			!isGuestSurface(surface) &&
+			fabricOperation !== undefined &&
+			!fabricOperation.startsWith("rest:") &&
+			substrate.config.nudges !== "off" &&
+			req.method !== "OPTIONS"
+		) {
+			res.once("finish", () => {
+				if (res.statusCode === 401 || res.statusCode === 403) return;
+				substrate.observeToolCall(surface, fabricOperation);
+			});
+		}
 		try {
 			if (req.method === "GET" && url.pathname === "/healthz") {
 				// Memoised for `healthzCacheMs` (uplift-2 R1): every collector polls this
