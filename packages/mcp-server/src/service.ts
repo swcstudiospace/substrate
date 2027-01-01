@@ -14159,6 +14159,11 @@ export class Substrate {
 				boardEntries,
 				() => focusHolders(context, { repo: null, repos: null }),
 				(focus) => focus.surface === surface,
+				// Only a stored focus whose session is live for that same surface can receive drift steering.
+				async (focus) => {
+					const live = await this.liveBoundary.liveSessionIn(focus.repo, focus.sessionId);
+					return live !== null && live.surface === focus.surface ? presenceEntryOfFocus(focus, "") : null;
+				},
 			);
 		}
 		const { findings, memory } = evaluateWorkDrift(entries, nowMs, this.config.workDrift, previous);
@@ -21146,7 +21151,7 @@ async function mergeFocusHolders(
 	board: readonly PresenceEntry[],
 	read: () => Promise<{ holders: readonly FocusData[] }>,
 	accept: (focus: FocusData) => boolean,
-	map: (focus: FocusData) => Promise<PresenceEntry> | PresenceEntry = (focus) => presenceEntryOfFocus(focus, ""),
+	map: (focus: FocusData) => Promise<PresenceEntry | null> | PresenceEntry | null = (focus) => presenceEntryOfFocus(focus, ""),
 ): Promise<PresenceEntry[]> {
 	const seen = new Set(board.map((entry) => `${entry.surface}\u0000${entry.session_id}\u0000${entry.repo}`));
 	const merged: PresenceEntry[] = [...board];
@@ -21161,7 +21166,8 @@ async function mergeFocusHolders(
 		const key = `${focus.surface}\u0000${focus.sessionId}\u0000${focus.repo}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
-		merged.push(await map(focus));
+		const entry = await map(focus);
+		if (entry !== null) merged.push(entry);
 	}
 	return merged;
 }

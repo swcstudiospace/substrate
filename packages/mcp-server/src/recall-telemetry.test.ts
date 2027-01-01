@@ -35,7 +35,7 @@ describe("publish and sink (NF22)", () => {
 		const redpanda = new RedpandaPlane({ mode: "shadow", port: rp, deadlineMs: 50, breaker: { failureThreshold: 99, openMs: 1000 } });
 		const ch = createFakeClickHousePort();
 		const clickhouse = new ClickHousePlane({ mode: chMode, port: ch, deadlineMs: 50, breaker: { failureThreshold: 99, openMs: 1000 } });
-		const inserter = new BatchInserter({ plane: clickhouse, maxRows: 1000, maxBuffered: 1000 });
+		const inserter = new BatchInserter({ plane: clickhouse });
 		return { rp, redpanda, ch, clickhouse, inserter, sink: createTelemetrySink({ redpanda, inserter }) };
 	};
 	test("a published event lands as one row; a redelivery inserts nothing new", async () => {
@@ -47,6 +47,14 @@ describe("publish and sink (NF22)", () => {
 		await r.sink.runOnce();
 		expect(r.ch.tables.get(RECALL_EVENTS_TABLE)).toHaveLength(1);
 		expect(r.sink.tally).toMatchObject({ inserted: 1 });
+	});
+	test("a full 1000-record round fits the default BatchInserter buffer", async () => {
+		const r = rig();
+		const base = Date.parse("2026-12-16T10:00:00Z");
+		for (let i = 0; i < 1000; i++) await publishRecallEvent(r.redpanda, ev({ atMs: base + i }));
+		expect(await r.sink.runOnce()).toBe("committed");
+		expect(r.ch.tables.get(RECALL_EVENTS_TABLE)).toHaveLength(1000);
+		expect(r.sink.tally).toMatchObject({ inserted: 1000, failedRounds: 0 });
 	});
 	test("ClickHouse down: nothing is committed and the batch is delivered again once it is back", async () => {
 		const r = rig();
