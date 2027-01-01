@@ -35,7 +35,7 @@ describe("publish and sink (NF22)", () => {
 		const redpanda = new RedpandaPlane({ mode: "shadow", port: rp, deadlineMs: 50, breaker: { failureThreshold: 99, openMs: 1000 } });
 		const ch = createFakeClickHousePort();
 		const clickhouse = new ClickHousePlane({ mode: chMode, port: ch, deadlineMs: 50, breaker: { failureThreshold: 99, openMs: 1000 } });
-		const inserter = new BatchInserter({ plane: clickhouse, maxRows: 100, maxBuffered: 100 });
+		const inserter = new BatchInserter({ plane: clickhouse, maxRows: 1000, maxBuffered: 1000 });
 		return { rp, redpanda, ch, clickhouse, inserter, sink: createTelemetrySink({ redpanda, inserter }) };
 	};
 	test("a published event lands as one row; a redelivery inserts nothing new", async () => {

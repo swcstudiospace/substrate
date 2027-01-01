@@ -1,0 +1,18 @@
+slice_name: "Tool calls and errors per day"
+viz_type: table
+params:
+  viz_type: table
+  query_mode: aggregate
+  groupby:
+    - day
+    - surface
+    - member
+    - tool
+  metrics:
+    - calls
+    - errors
+  row_limit: 1000
+  order_desc: true
+uuid: "4666a813-4ec0-5e62-b759-bf413b821bcb"
+dataset_uuid: "f8109ad8-6b44-595d-8b62-385a2148df4c"
+version: "1.0.0"

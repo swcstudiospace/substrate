@@ -23,6 +23,7 @@ position:
       - ROW-8
       - ROW-9
       - ROW-10
+      - ROW-11
     parents:
       - ROOT_ID
   HEADER_ID:
@@ -268,6 +269,30 @@ position:
       chartId: 10
       uuid: 9bea9671-093a-51a6-b908-30388b6d182e
       sliceName: "Warehouse sync lag by table"
+      width: 12
+      height: 50
+  ROW-11:
+    id: ROW-11
+    type: ROW
+    children:
+      - CHART-11
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-11:
+    id: CHART-11
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-11
+    meta:
+      chartId: 11
+      uuid: 4666a813-4ec0-5e62-b759-bf413b821bcb
+      sliceName: "Tool calls and errors per day"
       width: 12
       height: 50
 metadata:

@@ -14041,7 +14041,7 @@ export class Substrate {
 		const outcome = board.publish(callerSurface, { repo, session_id: sessionId, files, intent: redact(intentRaw.trim()), items, ...(handle === undefined ? {} : { steering_session_id: handle }) }, ttlS);
 		if (!outcome.ok) return { status: 429, body: { ok: false, error: "presence.capacity", reason: outcome.reason, problem: "the presence board is full; retract an entry or wait for one to expire" } };
 		mirror?.publishPresence({ surface: callerSurface, sessionId, repo, files, intent: outcome.entry.intent, ttlS });
-		if (focus !== null) await publishFocus(focus.serverContext(), callerSurface, { repo, sessionId, files, intent: outcome.entry.intent, items: outcome.entry.items, ttlS });
+		if (focus !== null) await publishFocus(focus.serverContext(), callerSurface, { repo, sessionId, files, intent: outcome.entry.intent, items: outcome.entry.items, ...(handle === undefined ? {} : { steeringSessionId: handle }), ttlS });
 		return { status: 200, body: { ok: true, expires_at: outcome.entry.expires_at, published_at: outcome.entry.published_at } };
 	}
 
@@ -14150,7 +14150,36 @@ export class Substrate {
 	/** Each due finding of `surface` is queued as an `annotate` for its session, and only a queued one counts as steered. */
 	private async queueWorkDrift(surface: string, state: { memory: WorkDriftMemory }, nowMs: number): Promise<void> {
 		const previous = state.memory;
-		const entries = this.presenceBoardOf().who({}).filter((entry) => entry.surface === surface);
+		const boardEntries = this.presenceBoardOf().who({}).filter((entry) => entry.surface === surface);
+		let entries: readonly PresenceEntry[] = boardEntries;
+		// CF-SESSIONS-04: stored focus survives a restart of this process, which the board does not.
+		if (sessionsRun(this.dataplane)) {
+			try {
+				const seen = new Set(boardEntries.map((entry) => `${entry.surface}\u0000${entry.session_id}\u0000${entry.repo}`));
+				const stored = await focusHolders(this.dataplane.serverContext(), { repo: null, repos: null });
+				const merged: PresenceEntry[] = [...boardEntries];
+				for (const focus of stored.holders) {
+					if (focus.surface !== surface) continue;
+					const key = `${focus.surface}\u0000${focus.sessionId}\u0000${focus.repo}`;
+					if (seen.has(key)) continue;
+					seen.add(key);
+					merged.push({
+						surface: focus.surface,
+						session_id: focus.sessionId,
+						repo: focus.repo,
+						files: focus.files,
+						intent: focus.intent,
+						items: focus.items ?? [],
+						...(focus.steeringSessionId === undefined ? {} : { steering_session_id: focus.steeringSessionId }),
+						published_at: "",
+						expires_at: focus.expiresAt,
+					});
+				}
+				entries = merged;
+			} catch {
+				// The durable read only enriches the board: when it fails, the board's entries alone.
+			}
+		}
 		const { findings, memory } = evaluateWorkDrift(entries, nowMs, this.config.workDrift, previous);
 		const unqueued = new Set(findings);
 		try {
@@ -14257,7 +14286,15 @@ export class Substrate {
 					const key = `${focus.surface}\u0000${focus.sessionId}\u0000${focus.repo}`;
 					if (seen.has(key)) continue;
 					seen.add(key);
-					merged.push({ surface: focus.surface, session_id: focus.sessionId, repo: focus.repo, files: focus.files, intent: focus.intent, items: focus.items ?? [] });
+					merged.push({
+						surface: focus.surface,
+						session_id: focus.sessionId,
+						repo: focus.repo,
+						files: focus.files,
+						intent: focus.intent,
+						items: focus.items ?? [],
+						...(focus.steeringSessionId === undefined ? {} : { steering_session_id: focus.steeringSessionId }),
+					});
 				}
 				holders = merged;
 			} catch {
