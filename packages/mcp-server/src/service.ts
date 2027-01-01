@@ -14094,7 +14094,7 @@ export class Substrate {
 				const overlap = wanted.length === 0 ? [] : focus.files.filter((file) => wanted.some((query) => pathsOverlap(file, query)));
 				if (wanted.length > 0 && overlap.length === 0) continue;
 				seen.add(key);
-				const held = presenceEntryOfFocus(focus, "");
+				const held = presenceEntryOfFocus(focus, "", false);
 				holders.push({ ...presenceHolderBody({ ...held, state: derivePresenceState(held.items, Date.now(), this.config.workDrift.stallMs), overlap }), published_at: null });
 			}
 		}
@@ -14160,21 +14160,21 @@ export class Substrate {
 		let entries: readonly PresenceEntry[] = boardEntries;
 		// CF-SESSIONS-04: stored focus survives a restart of this process, which the board does not.
 		if (sessionsRun(this.dataplane)) {
-			try {
-				const seen = new Set(boardEntries.map((entry) => `${entry.surface}\u0000${entry.session_id}\u0000${entry.repo}`));
-				const stored = await focusHolders(this.dataplane.serverContext(), { repo: null, repos: null });
-				const merged: PresenceEntry[] = [...boardEntries];
-				for (const focus of stored.holders) {
-					if (focus.surface !== surface) continue;
-					const key = `${focus.surface}\u0000${focus.sessionId}\u0000${focus.repo}`;
-					if (seen.has(key)) continue;
-					seen.add(key);
-					merged.push(presenceEntryOfFocus(focus, ""));
-				}
-				entries = merged;
-			} catch {
-				// The durable read only enriches the board: when it fails, the board's entries alone.
-			}
+			const context = this.dataplane.serverContext();
+			entries = await mergeFocusHolders(
+				boardEntries,
+				() => focusHolders(context, { repo: null, repos: null }),
+				(focus) => focus.surface === surface,
+				async (focus) => {
+					const entry = presenceEntryOfFocus(focus, "", true);
+					if (entry.steering_session_id !== undefined) {
+						// Re-verify the stored handle at read time: a direct feature write can bypass the door, or the session may have appeared later.
+						const live = await this.liveBoundary.liveSessionIn(focus.repo, entry.steering_session_id);
+						if (live !== null && live.surface !== focus.surface) return presenceEntryOfFocus(focus, "", false);
+					}
+					return entry;
+				},
+			);
 		}
 		const { findings, memory } = evaluateWorkDrift(entries, nowMs, this.config.workDrift, previous);
 		const unqueued = new Set(findings);
@@ -14274,20 +14274,13 @@ export class Substrate {
 		let holders: readonly NudgeHolder[] = boardHolders;
 		// CF-SESSIONS-04: stored focus survives a restart of this process, which the board does not.
 		if (board !== null && sessionsRun(this.dataplane)) {
-			try {
-				const seen = new Set(boardHolders.map((held) => `${held.surface}\u0000${held.session_id}\u0000${held.repo}`));
-				const stored = await focusHolders(this.dataplane.serverContext(), { repo, repos: null });
-				const merged: NudgeHolder[] = [...boardHolders];
-				for (const focus of stored.holders) {
-					const key = `${focus.surface}\u0000${focus.sessionId}\u0000${focus.repo}`;
-					if (seen.has(key)) continue;
-					seen.add(key);
-					merged.push(presenceEntryOfFocus(focus, ""));
-				}
-				holders = merged;
-			} catch {
-				// The durable read only enriches the board: when it fails or is degraded, the board's holders alone.
-			}
+			const context = this.dataplane.serverContext();
+			holders = await mergeFocusHolders(
+				boardHolders,
+				() => focusHolders(context, { repo, repos: null }),
+				() => true,
+				(focus) => presenceEntryOfFocus(focus, ""),
+			);
 		}
 		const own = holders.find((held) => held.surface === surface && held.session_id === sessionId);
 		const goal = own === undefined || own.intent === "" ? undefined : own.intent;
@@ -21148,8 +21141,11 @@ const WORK_DRIFT_MIN_GAP_MS = 60_000;
 const WORK_DRIFT_PRINCIPAL = "substrate";
 
 const STEERING_HANDLE_PROBLEM = "steering_session_id must be 1 to 200 characters";
-/** One stored focus in the shape the in-process presence board publishes. */
-function presenceEntryOfFocus(focus: FocusData, publishedAt: string): PresenceEntry {
+/**
+ * One stored focus in the shape the in-process presence board publishes. Its steering handle is internal and never
+ * shown to readers, so callers exposing an entry to a reader pass `includeHandle = false`.
+ */
+function presenceEntryOfFocus(focus: FocusData, publishedAt: string, includeHandle = true): PresenceEntry {
 	return {
 		surface: focus.surface,
 		session_id: focus.sessionId,
@@ -21157,10 +21153,37 @@ function presenceEntryOfFocus(focus: FocusData, publishedAt: string): PresenceEn
 		files: focus.files,
 		intent: focus.intent,
 		items: focus.items ?? [],
-		...(focus.steeringSessionId === undefined ? {} : { steering_session_id: focus.steeringSessionId }),
+		...(includeHandle && focus.steeringSessionId !== undefined ? { steering_session_id: focus.steeringSessionId } : {}),
 		published_at: publishedAt,
 		expires_at: focus.expiresAt,
 	};
+}
+/**
+ * CF-SESSIONS-04: merge stored focus into a board snapshot, keyed by surface, session id and repo. A durable read that
+ * fails only leaves the board's entries; the board is never mutated.
+ */
+async function mergeFocusHolders(
+	board: readonly PresenceEntry[],
+	read: () => Promise<{ holders: readonly FocusData[] }>,
+	accept: (focus: FocusData) => boolean,
+	map: (focus: FocusData) => Promise<PresenceEntry> | PresenceEntry = (focus) => presenceEntryOfFocus(focus, ""),
+): Promise<PresenceEntry[]> {
+	const seen = new Set(board.map((entry) => `${entry.surface}\u0000${entry.session_id}\u0000${entry.repo}`));
+	const merged: PresenceEntry[] = [...board];
+	let stored: { holders: readonly FocusData[] };
+	try {
+		stored = await read();
+	} catch {
+		return merged;
+	}
+	for (const focus of stored.holders) {
+		if (!accept(focus)) continue;
+		const key = `${focus.surface}\u0000${focus.sessionId}\u0000${focus.repo}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		merged.push(await map(focus));
+	}
+	return merged;
 }
 /** The optional live-steering handle of a request: undefined when absent, null when it is not a bounded string. */
 function readSteeringHandle(raw: unknown): string | null | undefined {
@@ -21173,7 +21196,7 @@ const RECALL_TOOL_NAMES: Readonly<Record<string, true>> = { memory_brief: true, 
 const NUDGE_RECALL_RECENT_MS = 30 * 60_000;
 
 // phase-F1:begin
-/** The wire shape of one published holder: its focus, tagged `source: "focus"` so a reader can tell it from a registry row. */
+/** The wire shape of one published holder: its focus, tagged `source: "focus"` so a reader can tell it from a registry row. The internal steering handle is never included. */
 function presenceHolderBody(held: PresenceHolder): Record<string, unknown> {
 	return { surface: held.surface, session_id: held.session_id, repo: held.repo, files: held.files, intent: held.intent, items: held.items, state: held.state, source: "focus", overlap: held.overlap, published_at: held.published_at, expires_at: held.expires_at };
 }

@@ -123,7 +123,7 @@ const RECALL_FEED: SinkFeed = {
 	},
 };
 
-/** Records one sink round takes: the broker poll maximum, also the production BatchInserter's maxRows, named so a short poll can be told from a full one. */
+/** Records one sink round takes: the broker poll maximum; the production BatchInserter uses it as maxRows and its own default is also 1,000, named so a short poll can be told from a full one. */
 export const SINK_BATCH = REDPANDA_MAX_POLL;
 
 export interface SinkTally {

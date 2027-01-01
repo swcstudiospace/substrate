@@ -96,11 +96,11 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		id: "agent-activity",
 		purpose: "Which tools each surface calls and what resources it uses.",
 		authority: "greptime-ledger",
-		ownedBy: "packages/mcp-server/src/tool-telemetry.ts",
+		ownedBy: "packages/collectors",
 		currents: [],
 		views: ["wh_v_tool_calls_", "wh_v_resource_"],
 		datasets: ["memory_tool_events"],
-		dashboards: [],
+		dashboards: ["agent-activity"],
 		topics: ["fabric-telemetry.tool"],
 	},
 	{

@@ -175,7 +175,7 @@ export class BatchInserter {
 
 	constructor(options: BatchInserterOptions) {
 		this.plane = options.plane;
-		this.maxRows = options.maxRows ?? 500;
+		this.maxRows = options.maxRows ?? 1_000;
 		this.maxAgeMs = options.maxAgeMs ?? 2_000;
 		this.maxBuffered = options.maxBuffered ?? 5_000;
 		this.now = options.now ?? Date.now;

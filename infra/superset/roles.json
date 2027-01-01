@@ -8,7 +8,8 @@
 		"wh_v_anda_recall_trend",
 		"wh_v_error_burn",
 		"wh_v_sync_dlq_trend",
-		"wh_v_sync_lag"
+		"wh_v_sync_lag",
+		"wh_v_tool_calls_daily"
 	],
 	"substrate_operator": [
 		"wh_v_anchor_event_gap",
@@ -20,9 +21,9 @@
 		"wh_v_error_burn",
 		"wh_v_sync_dlq_trend",
 		"wh_v_sync_lag",
+		"wh_v_tool_calls_daily",
 		"wh_v_corpus_lag",
-		"wh_v_graph_progress",
-		"wh_v_tool_calls_daily"
+		"wh_v_graph_progress"
 	],
 	"substrate_service": [
 		"wh_v_anchor_event_gap",
@@ -33,6 +34,7 @@
 		"wh_v_anda_recall_trend",
 		"wh_v_error_burn",
 		"wh_v_sync_dlq_trend",
-		"wh_v_sync_lag"
+		"wh_v_sync_lag",
+		"wh_v_tool_calls_daily"
 	]
 }

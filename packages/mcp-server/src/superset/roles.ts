@@ -7,7 +7,10 @@
  * memory, so no summary, body or payload can reach Superset.
  */
 
-/** Totals per day, hour or table: no id, name or text of anything an agent wrote. */
+/**
+ * Totals per day, hour or table: no id, name or text of anything an agent wrote. The allowed label columns (surface, member,
+ * tool) are closed-set names, not agent-written text.
+ */
 export const AGGREGATE_VIEWS = [
 	"wh_v_anchor_event_gap",
 	"wh_v_anchor_trend",
@@ -18,10 +21,11 @@ export const AGGREGATE_VIEWS = [
 	"wh_v_error_burn",
 	"wh_v_sync_dlq_trend",
 	"wh_v_sync_lag",
+	"wh_v_tool_calls_daily",
 ] as const;
 
-/** Totals too, but each row names a graph, dataset, member, tool or surface, so only an operator reads them. */
-export const OPERATOR_VIEWS = ["wh_v_corpus_lag", "wh_v_graph_progress", "wh_v_tool_calls_daily"] as const;
+/** Totals too, but each row names a graph or dataset, so only an operator reads them. */
+export const OPERATOR_VIEWS = ["wh_v_corpus_lag", "wh_v_graph_progress"] as const;
 
 export type SupersetRole = "substrate_aggregate" | "substrate_operator" | "substrate_service";
 
