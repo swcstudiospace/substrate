@@ -30,7 +30,7 @@ describe("focus board", () => {
 		const h = harness({ now: clock().now });
 		const made = await h.create(omp, "CF-SESSIONS-04", { session_id: "direct", repo: REPO, files: ["src/a.ts"], intent: "" });
 		if (!made.ok) throw new Error(made.error);
-		expect(made.record.data.trusted).toBeUndefined();
+		expect((made.record as { data?: { trusted?: boolean } }).data?.trusted).toBeUndefined();
 		const context = server(new MemoryFeatureStore(), {}, clock().now).serverContext();
 		await publishFocus(context, "omp", publication);
 		const scoped = await focusHolders(context, { repo: REPO, repos: null, surface: "omp" });
