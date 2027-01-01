@@ -40,6 +40,8 @@ import {
 } from "@substrate/ledger";
 import { eventHash } from "./event.ts";
 import { INGEST_LAG_MS, type AnchorRow } from "./greptime.ts";
+import type { AnchorQuorum } from "./anchor-quorum.ts";
+import type { EvmChainEvidence } from "./evm-anchor.ts";
 import { redact } from "./redact.ts";
 import { parseSessionEventPayload, SESSION_CHECKPOINT_ACTION, SessionEventError, type CheckpointPayload } from "./session-events.ts";
 import type { SubstrateEvent } from "./types.ts";
@@ -145,6 +147,34 @@ export interface CheckpointEvidence {
 	finality: "processed" | "confirmed" | "finalized" | null;
 }
 
+/** The per-chain evidence behind `status` when SUBSTRATE_EVM_ANCHOR is on: `solana` is chain A (its transaction is in `evidence`), `evm` is chain B. */
+export interface AnchorChains {
+	quorum: AnchorQuorum;
+	solana: { status: CheckpointVerifyStatus; reasons: string[] };
+	evm: EvmChainEvidence;
+}
+
+export type ZkStatus = "verified" | "pending" | "unverified" | "mismatch";
+
+/** The zk proof of the hour's root (SUBSTRATE_ZK_PROOF), checked against the root and count of the chain memo. */
+export interface ZkEvidence {
+	status: ZkStatus;
+	program_id: string | null;
+	/** The devnet transaction that verified the proof on chain; null until it was sent. */
+	signature: string | null;
+	reasons: string[];
+}
+
+/** The same hour on the SOON chain we run ourselves (SUBSTRATE_SOON_ANCHOR). A witness only: it never changes `status`. */
+export interface SoonChainEvidence {
+	status: CheckpointVerifyStatus;
+	trust: "operator-run";
+	genesis: string;
+	signature: string | null;
+	slot: number | null;
+	reasons: string[];
+}
+
 export interface CheckpointVerifyResult {
 	status: CheckpointVerifyStatus;
 	ref: string;
@@ -153,6 +183,12 @@ export interface CheckpointVerifyResult {
 	hour_start: string | null;
 	evidence: CheckpointEvidence;
 	reasons: string[];
+	/** Absent unless SUBSTRATE_EVM_ANCHOR is on. */
+	chains?: AnchorChains;
+	/** Absent unless SUBSTRATE_ZK_PROOF is on. */
+	zk?: ZkEvidence;
+	/** Absent unless SUBSTRATE_SOON_ANCHOR is on. */
+	soon?: SoonChainEvidence;
 }
 
 function describeCause(cause: unknown): string {
@@ -185,6 +221,9 @@ interface AnchorVerdict {
 export interface EventAnchorResult extends AnchorVerdict {
 	ref: string;
 	event: Pick<SubstrateEvent, "id" | "ts" | "kind" | "session_id">;
+	chains?: AnchorChains;
+	zk?: ZkEvidence;
+	soon?: SoonChainEvidence;
 }
 
 /**

@@ -1,0 +1,26 @@
+table_name: wh_v_sync_dlq_trend
+description: "Failed sync writes per day and source."
+main_dttm_col: day
+schema: substrate_warehouse
+uuid: "75daa632-91f6-5b75-aa3a-f6e5204a7270"
+database_uuid: c642dfdc-13d3-519c-9009-2afdf7b7c6d4
+version: "1.0.0"
+columns:
+  - column_name: day
+    type: TIMESTAMP
+    is_dttm: true
+    groupby: true
+    filterable: true
+  - column_name: source
+    type: VARCHAR
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: failure_count
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+metrics:
+  - metric_name: failures
+    expression: "sum(failure_count)"

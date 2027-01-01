@@ -28,7 +28,9 @@ describe("parsing", () => {
 		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: "owner/a", branch: "feat/x" })).toEqual({ ok: true, name: "ship-flow", graph_id: "ut-9", repo: "owner/a", branch: "feat/x" });
 		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: "nope" }).ok).toBe(false);
 		expect(subgraphFromEnv(" ON ")).toBe(true);
-		expect(subgraphFromEnv("1")).toBe(false);
+		expect(subgraphFromEnv("1")).toBe(true);
+		expect(subgraphFromEnv("enabled")).toBe(false);
+		expect(subgraphFromEnv("2")).toBe(false);
 	});
 });
 

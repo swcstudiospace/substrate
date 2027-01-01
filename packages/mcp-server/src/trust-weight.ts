@@ -11,9 +11,11 @@
  * is never taken for an empty record: the hits are served unweighted and carry no `trust` block.
  */
 
-/** `SUBSTRATE_RECALL_TRUST_WEIGHT`: off unless exactly `on`, so a typo never switches it on. */
+import { envFlag } from "./env-flag.ts";
+
+/** `SUBSTRATE_RECALL_TRUST_WEIGHT`: on for 1, true, yes or on; anything else is off. */
 export function trustWeightFromEnv(env: Record<string, string | undefined> = process.env): boolean {
-	return (env.SUBSTRATE_RECALL_TRUST_WEIGHT?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(env.SUBSTRATE_RECALL_TRUST_WEIGHT);
 }
 
 export const TRUST_FACTOR_MIN = 0.75;

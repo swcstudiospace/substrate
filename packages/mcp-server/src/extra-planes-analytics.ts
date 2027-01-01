@@ -1,24 +1,33 @@
 /**
- * The analytics side of the v1.18 planes (phase 122): the recall telemetry publisher, the sink loop into ClickHouse, and the
- * embedding drift monitor. Held apart from `extra-planes.ts` so that file stays the plane controller.
+ * The analytics side of the v1.18 planes (phase 122): the recall and tool telemetry publishers, the sink loop into ClickHouse, and
+ * the embedding drift monitor. Held apart from `extra-planes.ts` so that file stays the plane controller.
  */
 import type { AnalyticsSettings } from "./analytics-settings.ts";
 import { EmbeddingDriftDetector, type DriftState } from "./embedding-drift.ts";
 import { BatchInserter, type ClickHousePlane } from "./planes/clickhouse.ts";
 import type { RedpandaPlane } from "./planes/redpanda.ts";
-import { type RecallTelemetryEvent, type SinkTally, createTelemetrySink, publishRecallEvent } from "./recall-telemetry.ts";
+import { type PublishOutcome, type RecallTelemetryEvent, type SinkTally, createTelemetrySink, publishRecallEvent } from "./recall-telemetry.ts";
+import { TOOL_SINK_FEED, type ToolCallReport, buildToolEvent, publishToolEvent } from "./tool-telemetry.ts";
+
+export interface PublishTally {
+	published: number;
+	failed: number;
+	skipped: number;
+}
 
 export interface AnalyticsStats {
-	telemetry: { enabled: boolean; published: number; failed: number; skipped: number };
+	telemetry: { enabled: boolean } & PublishTally;
+	tools: { enabled: boolean } & PublishTally;
 	sink: { enabled: boolean } & SinkTally & { dropped: number };
 	drift: { enabled: boolean; alerts: number; banks: DriftState[] };
 }
 
 export class Analytics {
-	private published = 0;
-	private failed = 0;
-	private skipped = 0;
+	private readonly recalls: PublishTally = { published: 0, failed: 0, skipped: 0 };
+	private readonly toolCalls: PublishTally = { published: 0, failed: 0, skipped: 0 };
 	private driftAlerts = 0;
+	/** When the sink last reached the end of the topic (XFD-32); null until it has. */
+	sinkFreshAtMs: number | null = null;
 	private readonly drift: EmbeddingDriftDetector | null;
 	private readonly inserter: BatchInserter | null;
 	private readonly sink: ReturnType<typeof createTelemetrySink> | null;
@@ -33,20 +42,32 @@ export class Analytics {
 	) {
 		this.drift = settings.embeddingDrift ? new EmbeddingDriftDetector() : null;
 		this.inserter = settings.telemetrySink && redpanda !== null && clickhouse !== null ? new BatchInserter({ plane: clickhouse }) : null;
-		this.sink = this.inserter !== null && redpanda !== null ? createTelemetrySink({ redpanda, inserter: this.inserter }) : null;
+		this.sink = this.inserter !== null && redpanda !== null ? createTelemetrySink({ redpanda, inserter: this.inserter, ...(settings.toolTelemetry ? { feeds: [TOOL_SINK_FEED] } : {}), onCaughtUp: () => { this.sinkFreshAtMs = Date.now(); } }) : null;
 	}
 
 	/** Fire-and-forget: publishes one event when telemetry is on and Redpanda is up. Never throws, never waits on the caller's path. */
 	record(event: RecallTelemetryEvent): void {
 		if (!this.settings.recallTelemetry) return;
 		if (this.redpanda === null) {
-			this.skipped += 1;
+			this.recalls.skipped += 1;
 			return;
 		}
-		void publishRecallEvent(this.redpanda, event).then((outcome) => {
-			if (outcome === "published") this.published += 1;
-			else if (outcome === "skipped") this.skipped += 1;
-			else this.failed += 1;
+		this.count(this.recalls, publishRecallEvent(this.redpanda, event));
+	}
+
+	/** The same for one tool call (DM-167-02). */
+	recordTool(report: ToolCallReport): void {
+		if (!this.settings.toolTelemetry) return;
+		if (this.redpanda === null) {
+			this.toolCalls.skipped += 1;
+			return;
+		}
+		this.count(this.toolCalls, publishToolEvent(this.redpanda, buildToolEvent(report, Date.now())));
+	}
+
+	private count(tally: PublishTally, publishing: Promise<PublishOutcome>): void {
+		void publishing.then((outcome) => {
+			tally[outcome] += 1;
 		});
 	}
 
@@ -86,7 +107,8 @@ export class Analytics {
 	stats(): AnalyticsStats {
 		const empty: SinkTally = { rounds: 0, inserted: 0, malformed: 0, failedRounds: 0 };
 		return {
-			telemetry: { enabled: this.settings.recallTelemetry, published: this.published, failed: this.failed, skipped: this.skipped },
+			telemetry: { enabled: this.settings.recallTelemetry, ...this.recalls },
+			tools: { enabled: this.settings.toolTelemetry, ...this.toolCalls },
 			sink: { enabled: this.sink !== null, ...(this.sink?.tally ?? empty), dropped: this.inserter?.dropped ?? 0 },
 			drift: { enabled: this.drift !== null, alerts: this.driftAlerts, banks: this.drift?.states() ?? [] },
 		};

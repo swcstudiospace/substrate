@@ -16,13 +16,18 @@
  * `planes/hindsight`; the service hands them the fan-out as an injected function.
  */
 import type { RecallProvenance } from "./anchor-provenance.ts";
-import { MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
+import { mayFollowEdges, operatorOnlyBanks, selectNeighbours, type BankKind, type BankNeighbourRow, type Neighbour } from "./memory-banks.ts";
+import type { ClaudeMemItem } from "./planes/claude-mem.ts";
+import { recallClaudeMem, type ClaudeMemConnector, type ClaudeMemLifecycleState } from "./planes/claude-mem-lifecycle.ts";
+import { filterClaudeMemItemsForServing, type ClaudeMemGovernance } from "./claude-mem-governance.ts";
+import { BANK_SURFACE_ALIASES, MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
 import type { FetchLike, HindsightConfig, RecallHit } from "./planes/hindsight.ts";
 import type { RelationEdge } from "./planes/relations.ts";
 // phase-116c:begin
 import { decayFactorOf, type DecayPenalty } from "./recall-decay.ts";
 // phase-116c:end
 import { DEFAULT_RECALL_BUDGET_MS as SHARED_RECALL_BUDGET_MS, MAX_RECALL_BUDGET_MS, MIN_RECALL_BUDGET_MS } from "./recall-snapshot.ts";
+import { withDeadline } from "./docs-freshness.ts";
 import { redactValue } from "./redact.ts";
 import { SURFACES } from "./types.ts";
 import { visibleToCaller, type MemoryCaller } from "./memory-policy.ts";
@@ -48,6 +53,10 @@ export interface RelatedRef {
 
 /** One Hindsight hit, attributed and framed derived for the reply. */
 export interface DerivedMemoryHit {
+	/** Set on a hit from a bank read over a topology edge (`HINDSIGHT_BANK_TOPOLOGY=enforce`): what the bank is. */
+	bank_kind?: BankKind;
+	/** Set with `bank_kind`: the edge that brought the bank into this recall. */
+	via_edge?: Neighbour["via"];
  	bank: string;
  	id: string;
  	text: string;
@@ -99,6 +108,12 @@ export interface DerivedMemoryHit {
 	 */
 	quality?: MemoryQuality;
 	// phase-F9:begin
+	/** CF-MEMORY-14 summary this document holds, when it is one. */
+	summary_id?: string;
+	/** CF-MEMORY-18: an unruled contradiction is open on this hit's claim. */
+	contested?: true;
+	/** CF-MEMORY-16: how many independent sources assert this hit's claim. */
+	standing?: { state: string; sources: string[]; contradicting: string[] };
 	/** F9 (SPE-51537): the author surface's verdict track record and the factor the hit's score was multiplied by. Present only with trust weighting on. */
 	trust?: TrustBlock;
 	// phase-F9:end
@@ -117,16 +132,142 @@ export interface RecallInput {
 	as_of?: unknown;
 }
 
+/**
+ * W3: one provenance group in a recall reply. Results are GROUPED by plane
+ * and kind: claude-mem groups sit beside Hindsight groups, never merged or
+ * interleaved as equivalents — a claude-mem observation is not a Hindsight
+ * memory. Absent from the reply entirely when the claude-mem plane is off,
+ * not configured, or in error, so a plane-off reply is byte-identical to
+ * the pre-W3 shape.
+ */
+export type RecallGroup =
+	| { plane: "hindsight"; kind: string; hits: DerivedMemoryHit[] }
+	| { plane: "claude-mem"; kind: ClaudeMemItem["provenance"]["kind"]; items: ClaudeMemItem[] };
+
 export interface RecallReply {
 	results: DerivedMemoryHit[];
 	degraded: boolean;
 	notice: string;
 	reason?: string;
+	/** W3: the grouped view (Hindsight groups first, then claude-mem groups), present only when the claude-mem plane answered. */
+	groups?: RecallGroup[];
+	/** W3: the claude-mem items flat, each carrying its three-part provenance. Present only when the plane answered. */
+	claudeMem?: ClaudeMemItem[];
+}
+
+/** W3: the claude-mem leg of a recall: its lifecycle state plus the connector to read through the lifecycle guard. */
+export interface ClaudeMemRecallPort {
+	state: ClaudeMemLifecycleState;
+	connector: ClaudeMemConnector;
+	limit?: number;
+	/**
+	 * W4.4: the governance the leg serves under (scope grants over provider
+	 * projects + the withheld-id mapping). Absent, the W3 per-surface
+	 * project filter below decides alone, byte-identical to W3.
+	 */
+	governance?: ClaudeMemGovernance;
+}
+
+/** Group Hindsight hits by their kind (`memory` when a hit carries none), preserving first-seen kind order. */
+export function groupHindsightHits(hits: readonly DerivedMemoryHit[]): RecallGroup[] {
+	const byKind = new Map<string, DerivedMemoryHit[]>();
+	for (const hit of hits) {
+		const kind = hit.kind ?? "memory";
+		const group = byKind.get(kind);
+		if (group) group.push(hit);
+		else byKind.set(kind, [hit]);
+	}
+	return [...byKind.entries()].map(([kind, groupHits]) => ({ plane: "hindsight" as const, kind, hits: groupHits }));
+}
+
+/** Group claude-mem items by their provenance kind, preserving first-seen kind order. Items are never re-labelled. */
+export function groupClaudeMemItems(items: readonly ClaudeMemItem[]): RecallGroup[] {
+	const byKind = new Map<ClaudeMemItem["provenance"]["kind"], ClaudeMemItem[]>();
+	for (const item of items) {
+		const group = byKind.get(item.provenance.kind);
+		if (group) group.push(item);
+		else byKind.set(item.provenance.kind, [item]);
+	}
+	return [...byKind.entries()].map(([kind, groupItems]) => ({ plane: "claude-mem" as const, kind, items: groupItems }));
+}
+
+/**
+ * The claude-mem leg of one recall, through the lifecycle guard. This is
+ * the SOLE egress for claude-mem item content (W4.4, review F-3): the only
+ * other connector consumer is the memory-health probe, which reads a
+ * timeline count and surfaces only an empty/non-empty account reading.
+ * Any future path that serves items must pass them through the same
+ * governance filter this leg applies. Returns
+ * null — degrade to Hindsight-only, exactly as if the plane were absent —
+ * when the plane is NOT_CONFIGURED/DISABLED or the connector answers an
+ * error (fail-open for recall availability). Never throws.
+ */
+export async function claudeMemRecallGroups(port: ClaudeMemRecallPort | undefined, query: string, budgetMs: number, callerSurface: string | null = null): Promise<{ groups: RecallGroup[]; items: ClaudeMemItem[] } | null> {
+	if (port === undefined) return null;
+	// F-8 (review round 2): the deadline is enforced HERE by racing the leg
+	// against it, not only by the abort signal - a connector that ignores
+	// its signal still cannot extend a recall past its budget. A leg that
+	// loses the race degrades to Hindsight-only, exactly like an error.
+	let out: Awaited<ReturnType<typeof recallClaudeMem>>;
+	try {
+		out = await withDeadline(recallClaudeMem(port.connector, port.state, query, port.limit, AbortSignal.timeout(budgetMs)), budgetMs);
+	} catch {
+		return null;
+	}
+	if (out.outcome !== "ok") return null;
+	// F-9/F-11 (review round 2): per-surface filtering, the closest mapping
+	// of the Hindsight bank grants onto the provider account in this wave.
+	// The identity default (W1 census) names one provider project per
+	// surface, after the surface - so an item whose project IS a known
+	// surface other than the caller's is another surface's memory and is
+	// not served. A project that names no surface (a repo/project name like
+	// the fixtures' "demo") makes no surface claim and is kept, as is an
+	// item naming no project.
+	// W4.4: with governance present, the governance filter decides — scope
+	// grants over the item's project scope and the withheld-id mapping,
+	// with the W3 per-surface rule as its unregistered-scope fallback.
+	// Without it, the W3 filter stands exactly as it was.
+	const items =
+		port.governance !== undefined
+			? filterClaudeMemItemsForServing(out.items, callerSurface, port.governance)
+			: callerSurface === null
+				? out.items
+				: out.items.filter((item) => item.project === null || item.project === callerSurface || !KNOWN_SURFACES.includes(item.project));
+	return { groups: groupClaudeMemItems(items), items };
+}
+
+/**
+ * W3 (F-7, review round 1): whether the claude-mem leg may run for this
+ * caller. The provider account is one operator-configured shared account;
+ * the substrate has no per-item grant/scope mapping onto it in this wave
+ * (per-surface projects are the W4 identity work), and Hindsight's
+ * forgotten-entry withholding cannot reach the provider's id space. The
+ * leg therefore runs ONLY for an attributed caller surface - never for an
+ * unattributed caller and never for a VM guest - and its items travel as
+ * provenance-labelled provider data beside the governed results, never as
+ * governed facts.
+ */
+export function claudeMemLegAllowed(deps: RecallDeps, callerSurface: string | null): boolean {
+	// A KNOWN surface only (F-9, review round 2): an arbitrary attributed
+	// string is not enough - the caller must be one of the substrate's own
+	// surfaces, never a guest surface and never a VM guest.
+	return deps.claudeMem !== undefined && callerSurface !== null && KNOWN_SURFACES.includes(callerSurface) && deps.vmGuest !== true;
 }
 
 export interface RecallDeps {
 	config: HindsightConfig | null;
 	/** Explicit fan-out set beyond the caller's bank; null reads the caller's bank only. */
+	/**
+	 * One-hop expansion along memory bank edges. `enforce` adds the selected banks to the fan-out, inside the same budget;
+	 * `shadow` only reports how many it would add. Absent reads the configured banks alone.
+	 */
+	topology?: {
+		mode: "shadow" | "enforce";
+		/** The edges out of `from` whose target `reader` is listed to read. */
+		neighbours: (from: readonly string[], reader: string) => Promise<BankNeighbourRow[]>;
+		/** Told how many banks enforce would have added, or null when the edges were not read. */
+		onShadow?: (wouldAdd: number | null) => void;
+	};
 	banks?: string[] | null;
 	fetchImpl?: FetchLike;
 	/** The one abort budget the whole fan-out shares. */
@@ -166,6 +307,8 @@ export interface RecallDeps {
 	quality?: (entryIds: readonly string[]) => Promise<ReadonlyMap<string, QualityEvidence>>;
 	/** F20: per-kind lifetime overrides for the quality block; absent, `MEMORY_KIND_LIFETIME_DAYS`. */
 	qualityLifetimes?: Partial<Record<string, number>>;
+	/** W3: the claude-mem plane leg. Absent, refused or in error, the reply is Hindsight-only, byte-identical to the pre-W3 shape. */
+	claudeMem?: ClaudeMemRecallPort | undefined;
 	// phase-F9:begin
 	/** F9 (SPE-51537): the per-surface verdict records the ranking is weighted by. A lookup that throws leaves the ranking as it was. Absent means no weighting. */
 	trust?: () => Promise<ReadonlyMap<string, SurfaceRecord>>;
@@ -211,8 +354,13 @@ export function resolveRecallBanks(
 ): { banks: string[] } | { refused: string } {
 	const known = callerSurface !== null && KNOWN_SURFACES.includes(callerSurface);
 	const banks: string[] = [];
-	if (known && callerSurface !== null) banks.push(`${prefix}${callerSurface}`);
-	for (const bank of configured ?? []) {
+	// The caller's own bank, through the shared surface alias (SUBSTRATE-351): a configured entry
+	// naming the unaliased bank is the same bank under its old name and follows the alias too.
+	const ownBank = known && callerSurface !== null ? `${prefix}${BANK_SURFACE_ALIASES[callerSurface] ?? callerSurface}` : null;
+	const unaliasedOwnBank = known && callerSurface !== null ? `${prefix}${callerSurface}` : null;
+	if (ownBank !== null) banks.push(ownBank);
+	for (const configuredBank of configured ?? []) {
+		const bank = configuredBank === unaliasedOwnBank && ownBank !== null ? ownBank : configuredBank;
 		if (!bank.startsWith(prefix)) continue;
 		if (!banks.includes(bank)) banks.push(bank);
 	}
@@ -241,6 +389,7 @@ function derive(bank: string, hit: RecallHit, asOf: string): DerivedMemoryHit {
 		derived: true,
 		...(hit.document_id !== undefined ? { document_id: hit.document_id } : {}),
 		...(entryId !== undefined ? { entry_id: entryId } : {}),
+		...(typeof hit.metadata.summary_id === "string" ? { summary_id: hit.metadata.summary_id } : {}),
 		asOf,
 		...(ledgerStatus !== undefined ? { ledgerStatus } : {}),
 		...(kind !== undefined ? { kind } : {}),
@@ -344,13 +493,13 @@ export function dedupeHits<T extends { bank: string; hit: RecallHit }>(scored: T
 export interface BankAnswer {
 	bank: string;
 	hits: RecallHit[];
-	failure?: { reason: string; timedOut: boolean };
+	failure?: { reason: string; timedOut: boolean; notFound?: boolean };
 }
 
 /** Options a fan-out adds to the caller's visibility. Both are optional. */
 export interface FanOutOptions {
 	/** Keeps a hit only when true. A dropped hit never counts against its bank's cap, and cannot hide a copy of the same text on another bank. */
-	keep?: (hit: RecallHit) => boolean;
+	keep?: (hit: RecallHit, bank: string) => boolean;
 	/** Called once per bank as its answer settles, so a caller that stops waiting still holds the banks that answered. */
 	onAnswer?: (answer: BankAnswer) => void;
 	/**
@@ -385,23 +534,23 @@ export async function recallAcrossBanks(
 	options: FanOutOptions = {},
 ): Promise<BankAnswer[]> {
 	// A predicate, not a post-filter: recallBank stops at MAX_RECALL_PER_BANK, so a hit this caller may not see must go before that cap counts it.
-	const keep = (hit: RecallHit): boolean =>
+	const keep = (bank: string, hit: RecallHit): boolean =>
 		visibleToCaller(
 			typeof hit.metadata.scope === "string" ? hit.metadata.scope : undefined,
 			typeof hit.metadata.repo === "string" ? hit.metadata.repo : undefined,
 			caller,
-		) && (options.keep === undefined || options.keep(hit));
+		) && (options.keep === undefined || options.keep(hit, bank));
 	const controller = new AbortController();
 	const budget = setTimeout(() => controller.abort(), budgetMs);
 	const deadline = Date.now() + budgetMs;
 	const ask = async (bank: string): Promise<BankAnswer> => {
-		const recalled = await recallBank(config, bank, { query, signal: controller.signal, keep }, fetchImpl);
+		const recalled = await recallBank(config, bank, { query, signal: controller.signal, keep: (hit) => keep(bank, hit) }, fetchImpl);
 		if (!recalled.ok) {
 			// The shared budget is the only abort source on this leg, so a
 			// timeout here is the budget firing (uplift-2 R3): named as such,
 			// so `memory_search` can tell "Hindsight was slow" from "down".
 			if (recalled.error.kind === "timeout") return { bank, hits: [], failure: { reason: "budget exceeded", timedOut: true } };
-			return { bank, hits: [], failure: { reason: recalled.error.message, timedOut: false } };
+			return { bank, hits: [], failure: { reason: recalled.error.message, timedOut: false, notFound: recalled.error.kind === "not-found" } };
 		}
 		if (options.forgotten === undefined) return { bank, hits: recalled.value };
 		const checked = await withoutForgotten(options.forgotten, [{ bank, hits: recalled.value }], deadline - Date.now());
@@ -498,6 +647,30 @@ async function withoutForgotten(
 	return { answers: answers.map((answer) => ({ ...answer, hits: answer.hits.filter(keep) })), unchecked: gone === null, timedOut: "timedOut" in outcome && outcome.timedOut };
 }
 
+/** The banks the edges out of `base` add for this caller, or null when the lookup failed or missed `waitMs`. */
+async function neighboursWithin(
+	topology: NonNullable<RecallDeps["topology"]>,
+	base: readonly string[],
+	caller: MemoryCaller,
+	operatorOnly: readonly string[],
+	waitMs: number,
+): Promise<Neighbour[] | null> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const expired = new Promise<null>((resolve) => {
+		timer = setTimeout(() => resolve(null), waitMs);
+	});
+	const looked = (async () => {
+		try {
+			return selectNeighbours(await topology.neighbours(base, caller.surface), base, caller.surface, caller.granted, operatorOnly);
+		} catch {
+			return null;
+		}
+	})();
+	const outcome = await Promise.race([looked, expired]);
+	clearTimeout(timer);
+	return outcome;
+}
+
 export async function recallMemories(
 	deps: RecallDeps,
 	query: string,
@@ -511,7 +684,12 @@ export async function recallMemories(
 	if (!deps.config) {
 		// No plane, no failure: index-only answers stay complete, so this is
 		// informative rather than degraded. An outage degrades instead.
-		return { results: [], degraded: false, notice: UNTRUSTED_MEMORY_NOTICE, reason: "hindsight is not configured" };
+		// W3: a live claude-mem plane still answers beside the absent
+		// Hindsight plane; with the plane off/refused/in error the reply is
+		// the pre-W3 shape, byte-identical.
+		const cm = claudeMemLegAllowed(deps, callerSurface) ? await claudeMemRecallGroups(deps.claudeMem, query, clampRecallBudgetMs(deps.budgetMs), callerSurface) : null;
+		if (cm === null) return { results: [], degraded: false, notice: UNTRUSTED_MEMORY_NOTICE, reason: "hindsight is not configured" };
+		return { results: [], degraded: false, notice: UNTRUSTED_MEMORY_NOTICE, reason: "hindsight is not configured", groups: cm.groups, claudeMem: cm.items };
 	}
 	const resolved = resolveRecallBanks(callerSurface, deps.banks ?? null, deps.config.bankPrefix);
 	if ("refused" in resolved) {
@@ -523,7 +701,32 @@ export async function recallMemories(
 	const budgetMs = clampRecallBudgetMs(deps.budgetMs);
 	// One deadline for the whole recall: the forgotten-entry lookup spends what the fan-out left, never more.
 	const deadline = Date.now() + budgetMs;
-	const answered = await recallAcrossBanks(config, resolved.banks, query, caller, fetchImpl, budgetMs);
+	// A guest or unknown caller follows no edge: nothing is looked up, waited for or counted.
+	const topology = mayFollowEdges(callerSurface) ? deps.topology : undefined;
+	// The edge lookup spends at most half the budget, so the fan-out always keeps the rest.
+	const lookup = topology === undefined ? null : neighboursWithin(topology, resolved.banks, caller, operatorOnlyBanks(deps.banks ?? [], config.bankPrefix), Math.floor(budgetMs / 2));
+	// F-2 (review round 1): the leg starts WITH the fan-out, not after it,
+	// and shares the recall budget through its own abort signal, so a slow
+	// or hanging connector can never extend a recall past its budget.
+	const cmLeg = claudeMemLegAllowed(deps, callerSurface) ? claudeMemRecallGroups(deps.claudeMem, query, budgetMs, callerSurface) : Promise.resolve(null);
+	const extras = new Map<string, Neighbour>();
+	let topologyUnread = false;
+	let answered: BankAnswer[];
+	if (topology?.mode === "enforce") {
+		const found = await lookup; // Waits half the budget at most; a query given up on finishes unread.
+		topologyUnread = found === null;
+		for (const neighbour of found ?? []) extras.set(neighbour.bank, neighbour);
+		answered = await recallAcrossBanks(config, [...resolved.banks, ...extras.keys()], query, caller, fetchImpl, Math.max(1, deadline - Date.now()));
+		// A registered bank nothing was retained into yet is empty, not an outage. Any other failure of a linked bank is
+		// reported like a configured bank's: the reply is partial, so it says `degraded` and is not kept.
+		answered = answered.filter((answer) => !(extras.has(answer.bank) && answer.failure?.notFound === true));
+	} else {
+		// Both run together and each is bounded (the fan-out by `budgetMs`, the lookup by half of it), so shadow stays
+		// inside the budget. A lookup that missed its wait ends unheard; `neighboursWithin` catches its rejection.
+		const [read, found] = await Promise.all([recallAcrossBanks(config, resolved.banks, query, caller, fetchImpl, budgetMs), lookup]);
+		answered = read;
+		topology?.onShadow?.(found === null ? null : found.length);
+	}
 	const checked = deps.forgotten === undefined ? { answers: answered, unchecked: false, timedOut: false } : await withoutForgotten(deps.forgotten, answered, deadline - Date.now());
 	const { answers, unchecked } = checked;
 	const failures: string[] = [];
@@ -534,6 +737,12 @@ export async function recallMemories(
 		if (answer.failure.timedOut) timedOut = true;
 	}
 	let results = attachRelated(rankedHits(answers, Date.now(), deps.recency, deps.decay), deps.relations ?? []);
+	if (extras.size > 0) {
+		results = results.map((hit) => {
+			const neighbour = extras.get(hit.bank);
+			return neighbour === undefined ? hit : { ...hit, bank_kind: neighbour.bankKind, via_edge: neighbour.via };
+		});
+	}
 	// phase-F9:begin
 	let provenance: ReadonlyMap<string, QualityEvidence> = new Map();
 	// phase-F9:end
@@ -561,14 +770,20 @@ export async function recallMemories(
 		}
 	}
 	// phase-F9:end
+	if (topologyUnread) failures.push("topology: bank edges were not read, only the configured banks answered");
 	if (unchecked) failures.push(checked.timedOut ? "index: forgotten-entry check timed out, hits that name an index entry were withheld" : "index: forgotten-entry check unavailable, hits that name an index entry were withheld");
+	// W3: the claude-mem leg runs beside the Hindsight fan-out, never inside
+	// it. Its failure or refusal changes nothing above — the reply degrades
+	// to Hindsight-only exactly as today (fail-open for recall availability).
+	const cm = await cmLeg;
+	const grouped = cm === null ? {} : { groups: [...groupHindsightHits(results), ...cm.groups], claudeMem: cm.items };
 	if (failures.length > 0) {
 		// A budget miss leads with its own marker whichever banks answered; the
 		// rest keep the outage / partial wording the callers already read.
 		const prefix = timedOut ? "recall-timeout" : results.length === 0 ? "hindsight recall failed" : "partial recall";
-		return { results, degraded: true, notice: UNTRUSTED_MEMORY_NOTICE, reason: `${prefix}: ${failures.join("; ").slice(0, 300)}` };
+		return { results, degraded: true, notice: UNTRUSTED_MEMORY_NOTICE, reason: `${prefix}: ${failures.join("; ").slice(0, 300)}`, ...grouped };
 	}
-	return { results, degraded: false, notice: UNTRUSTED_MEMORY_NOTICE };
+	return { results, degraded: false, notice: UNTRUSTED_MEMORY_NOTICE, ...grouped };
 }
 
 // phase-F9:begin

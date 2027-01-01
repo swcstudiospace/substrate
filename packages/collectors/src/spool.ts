@@ -59,6 +59,7 @@ import {
 	writeSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { envFlag } from "../../mcp-server/src/env-flag.ts";
 import type { EventInput } from "../../mcp-server/src/types.ts";
 
 export const DEFAULT_SPOOL_MAX = 5000;
@@ -74,7 +75,7 @@ const CEILING_MAX_BYTES = 64 * 1024 * 1024;
 const CEILING_TTL_H = 720;
 const CEILING_MAX_ATTEMPTS = 100;
 
-/** The server's `POST /events` body cap (`server.ts` `MAX_BODY_BYTES`). A larger body is a 413 there and is never spooled here. */
+/** The server's `POST /events` body cap (`http-io.ts` `MAX_BODY_BYTES`). A larger body is a 413 there and is never spooled here. */
 export const SPOOL_BODY_CAP_BYTES = 1_000_000;
 
 const BACKOFF_BASE_MS = 30_000;
@@ -133,7 +134,7 @@ export function spoolConfig(env: NodeJS.ProcessEnv = process.env): SpoolConfig {
 	const warnings: string[] = [];
 	const rawMode = env.SUBSTRATE_EVENT_SPOOL?.trim().toLowerCase();
 	let mode: SpoolMode = "off";
-	if (rawMode === "on") mode = "on";
+	if (envFlag(rawMode)) mode = "on";
 	else if (rawMode !== undefined && rawMode !== "" && rawMode !== "off") {
 		warnings.push("SUBSTRATE_EVENT_SPOOL must be off or on; using off");
 	}
@@ -531,7 +532,7 @@ export class EventSpool {
 	 * Never throws.
 	 */
 	drain(deliver: (entry: SpoolEntry) => Promise<SpoolDelivery>, options: { budgetMs: number; all?: boolean }): Promise<SpoolDrainReport> {
-		if (this.draining) return this.draining;
+		if (this.draining !== null) return this.draining;
 		this.draining = this.runDrain(deliver, options.budgetMs, options.all === true)
 			.catch((): SpoolDrainReport => ({ delivered: 0, refused: 0, retried: 0, skipped: 0, dropped: 0, held: "error", budgetExhausted: false, remaining: 0, readFailed: false, writeFailed: false, pendingUnsaved: false }))
 			.finally(() => {

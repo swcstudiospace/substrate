@@ -62,6 +62,10 @@ export const BRIEF_SECTION_PRIORITY = {
 	// F15 (SPE-51526): appended live while SUBSTRATE_MEMORY_DIGEST is on, never cached. A digest of memory the surface subscribed to: as droppable as the sessions list.
 	digest: 8,
 	handoffs: 9,
+	// CF-SESSIONS-03, 05 and 13, appended per request while the sessions surface runs: who watched, contends or lacks a rollback point. As urgent as a warning.
+	observed: 2,
+	// CF-INSIGHTS-08 and 11, appended per request while the insights surface runs.
+	findings: 3,
 } as const;
 export type BriefSectionId = keyof typeof BRIEF_SECTION_PRIORITY;
 
@@ -87,6 +91,8 @@ const OMIT_LABEL: Record<BriefSectionId, string> = {
 	worktrees: "worktrees",
 	digest: "digest",
 	handoffs: "handoffs",
+	observed: "session notes",
+	findings: "findings",
 };
 
 /** One selectable line of the compact profile. */
@@ -114,6 +120,10 @@ export interface BriefSection {
 	items: BriefItem[];
 	/** Items the compose step left out before any profile applied (nodes past the compose cap): never selectable, always counted as omitted. */
 	unlisted?: number;
+	/** Already counted as delivered (an offered digest): the compact profile never drops it. Everything droppable goes first; only then may its size pass the byte cap. */
+	pinned?: boolean;
+	/** The memory entries the section shows, for the briefing receipt (CF-SESSIONS-09). */
+	memoryIds?: string[];
 }
 
 export const DEFAULT_COMPACT_NODES = 12;
@@ -364,7 +374,8 @@ export function renderCompactBrief(sections: readonly BriefSection[], stateLine:
 	});
 	const priorityOf = (group: Group): number => BRIEF_SECTION_PRIORITY[group.section.id];
 	const display = [...groups].sort((a, b) => priorityOf(a) - priorityOf(b) || a.index - b.index);
-	const dropOrder = groups.filter((group) => group.section.id !== "heading").sort((a, b) => priorityOf(b) - priorityOf(a) || b.index - a.index);
+	const dropOrder = groups.filter((group) => group.section.id !== "heading" && group.section.pinned !== true).sort((a, b) => priorityOf(b) - priorityOf(a) || b.index - a.index);
+	const budget = cap + groups.reduce((sum, group) => (group.section.pinned === true ? sum + utf8Bytes([foldLine(group.section.title ?? ""), ...group.lines, ""].join("\n")) : sum), 0);
 
 	const render = (): string => {
 		const out = [stateLine];
@@ -398,17 +409,17 @@ export function renderCompactBrief(sections: readonly BriefSection[], stateLine:
 
 	let text = render();
 	while (utf8Bytes(text) > cap && dropOne()) text = render();
-	if (utf8Bytes(text) > cap) {
+	if (utf8Bytes(text) > budget) {
 		const heading = groups.find((group) => group.section.id === "heading" && group.lines.length > 0);
 		const original = heading?.lines[0];
 		if (heading !== undefined && original !== undefined) {
 			heading.lines[0] = "";
-			const room = cap - utf8Bytes(render());
+			const room = budget - utf8Bytes(render());
 			heading.lines[0] = clipBytes(original, Math.max(0, room));
 			text = render();
 		}
 	}
-	return utf8Bytes(text) > cap ? clipBytes(text, cap) : text;
+	return utf8Bytes(text) > budget ? clipBytes(text, budget) : text;
 }
 
 // ── the cached form ──────────────────────────────────────────────────────────
@@ -438,6 +449,8 @@ const SectionSchema = z.object({
 	title: z.string().optional(),
 	items: z.array(ItemSchema).max(MAX_ENTRIES),
 	unlisted: z.number().int().min(0).optional(),
+	pinned: z.boolean().optional(),
+	memoryIds: z.array(z.string()).max(MAX_ENTRIES).optional(),
 });
 
 const SectionsSchema = z.array(SectionSchema).max(MAX_SECTIONS);

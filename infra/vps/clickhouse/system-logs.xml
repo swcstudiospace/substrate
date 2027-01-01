@@ -1,0 +1,16 @@
+<!-- config.d override, DM-167-01 (docs/runbooks/clickhouse-telemetry.md). Stops the system log tables that
+     cost CPU and disk on this one-table store, and keeps query_log for 7 days. Removing a log does not drop
+     the table it already wrote: the runbook does that once. -->
+<clickhouse>
+	<trace_log remove="1"/>
+	<text_log remove="1"/>
+	<opentelemetry_span_log remove="1"/>
+	<asynchronous_metric_log remove="1"/>
+	<processors_profile_log remove="1"/>
+	<metric_log remove="1"/>
+	<query_metric_log remove="1"/>
+	<part_log remove="1"/>
+	<query_log>
+		<ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+	</query_log>
+</clickhouse>

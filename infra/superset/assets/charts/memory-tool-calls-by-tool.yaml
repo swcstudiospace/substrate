@@ -1,0 +1,22 @@
+slice_name: "Tool calls, error rate and p95 by tool"
+viz_type: table
+params:
+  viz_type: table
+  query_mode: aggregate
+  groupby:
+    - tool
+  metrics:
+    - calls
+    - error_rate
+    - p95_ms
+  adhoc_filters:
+    - clause: WHERE
+      expressionType: SIMPLE
+      subject: at
+      operator: TEMPORAL_RANGE
+      comparator: "Last 7 days"
+  row_limit: 1000
+  order_desc: true
+uuid: 8630797b-9fae-4a7e-a247-2d7bf7697b1d
+dataset_uuid: 4394c8aa-84eb-4779-a230-a2144bde1de3
+version: "1.0.0"

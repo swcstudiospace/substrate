@@ -991,10 +991,11 @@ describe("the same answer with the cache off, on and broken", () => {
 
 	test("a refused redis URL leaves the cache off with a reason and answers uncached", async () => {
 		const refused = loadConfig({ DRAGONFLY_URL: "redis://user:pass@cache.example.com:6379/0" });
-		expect(refused.dragonflyRefused).toContain("cache.example.com");
+		expect(refused.dragonflyRefused).toContain("DRAGONFLY_URL");
 		const cache = createReadThroughCache(refused);
 		expect(cache.health().enabled).toBe(false);
-		expect(cache.health().reason).toContain("cache.example.com");
+		expect(cache.health().reason).toContain("DRAGONFLY_URL");
+		expect(cache.health().reason).not.toContain("cache.example.com");
 		const entries = [{ id: "mem-1", text: "the lease is fenced" }];
 		const index = { searchMemory: async () => entries };
 		const substrate = new Substrate(loadConfig({}), { index: index as never, greptime: null, cache, steering: { history: null, liveSessions: null } });
@@ -2243,6 +2244,174 @@ describe("classOf (uplift-4 S4)", () => {
 		expect(classOf("substrate:v1:__proto__:abc")).toBeNull();
 		expect(classOf("substrate:v1:warehouse:3:coverage:abc")).toBe("warehouse");
 		expect(classOf(warehouseCacheKey("3", "coverage", "abc"))).toBe("warehouse");
+	});
+
+	test("docs-search legacy entries without `degraded` are rehydrated on read, not missed (F-36)", async () => {
+		const cache = cacheOf(new FakeRedis());
+		const healthy = { repo: "acme/app", q: "healthy" };
+		const failed = { repo: "acme/app", q: "failed" };
+		const hindsight = { repo: "acme/app", q: "hindsight" };
+		await cache.put("docs-search", "cursor", healthy, { chunks: [], untrusted: "notice", backend: "lightrag" }, 300);
+		await cache.put("docs-search", "cursor", failed, { chunks: [], untrusted: "notice", backend: "hindsight", fallback: "hindsight" }, 300);
+		await cache.put("docs-search", "cursor", hindsight, { chunks: [], untrusted: "notice", backend: "hindsight" }, 300);
+		type Reply = { chunks: unknown[]; untrusted: string; backend: string; degraded: boolean };
+		expect(await cache.peek<Reply>("docs-search", "cursor", healthy)).toMatchObject({ degraded: false, backend: "lightrag" });
+		expect(await cache.peek<Reply>("docs-search", "cursor", failed)).toMatchObject({ degraded: true, backend: "hindsight" });
+		// F-100: bare `hindsight` is never a configured backend, so it rehydrates degraded.
+		expect(await cache.peek<Reply>("docs-search", "cursor", hindsight)).toMatchObject({ degraded: true, backend: "hindsight" });
+	});
+
+	test("docs-search malformed degradation fields are rejected, not rehydrated-and-served (F-53)", async () => {
+		const cache = cacheOf(new FakeRedis());
+		const badFallback = { repo: "acme/app", q: "bad-fallback" };
+		const badDatasets = { repo: "acme/app", q: "bad-datasets" };
+		const badDegraded = { repo: "acme/app", q: "bad-degraded" };
+		const goodDatasets = { repo: "acme/app", q: "good-datasets" };
+		await cache.put("docs-search", "cursor", badFallback, { chunks: [], untrusted: "notice", backend: "index", fallback: null }, 300);
+		await cache.put("docs-search", "cursor", badDatasets, { chunks: [], untrusted: "notice", backend: "index", degraded_datasets: [{ dataset: 1 }] }, 300);
+		await cache.put("docs-search", "cursor", badDegraded, { chunks: [], untrusted: "notice", backend: "index", degraded: "true" }, 300);
+		await cache.put(
+			"docs-search",
+			"cursor",
+			goodDatasets,
+			{ chunks: [], untrusted: "notice", backend: "index", degraded_datasets: [{ dataset: "d", reason: "boom" }] },
+			300,
+		);
+		type Reply = { chunks: unknown[]; untrusted: string; backend: string; degraded: boolean };
+		expect(await cache.peek<Reply>("docs-search", "cursor", badFallback)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", badDatasets)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", badDegraded)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", goodDatasets)).toMatchObject({ degraded: true, backend: "index" });
+	});
+
+	test("docs-search rehydration clones degraded_datasets entries: holder mutation does not persist (F-77)", async () => {
+		const cache = cacheOf(new FakeRedis());
+		const args = { repo: "acme/app", q: "clone-datasets" };
+		await cache.put(
+			"docs-search",
+			"cursor",
+			args,
+			{ chunks: [{ title: "t" }], untrusted: "notice", backend: "index", degraded_datasets: [{ dataset: "d", reason: "boom" }] },
+			300,
+		);
+		type Reply = { chunks: Array<{ title: string }>; untrusted: string; backend: string; degraded: boolean; degraded_datasets: Array<{ dataset: string; reason: string }> };
+		const first = await cache.peek<Reply>("docs-search", "cursor", args);
+		const firstDataset = first?.degraded_datasets[0];
+		if (firstDataset !== undefined) firstDataset.reason = "mutated";
+		const firstChunk = first?.chunks[0];
+		if (firstChunk !== undefined) firstChunk.title = "mutated";
+		const second = await cache.peek<Reply>("docs-search", "cursor", args);
+		expect(second?.degraded_datasets[0]?.reason).toBe("boom");
+		expect(second?.chunks[0]?.title).toBe("t");
+		expect(second?.degraded_datasets[0]).not.toBe(first?.degraded_datasets[0]);
+	});
+
+	test("docs-search corrupt backend/reason/array-chunk entries are misses; graph/context rehydration clones nested entries (F-85/F-86/F-87)", async () => {
+		const cache = cacheOf(new FakeRedis());
+		const arrayChunk = { repo: "acme/app", q: "array-chunk" };
+		const missingBackend = { repo: "acme/app", q: "missing-backend" };
+		const badBackend = { repo: "acme/app", q: "bad-backend" };
+		const badReason = { repo: "acme/app", q: "bad-reason" };
+		const nested = { repo: "acme/app", q: "nested-clone" };
+		await cache.put("docs-search", "cursor", arrayChunk, { chunks: [["x"]], untrusted: "n", backend: "index" }, 300);
+		await cache.put("docs-search", "cursor", missingBackend, { chunks: [], untrusted: "n" }, 300);
+		await cache.put("docs-search", "cursor", badBackend, { chunks: [], untrusted: "n", backend: 123 }, 300);
+		await cache.put("docs-search", "cursor", badReason, { chunks: [], untrusted: "n", backend: "index", reason: { x: 1 } }, 300);
+		await cache.put(
+			"docs-search",
+			"cursor",
+			nested,
+			{
+				chunks: [{ title: "t" }],
+				untrusted: "notice",
+				backend: "index",
+				graph: { entities: 1, relations: 2 },
+				context: {
+					memories: [{ id: "m1", text: "hi", scope: null, repo: null }],
+					events: [{ id: "e1", ts: "2026-01-01T00:00:00.000Z", kind: "k", surface: "cursor", summary: "s" }],
+					untrusted: "n",
+				},
+			},
+			300,
+		);
+		type Reply = {
+			chunks: Array<{ title: string }>;
+			untrusted: string;
+			backend: string;
+			degraded: boolean;
+			graph: { entities: number; relations: number };
+			context: { memories: Array<{ id: string; text: string }>; events: Array<{ id: string; summary: string }>; untrusted: string };
+		};
+		expect(await cache.peek<Reply>("docs-search", "cursor", arrayChunk)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", missingBackend)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", badBackend)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", badReason)).toBeFalsy();
+		// F-106: malformed context entries are misses, not rehydrated-and-served.
+		const badMemory = { repo: "acme/app", q: "bad-memory" };
+		const badEvent = { repo: "acme/app", q: "bad-event" };
+		await cache.put("docs-search", "cursor", badMemory, {
+			chunks: [],
+			untrusted: "n",
+			backend: "index",
+			context: { memories: [{}], events: [], untrusted: "n" },
+		}, 300);
+		await cache.put("docs-search", "cursor", badEvent, {
+			chunks: [],
+			untrusted: "n",
+			backend: "index",
+			context: { memories: [], events: [{ id: 1, ts: "t", kind: "k", surface: "s", summary: "x" }], untrusted: "n" },
+		}, 300);
+		expect(await cache.peek<Reply>("docs-search", "cursor", badMemory)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", badEvent)).toBeFalsy();
+		const first = await cache.peek<Reply>("docs-search", "cursor", nested);
+		if (first === null || first === undefined) throw new Error("expected a cached reply");
+		first.graph.entities = 99;
+		const firstMemory = first.context.memories[0];
+		if (firstMemory !== undefined) firstMemory.text = "mutated";
+		const firstEvent = first.context.events[0];
+		if (firstEvent !== undefined) firstEvent.summary = "mutated";
+		const second = await cache.peek<Reply>("docs-search", "cursor", nested);
+		expect(second?.graph.entities).toBe(1);
+		expect(second?.context.memories[0]?.text).toBe("hi");
+		expect(second?.context.events[0]?.summary).toBe("s");
+		expect(second?.context.memories[0]).not.toBe(first?.context.memories[0]);
+		expect(second?.graph).not.toBe(first?.graph);
+	});
+
+	test("docs-search tandem timeout/failed rehydrates healthy; extra top-level fields preserved, nested extras dropped or misses (F-118/F-125/F-126)", async () => {
+		const cache = cacheOf(new FakeRedis());
+		const tandemArgs = { repo: "acme/app", q: "tandem-timeout" };
+		const extraArgs = { repo: "acme/app", q: "extra-fields" };
+		const badSteering = { repo: "acme/app", q: "bad-steering" };
+		await cache.put("docs-search", "cursor", tandemArgs, { chunks: [], untrusted: "n", backend: "index", tandem: { leg: "timeout", lightrag: 1, hindsight: 0, deduplicated: 0 } }, 300);
+		await cache.put("docs-search", "cursor", extraArgs, { chunks: [{ title: "t", bogus: 1, graph: { entities: ["a"], relations: 1, bogus: 2 } }], untrusted: "n", backend: "index", bogusTop: 1, context: { memories: [], events: [], untrusted: "n", bogus: 3 } }, 300);
+		await cache.put("docs-search", "cursor", badSteering, { chunks: [], untrusted: "n", backend: "index", steering: { count: "x" } }, 300);
+		type Reply = { chunks: Array<Record<string, unknown>>; backend: string; degraded: boolean; tandem?: { leg: string }; bogusTop?: unknown; context?: Record<string, unknown> };
+		const tandemHit = await cache.peek<Reply>("docs-search", "cursor", tandemArgs);
+		expect(tandemHit?.degraded).toBe(false);
+		expect(tandemHit?.tandem?.leg).toBe("timeout");
+		const extraHit = await cache.peek<Reply>("docs-search", "cursor", extraArgs);
+		expect(extraHit?.chunks[0]?.bogus).toBeUndefined();
+		expect((extraHit?.chunks[0]?.graph as Record<string, unknown> | undefined)?.bogus).toBeUndefined();
+		// F-125: extra top-level fields on a stored healthy reply survive rehydration.
+		expect(extraHit?.bogusTop).toBe(1);
+		expect(extraHit?.context?.bogus).toBeUndefined();
+		expect(await cache.peek("docs-search", "cursor", badSteering)).toBeFalsy();
+	});
+
+	test("docs-search legacy context memories/events missing scope/repo or core fields rehydrate, not miss (F-127)", async () => {
+		const cache = cacheOf(new FakeRedis());
+		const args = { repo: "acme/app", q: "legacy-context" };
+		await cache.put("docs-search", "cursor", args, {
+			chunks: [],
+			untrusted: "n",
+			backend: "index",
+			context: { memories: [{ id: "m1", text: "hi" }], events: [{ id: "e1" }], untrusted: "n" },
+		}, 300);
+		type Reply = { context?: { memories: Array<Record<string, unknown>>; events: Array<Record<string, unknown>> } };
+		const hit = await cache.peek<Reply>("docs-search", "cursor", args);
+		expect(hit?.context?.memories[0]).toEqual({ id: "m1", text: "hi", scope: null, repo: null });
+		expect(hit?.context?.events[0]).toEqual({ id: "e1", ts: "", kind: "", surface: "", summary: "" });
 	});
 
 	test("the warehouse class carries the 300s ceiling, its gen key and its key builder", () => {

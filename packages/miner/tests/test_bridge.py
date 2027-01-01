@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from substrate_miner import __main__ as cli
 from substrate_miner import bridge
 from substrate_miner.bridge import (
     ProposeClient,
@@ -22,7 +23,6 @@ from substrate_miner.bridge import (
     proposal_for,
     ready,
     replay,
-    resolve_bearer,
     run_once,
 )
 
@@ -82,7 +82,7 @@ def mock_client(env, handler) -> tuple[ProposeClient, list[httpx.Request]]:
         seen.append(request)
         return handler(request)
 
-    client = ProposeClient("http://substrate.test", bearer=KEY, transport=httpx.MockTransport(wrapped))
+    client = ProposeClient("http://127.0.0.1:7410", bearer=KEY, transport=httpx.MockTransport(wrapped))
     return client, seen
 
 
@@ -352,6 +352,24 @@ def test_run_once_413_holds_as_oversize_and_does_not_resend(env):
     assert line["status"] == "held" and line["reason"] == "oversize" and line["id"] == "aaaa0001"
 
 
+def test_run_once_refused_draft_the_plane_cannot_take_is_held_and_not_resent(env):
+    class Plane:
+        def create(self, *_args):
+            return {"ok": False, "code": "dataplane.invalid-input"}
+
+        def query(self, *_args):
+            return None
+
+    path = lib_patch(env)
+    client, seen = mock_client(env, reply(400, {"error": "secret-like content"}))
+    for _ in range(2):
+        run_once(client, pending_dir=env["pending"], library=env["library"], hermes_skills=env["hermes_skills"],
+                 log_path=env["log"], held_path=env["held"], now=NOW, plane=Plane())
+    assert path.exists() and len(seen) == 1
+    [line] = log_lines(env)
+    assert line["status"] == "held" and line["reason"] == "oversize"
+
+
 def test_run_once_never_sends_a_body_over_the_route_cap(env, monkeypatch):
     monkeypatch.setattr(bridge, "ROUTE_MAX_BYTES", 2_000)
     path = stage(env["pending"], "aaaa0001", {"action": "write_file", "name": "lib-skill",
@@ -390,36 +408,49 @@ def test_run_once_missing_bearer_keeps_everything_and_reports_failure(env, tmp_p
     monkeypatch.delenv("SUBSTRATE_TOKEN_FILE", raising=False)
     empty = tmp_path / "empty-tokens"
     empty.mkdir()
-    client = ProposeClient("http://substrate.test", tokens_dir=empty,
+    client = ProposeClient("http://127.0.0.1:7410", tokens_dir=empty,
                            transport=httpx.MockTransport(reply(200, OPENED)))
     result = run(env, client)
     assert result.ok is False
     assert path.exists() and log_lines(env) == []
 
 
-def test_resolve_bearer_follows_the_token_resolver_order(tmp_path, monkeypatch):
-    tokens = tmp_path / "tokens"
-    tokens.mkdir()
-    (tokens / "hermes").write_text("dir-bearer\n")
-    named = tmp_path / "named.token"
-    named.write_text("file-bearer\n")
+@pytest.mark.parametrize("variable", ["SUBSTRATE_TOKEN", "SUBSTRATE_TOKEN_FILE"])
+def test_bridge_refuses_to_run_with_a_single_token_variable(monkeypatch, capsys, variable):
     monkeypatch.delenv("SUBSTRATE_TOKEN", raising=False)
     monkeypatch.delenv("SUBSTRATE_TOKEN_FILE", raising=False)
-    assert resolve_bearer("hermes", env={}, read=lambda p: None) is None
-    assert resolve_bearer("hermes", env={"SUBSTRATE_TOKENS_DIR": str(tokens)}) == "dir-bearer"
-    assert resolve_bearer("hermes", env={"SUBSTRATE_TOKEN_FILE": str(named),
-                                         "SUBSTRATE_TOKENS_DIR": str(tokens)}) == "file-bearer"
-    assert resolve_bearer("hermes", env={"SUBSTRATE_TOKEN": "env-bearer",
-                                         "SUBSTRATE_TOKEN_FILE": str(named),
-                                         "SUBSTRATE_TOKENS_DIR": str(tokens)}) == "env-bearer"
-    assert resolve_bearer("no such surface!", env={"SUBSTRATE_TOKENS_DIR": str(tokens)}) is None
+    monkeypatch.setenv(variable, "secret-value")
+    monkeypatch.setattr(cli, "_tick", lambda: pytest.fail("the bridge must not run"))
+    assert cli.main(["bridge", "--once"]) == 1
+    err = capsys.readouterr().err
+    assert variable in err and "secret-value" not in err
+
+
+def test_bridge_runs_when_the_single_token_variables_are_empty(monkeypatch):
+    monkeypatch.setenv("SUBSTRATE_TOKEN", "")
+    monkeypatch.setenv("SUBSTRATE_TOKEN_FILE", "")
+    monkeypatch.setattr(cli, "_tick", lambda: 0)
+    assert cli.main(["bridge", "--once"]) == 0
+
+
+@pytest.mark.parametrize("url", ["https://substrate.example", "http://localhost:7410", "http://[::1]:7410",
+                                 "http://box.tail1234.ts.net", "http://100.64.0.1:7410"])
+def test_propose_client_accepts_safe_urls(url):
+    ProposeClient(url, bearer=KEY).close()
+
+
+@pytest.mark.parametrize("url", ["http://substrate.example", "http://100.128.0.1", "http://10.0.0.1",
+                                 "http://ts.net.example.com", "http://127.0.0.1@evil.example", "ftp://localhost"])
+def test_propose_client_refuses_to_expose_the_bearer(url):
+    with pytest.raises(bridge.UnsafeURL):
+        ProposeClient(url, bearer=KEY)
 
 
 def test_drain_client_resolves_the_queue_surface_bearer(env, tmp_path, monkeypatch):
     (env["tokens"] / "omp").write_text("omp-bearer\n")
     monkeypatch.delenv("SUBSTRATE_TOKEN", raising=False)
     monkeypatch.delenv("SUBSTRATE_TOKEN_FILE", raising=False)
-    client = ProposeClient("http://substrate.test", surface="omp", tokens_dir=env["tokens"],
+    client = ProposeClient("http://127.0.0.1:7410", surface="omp", tokens_dir=env["tokens"],
                            transport=httpx.MockTransport(reply(200, OPENED)))
     assert client.bearer() == "omp-bearer"
     queue = tmp_path / "omp-queue"
@@ -490,6 +521,23 @@ def test_library_holds_resolve_by_propose_or_reject_never_approve(env, case):
     assert "may approve" not in resolve
 
 
+def test_run_once_saves_held_state_when_unlink_and_log_fail(env, monkeypatch):
+    lib_patch(env)
+    stage(env["pending"], "dddd0001", {"action": "patch", "name": "local-skill", "old_string": "Step one.",
+                                       "new_string": "Step one."})
+    env["log"].mkdir(parents=True)  # every log write fails
+
+    def refuse(self, missing_ok=False):
+        raise PermissionError(self)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    client, _ = mock_client(env, reply(200, OPENED))
+    result = run(env, client)
+    assert result.proposed == 1 and result.held == 1
+    # The unlogged hold is not remembered, so its line is written once logging works again.
+    assert json.loads(env["held"].read_text()) == {}
+
+
 # --- queue drain ------------------------------------------------------------------------------
 
 
@@ -544,6 +592,16 @@ def test_drain_queue_keeps_bodies_on_a_transport_error(env):
     assert path.exists()
 
 
+def test_drain_queue_never_overwrites_an_earlier_rejected_file(env, tmp_path):
+    queue = tmp_path / "queue"
+    queue.mkdir()
+    client, _ = mock_client(env, reply(200, OPENED))
+    for text in ("first {", "second {"):
+        (queue / "s.json").write_text(text)
+        drain_queue(queue, "omp", client, log_path=env["log"])
+    assert sorted(p.read_text() for p in (queue / "rejected").iterdir()) == ["first {", "second {"]
+
+
 def test_drain_queue_rejects_a_body_claiming_another_surface(env):
     queue = env["tmp"] / "omp-queue"
     path = queued(queue, "sneaky", "claude-code")
@@ -559,7 +617,7 @@ def test_drain_queue_with_a_missing_bearer_keeps_everything(env, tmp_path, monke
     monkeypatch.delenv("SUBSTRATE_TOKEN_FILE", raising=False)
     empty = tmp_path / "empty-tokens"
     empty.mkdir()
-    client = ProposeClient("http://substrate.test", tokens_dir=empty,
+    client = ProposeClient("http://127.0.0.1:7410", tokens_dir=empty,
                            transport=httpx.MockTransport(reply(200, OPENED)))
     result = drain_queue(queue, "omp", client, log_path=env["log"])
     assert result.ok is False and path.exists()

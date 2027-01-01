@@ -49,3 +49,6 @@ venv/
 
 # Generated CI review output, never source
 .muse-review-artifacts/
+
+# Personal Bazel overrides, try-imported by .bazelrc (docs/bazel.md). Never commit.
+user.bazelrc

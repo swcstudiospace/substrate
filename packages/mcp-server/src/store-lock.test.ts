@@ -185,7 +185,7 @@ describe("no caller reaches the ledger with SQL", () => {
 		// tool ever took a statement, a summary, or a column name, the redaction and
 		// append-only guarantees on the write path would still hold — but every row in the
 		// ledger would be reachable by whatever SQL a caller cared to send.
-		for (const file of ["mcp.ts", "server.ts", "service.ts"]) {
+		for (const file of ["mcp.ts", "mcp-attribution.ts", "mcp-fabric-grants.ts", "rag-machine.ts", "rag-flow.ts", "server.ts", "events-stream.ts", "http-io.ts", "mcp-http.ts", "service.ts", "service/adapters.ts", "service/capability-router.ts", "service/event-query.ts", "service/memory-search-request.ts"]) {
 			// The offending lines, not the file: a failure here should read as a diff.
 			const offending = read(join(LEDGER_PACKAGE, file))
 				.split("\n")
@@ -540,6 +540,9 @@ describe("no Hindsight reads or credentials outside the MCP server", () => {
 	test("nothing outside the MCP server names HINDSIGHT_", async () => {
 		const offenders = (await filesMatching("**/*.ts"))
 			.filter((path) => !path.startsWith(LEDGER_PACKAGE))
+			// `scripts/docs-lint.test.ts` names the env vars only to assert the outage runbook
+			// documents their flag-off rollback; it reads no value and carries no credential.
+			.filter((path) => path !== join("scripts", "docs-lint.test.ts"))
 			.filter((path) => /HINDSIGHT_/.test(read(path)));
 
 		expect(offenders).toEqual([]);

@@ -53,7 +53,7 @@ import {
 	type RestoreTarget,
 } from "./index-archive.ts";
 import type { IndexRestoreTx, IndexSnapshotReader } from "./index-store.ts";
-import { loadIndexArchiveSettings, DEFAULT_INDEX_ARCHIVE_SETTINGS } from "./config.ts";
+import { loadIndexArchiveSettings, DEFAULT_INDEX_ARCHIVE_SETTINGS } from "./ledger-settings.ts";
 import type { EventInput } from "./types.ts";
 
 const NOW = Date.parse("2026-10-14T03:15:00.000Z");
@@ -71,6 +71,8 @@ function cell(column: ArchiveColumn, i: number): string | number | boolean | nul
 	if (column.type === "bigint") return String(i);
 	if (column.type === "jsonb") return `{"i":${i}}`;
 	if (column.type === "bool") return i % 2 === 0;
+	if (column.type === "float8") return i + 0.5;
+	if (column.type === "text[]") return `{reader-${pad}}`;
 	return `2026-10-14T00:00:00.${String(i % 1_000_000).padStart(6, "0")}Z`;
 }
 

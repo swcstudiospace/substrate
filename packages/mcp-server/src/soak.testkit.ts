@@ -26,14 +26,13 @@ import { loadConfig } from "./config.ts";
 import { ledgerWriteReader } from "./consistency-run.ts";
 import type { ConsistencyReaders, IndexCursor, PlaneReader } from "./consistency-verify.ts";
 import { eventHash } from "./event.ts";
-import { INGEST_LAG_MS, type AnchorRow, type EventQuery, type GreptimeClient, type HourLeaf } from "./greptime.ts";
+import { INGEST_LAG_MS, type AnchorRow, type EventQuery, type HourLeaf } from "./greptime.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
-import type { IndexStore } from "./index-store.ts";
 import { isForgetMarker } from "./memory-forget.ts";
 import { contentHash } from "./memory-write.ts";
 import { clearEnsuredBanks, type RecallHit } from "./planes/hindsight.ts";
 import { Substrate } from "./service.ts";
-import { FakeIndex, FakeLedger, ckptId, connect, type McpHarness } from "./session-rollback.testkit.ts";
+import { FakeIndex, FakeLedger, ckptId, connect, fakeStores, type McpHarness } from "./session-rollback.testkit.ts";
 import type { MemoryEntry, SubstrateEvent } from "./types.ts";
 
 export { seeded };
@@ -419,9 +418,8 @@ export async function boot(fakes: Fakes, env: Record<string, string> = {}): Prom
 	clearEnsuredBanks();
 	const cache = new ReadThroughCache({ redis: fakes.redis, enabled: true, log: () => {} });
 	const substrate = new Substrate(loadConfig({ SOLANA_ANCHOR_PUBKEY: SOAK_SIGNER, ...env }), {
-		index: fakes.index as unknown as IndexStore,
+		...fakeStores(fakes.index, fakes.ledger),
 		steering: { history: null, liveSessions: null },
-		greptime: fakes.ledger as unknown as GreptimeClient,
 		hindsightFetch: async (input, init) => (fakes.faults.planeDown ? Response.json({ detail: "injected outage" }, { status: 503 }) : fakes.plane.fetch(input, init)),
 		cache,
 		rpc: fakes.rpc,
@@ -502,7 +500,7 @@ export function consistencyReaders(fakes: Fakes): ConsistencyReaders {
 			documentShared: async (entry) => fakes.index.memoryDocumentShared(entry),
 		},
 		plane,
-		ledger: ledgerWriteReader(fakes.ledger as unknown as Pick<GreptimeClient, "queryEvents">),
+		ledger: ledgerWriteReader(fakes.ledger),
 		outbox: { parkedEntryIds: async () => new Set<string>() },
 	};
 }
@@ -626,8 +624,7 @@ function originOfCaller(): { origin: string; production: boolean } {
 	return { origin: "unknown", production: false };
 }
 
-type TimerFn = (callback: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => unknown;
-type ClearFn = (handle: unknown) => void;
+type TimerGlobals = Pick<typeof globalThis, "setTimeout" | "setInterval" | "clearTimeout" | "clearInterval">;
 
 /**
  * Records every `setTimeout` and `setInterval` made through the global functions while installed, and forgets one when it
@@ -636,56 +633,50 @@ type ClearFn = (handle: unknown) => void;
  * that is the limit of this seam, and the production code under test reads the globals at call time.
  */
 export class HandleTracker {
-	private readonly live = new Map<unknown, TrackedTimer>();
-	private saved: { setTimeout: unknown; setInterval: unknown; clearTimeout: unknown; clearInterval: unknown } | null = null;
+	private readonly live = new Map<NodeJS.Timeout, TrackedTimer>();
+	private saved: TimerGlobals | null = null;
 
 	install(): void {
 		if (this.saved !== null) throw new Error("the handle tracker is already installed");
-		const scope = globalThis as unknown as Record<string, unknown>;
-		const rawSetTimeout = scope["setTimeout"] as TimerFn;
-		const rawSetInterval = scope["setInterval"] as TimerFn;
-		const rawClearTimeout = scope["clearTimeout"] as ClearFn;
-		const rawClearInterval = scope["clearInterval"] as ClearFn;
+		const { setTimeout: rawSetTimeout, setInterval: rawSetInterval, clearTimeout: rawClearTimeout, clearInterval: rawClearInterval } = globalThis;
 		this.saved = { setTimeout: rawSetTimeout, setInterval: rawSetInterval, clearTimeout: rawClearTimeout, clearInterval: rawClearInterval };
 		const live = this.live;
-		scope["setTimeout"] = (callback: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]): unknown => {
-			const handle: unknown = rawSetTimeout(
-				(...args: unknown[]) => {
-					live.delete(handle);
-					callback(...args);
-				},
-				ms,
-				...rest,
-			);
-			live.set(handle, { kind: "timeout", ...originOfCaller() });
-			return handle;
-		};
-		scope["setInterval"] = (callback: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]): unknown => {
-			const handle = rawSetInterval(callback, ms, ...rest);
-			live.set(handle, { kind: "interval", ...originOfCaller() });
-			return handle;
-		};
-		scope["clearTimeout"] = (handle: unknown): void => {
-			live.delete(handle);
-			rawClearTimeout(handle);
-		};
-		scope["clearInterval"] = (handle: unknown): void => {
-			live.delete(handle);
-			rawClearInterval(handle);
-		};
+		// `Object.assign` because the wrappers implement only the call form, not every overload the globals declare.
+		Object.assign(globalThis, {
+			setTimeout: (callback: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]): NodeJS.Timeout => {
+				const handle: NodeJS.Timeout = rawSetTimeout(
+					(...args: unknown[]) => {
+						live.delete(handle);
+						callback(...args);
+					},
+					ms,
+					...rest,
+				);
+				live.set(handle, { kind: "timeout", ...originOfCaller() });
+				return handle;
+			},
+			setInterval: (callback: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]): NodeJS.Timeout => {
+				const handle: NodeJS.Timeout = rawSetInterval(callback, ms, ...rest);
+				live.set(handle, { kind: "interval", ...originOfCaller() });
+				return handle;
+			},
+			clearTimeout: (handle?: NodeJS.Timeout): void => {
+				if (handle !== undefined) live.delete(handle);
+				rawClearTimeout(handle);
+			},
+			clearInterval: (handle?: NodeJS.Timeout): void => {
+				if (handle !== undefined) live.delete(handle);
+				rawClearInterval(handle);
+			},
+		});
 	}
 
 	/** Put the real timer functions back and clear what is still live, so a failed test leaves no interval running. */
 	uninstall(): void {
 		if (this.saved === null) return;
-		const scope = globalThis as unknown as Record<string, unknown>;
-		const rawClearTimeout = this.saved.clearTimeout as ClearFn;
-		for (const handle of this.live.keys()) rawClearTimeout(handle);
+		for (const handle of this.live.keys()) this.saved.clearTimeout(handle);
 		this.live.clear();
-		scope["setTimeout"] = this.saved.setTimeout;
-		scope["setInterval"] = this.saved.setInterval;
-		scope["clearTimeout"] = this.saved.clearTimeout;
-		scope["clearInterval"] = this.saved.clearInterval;
+		Object.assign(globalThis, this.saved);
 		this.saved = null;
 	}
 

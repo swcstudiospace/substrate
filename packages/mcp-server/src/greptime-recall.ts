@@ -9,6 +9,9 @@ import type { DerivedMemoryHit } from "./memory-recall.ts";
 import type { MergedMemoryResults } from "./memory-search.ts";
 import { normalizeRecallText } from "./anda/wiring.ts";
 
+// XFD-76 mode/gate lives in the leaf `greptime-mode.ts` (config imports it without pulling this stack in); re-exported here for existing callers.
+export { assertGreptimeEnforceAllowed, greptimeEvidenceRow, parseGreptimeRecallMode, RECORDED_GREPTIME_SOAK_ROWS, resolveGreptimeRecallMode, type GreptimeRecallMode } from "./greptime-mode.ts";
+
 /** The newest events read per served graph. */
 export const GREPTIME_RECALL_ROWS = 100;
 /** The most served graphs read in one search. */

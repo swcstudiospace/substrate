@@ -31,6 +31,7 @@ import { join } from "node:path";
 import { RedisClient, SQL } from "bun";
 import { WAREHOUSE_GEN_KEY } from "../cache.ts";
 import { redact } from "../redact.ts";
+import { indexPoolSettingsFromEnv, indexSqlOptions } from "../index-store.ts";
 import { bankForSurface, bankStats, hindsightFromEnv, listBanks, RELATION_BANK_SURFACE } from "./hindsight.ts";
 
 /** One cell of a source row, already flattened to a warehouse-safe scalar. */
@@ -43,6 +44,23 @@ export type LedgerEnvRecord = Readonly<Record<string, string | undefined>>;
 /** The largest row limit a source read will honour (integer, inclusive). */
 const MAX_SOURCE_ROWS = 200_000;
 const LEDGER_QUERY_TIMEOUT_MS = 15_000;
+/** The largest ledger response body read into memory; a larger one fails the pass. */
+const LEDGER_MAX_BODY_BYTES = 128 * 1024 * 1024;
+/** The statement's share of the Postgres deadline when the statement timeout is switched off. */
+const PG_UNBOUNDED_STATEMENT_DEADLINE_MS = 60_000;
+/** ETL reads count and page large sources, so their statement bound is at least this, not the request pool's 5 s default. */
+const ETL_STATEMENT_TIMEOUT_MS = 60_000;
+
+/** Settles with `work`, or rejects after `ms`; the late result of a hung call is dropped. */
+async function withDeadline<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+	const { promise: expired, reject } = Promise.withResolvers<never>();
+	const timer = setTimeout(() => reject(new Error(`${label} exceeded ${ms} ms`)), ms);
+	try {
+		return await Promise.race([work, expired]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 function assertLimit(limit: number): void {
 	if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SOURCE_ROWS) {
@@ -101,13 +119,39 @@ function isRecordRow(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Run one fixed SELECT against Postgres via Bun SQL and return plain rows. The statement is built by this module only. */
+/** Run one fixed SELECT against Postgres via Bun SQL and return plain rows. The statement is built by this module only. The client is single-connection and always closed: a default Bun SQL pool opens 10 connections per client, and an unclosed client per call accumulated enough idle connections inside one warehouse sync pass to exhaust Postgres (max_connections) before the pass's later reads — the failure surfaced as the graph leg's "too many clients already" (W5-F8). */
 async function pgSelect(pgUrl: string, statement: string): Promise<DatabendSourceRow[]> {
-	const sql = new SQL(pgUrl);
-	const result: unknown = await sql.unsafe(statement);
-	if (!Array.isArray(result)) return [];
-	return toSourceRows(result.filter(isRecordRow));
+	const settings = indexPoolSettingsFromEnv();
+	const statementTimeoutMs = settings.statementTimeoutMs === 0 ? 0 : Math.max(settings.statementTimeoutMs, ETL_STATEMENT_TIMEOUT_MS);
+	const sql = new SQL(pgUrl, { ...indexSqlOptions({ ...settings, statementTimeoutMs }), max: 1 });
+	// Covers what the driver's own bounds miss: a server that stops answering mid-result.
+	const deadlineMs = settings.connectTimeoutMs + (statementTimeoutMs || PG_UNBOUNDED_STATEMENT_DEADLINE_MS) + 5_000;
+	try {
+		const result: unknown = await withDeadline(Promise.resolve(sql.unsafe(statement)), deadlineMs, "postgres source read");
+		if (!Array.isArray(result)) return [];
+		return toSourceRows(result.filter(isRecordRow));
+	} finally {
+		await sql.close({ timeout: 1 }).catch(() => undefined);
+	}
 }
+
+/**
+ * The row set each mirrored source read selects, shared verbatim by the read
+ * and by countSourceRows. A warehouse mirror prune runs only when its read
+ * returned exactly the source count, so the count must carry the read's own
+ * predicate: a filter added here (a WHERE on status, scope, …) narrows both
+ * the read and its completeness count, never one of them, and cannot leave
+ * the prune permanently skipped on a count mismatch.
+ */
+const MIRROR_SOURCE_FROM = {
+	// A forgotten entry (`superseded_by` = `forgotten:<id>`, memory-forget.ts) never reaches the warehouse, so a sync cannot undo an erasure.
+	memory_entries: "FROM memory_entries WHERE (superseded_by IS NULL OR superseded_by NOT LIKE 'forgotten:%')",
+	graph_edges: "FROM graph_edges",
+	graph_steps: "FROM graph_steps",
+} as const;
+
+/** A source table a warehouse mirror prune checks its read against. */
+export type MirrorSourceTable = keyof typeof MIRROR_SOURCE_FROM;
 
 /**
  * Memory entries, newest first. Columns are the memory table's own (id,
@@ -118,7 +162,7 @@ export async function readMemorySource(pgUrl: string, limit: number): Promise<Da
 	assertLimit(limit);
 	return pgSelect(
 		pgUrl,
-		`SELECT id, subject, body, scope, kind, writer, actor, graph_id, repo, created FROM memory_entries ORDER BY created DESC LIMIT ${limit}`,
+		`SELECT id, subject, body, scope, kind, writer, actor, graph_id, repo, created ${MIRROR_SOURCE_FROM.memory_entries} ORDER BY created DESC LIMIT ${limit}`,
 	);
 }
 
@@ -144,7 +188,7 @@ export async function readGraphSource(pgUrl: string, limit: number, offset = 0):
 export async function readGraphEdgesSource(pgUrl: string, limit: number, offset = 0) {
 	assertLimit(limit);
 	assertOffset(offset);
-	return pgSelect(pgUrl, `SELECT graph_id, from_node, to_node, kind FROM graph_edges ORDER BY graph_id, from_node, to_node, kind LIMIT ${limit} OFFSET ${offset}`);
+	return pgSelect(pgUrl, `SELECT graph_id, from_node, to_node, kind ${MIRROR_SOURCE_FROM.graph_edges} ORDER BY graph_id, from_node, to_node, kind LIMIT ${limit} OFFSET ${offset}`);
 }
 
 /**
@@ -156,7 +200,74 @@ export async function readGraphEdgesSource(pgUrl: string, limit: number, offset 
 export async function readGraphStepsSource(pgUrl: string, limit: number, offset = 0) {
 	assertLimit(limit);
 	assertOffset(offset);
-	return pgSelect(pgUrl, `SELECT graph_id, node_id, step, linear_sub_issue_id, notion_page, state FROM graph_steps ORDER BY graph_id, node_id, step LIMIT ${limit} OFFSET ${offset}`);
+	return pgSelect(pgUrl, `SELECT graph_id, node_id, step, linear_sub_issue_id, notion_page, state ${MIRROR_SOURCE_FROM.graph_steps} ORDER BY graph_id, node_id, step LIMIT ${limit} OFFSET ${offset}`);
+}
+
+/** Whether this database has the receipt table: it exists only once `SUBSTRATE_TOOL_RECEIPTS` has migrated it. */
+export async function hasToolReceiptsSource(pgUrl: string): Promise<boolean> {
+	const [row] = await pgSelect(pgUrl, "SELECT to_regclass('tool_call_receipts') IS NOT NULL AS present");
+	return row?.present === "true";
+}
+
+/**
+ * Tool receipts in (recorded_at, receipt_id) order, from `since` on (null: all).
+ * Argument names arrive comma-joined; the arguments themselves were never stored.
+ */
+export async function readToolReceiptsSource(pgUrl: string, since: string | null, limit: number, offset = 0): Promise<DatabendSourceRow[]> {
+	assertLimit(limit);
+	assertOffset(offset);
+	// Re-rendered from the parsed instant, so no caller text reaches the statement.
+	const where = since === null ? "" : ` WHERE recorded_at >= '${new Date(since).toISOString()}'::timestamptz`;
+	return pgSelect(
+		pgUrl,
+		`SELECT receipt_id, call_id, tool, member, outcome, started_at, duration_ms, args_digest, array_to_string(args_keys, ',') AS args_keys, result_digest, summary, surface, session_id, repo, graph_id, node_id, event_id, event_hash, recorded_at FROM tool_call_receipts${where} ORDER BY recorded_at, receipt_id LIMIT ${limit} OFFSET ${offset}`,
+	);
+}
+
+/** Whether this database has the steering audit table: it exists only once the steering audit opt-in has migrated it. */
+export async function hasSteeringAuditSource(pgUrl: string): Promise<boolean> {
+	const [row] = await pgSelect(pgUrl, "SELECT to_regclass('public.planning_steering_audit') IS NOT NULL AS present");
+	return row?.present === "true";
+}
+
+/**
+ * Steering audit rows in (recorded_at, id) order, paged like the receipts
+ * read. The audit is append-only, so a full re-read each pass is safe: the
+ * warehouse dedupes on the derived event id's content hash. Only structural
+ * fields are read — never the directive body.
+ */
+export async function readSteeringAuditSource(pgUrl: string, limit: number, offset = 0): Promise<DatabendSourceRow[]> {
+	assertLimit(limit);
+	assertOffset(offset);
+	return pgSelect(
+		pgUrl,
+		`SELECT directive_id, transition, outcome, reason, author_principal, author_kind, target_session_id, idempotency_surface, recorded_at FROM public.planning_steering_audit ORDER BY recorded_at, id LIMIT ${limit} OFFSET ${offset}`,
+	);
+}
+
+/**
+ * The row count of one mirrored source table over the same row set its read
+ * selects (MIRROR_SOURCE_FROM), the completeness check a warehouse mirror
+ * prune runs against its source read. The table is one of a fixed set, never
+ * caller text.
+ */
+export async function countSourceRows(pgUrl: string, table: MirrorSourceTable): Promise<number> {
+	const [row] = await pgSelect(pgUrl, `SELECT count(*) AS n ${MIRROR_SOURCE_FROM[table]}`);
+	return Number(row?.n);
+}
+
+/** The response body as text, refusing (and cancelling) one larger than `maxBytes`. */
+async function readCappedText(response: Response, maxBytes: number): Promise<string> {
+	if (response.body === null) return "";
+	const decoder = new TextDecoder();
+	let text = "";
+	let bytes = 0;
+	for await (const chunk of response.body) {
+		bytes += chunk.byteLength;
+		if (bytes > maxBytes) throw new Error(`ledger response exceeds ${maxBytes} bytes`);
+		text += decoder.decode(chunk, { stream: true });
+	}
+	return text + decoder.decode();
 }
 
 /** One ledger statement over HTTP, rows back as objects keyed by column name. Errors are redacted and truncated. */
@@ -174,7 +285,7 @@ async function ledgerQuery(env: LedgerEnvRecord, statement: string): Promise<Arr
 		body: new URLSearchParams({ sql: statement }),
 		signal: AbortSignal.timeout(LEDGER_QUERY_TIMEOUT_MS),
 	});
-	const text = await response.text();
+	const text = await readCappedText(response, LEDGER_MAX_BODY_BYTES);
 	if (!response.ok) throw new Error(`ledger query failed (http ${response.status}): ${redact(text).slice(0, 300)}`);
 	let parsed: unknown;
 	try {
@@ -231,6 +342,8 @@ const CACHE_SCAN_MATCH = "substrate:*";
 const CACHE_SCAN_COUNT = 500;
 const CACHE_SCAN_MAX_ROUNDS = 1_000;
 const CACHE_CONNECT_TIMEOUT_MS = 5_000;
+/** The whole of one cache operation: connect plus every round trip. */
+const CACHE_DEADLINE_MS = 10_000;
 
 /**
  * The key class of one cache key: the segment after `substrate:v1:` up to
@@ -276,34 +389,38 @@ export function cacheSnapshotRowsFromKeys(keys: Iterable<string>, sampledAt: str
  * any scan error returns null — a skip the caller counts, never a throw
  * across the sync.
  */
-export async function readCacheSnapshotSource(env: LedgerEnvRecord, maxKeys = CACHE_SNAPSHOT_MAX_KEYS): Promise<DatabendSourceRow[] | null> {
+export async function readCacheSnapshotSource(env: LedgerEnvRecord, maxKeys = CACHE_SNAPSHOT_MAX_KEYS, deadlineMs = CACHE_DEADLINE_MS): Promise<DatabendSourceRow[] | null> {
 	const url = env.DRAGONFLY_URL?.trim();
 	if (!url) return null;
 	const cap = Number.isInteger(maxKeys) && maxKeys >= 1 ? Math.min(maxKeys, CACHE_SNAPSHOT_MAX_KEYS) : CACHE_SNAPSHOT_MAX_KEYS;
 	const sampledAt = new Date().toISOString();
 	let client: RedisClient | null = null;
 	try {
-		client = new RedisClient(url, {
+		const redis = new RedisClient(url, {
 			connectionTimeout: CACHE_CONNECT_TIMEOUT_MS,
-			idleTimeout: 0,
+			idleTimeout: deadlineMs,
 			autoReconnect: false,
 			maxRetries: 0,
 			enableOfflineQueue: false,
 		});
-		await client.connect();
+		client = redis;
 		const seen = new Set<string>();
-		let cursor = "0";
-		let rounds = 0;
-		do {
-			const [next, page] = await client.scan(cursor, "MATCH", CACHE_SCAN_MATCH, "COUNT", CACHE_SCAN_COUNT);
-			cursor = String(next);
-			if (Array.isArray(page)) {
-				for (const key of page) {
-					if (typeof key === "string") seen.add(key);
+		const scan = async (): Promise<void> => {
+			await redis.connect();
+			let cursor = "0";
+			let rounds = 0;
+			do {
+				const [next, page] = await redis.scan(cursor, "MATCH", CACHE_SCAN_MATCH, "COUNT", CACHE_SCAN_COUNT);
+				cursor = String(next);
+				if (Array.isArray(page)) {
+					for (const key of page) {
+						if (typeof key === "string") seen.add(key);
+					}
 				}
-			}
-			rounds++;
-		} while (cursor !== "0" && seen.size < cap && rounds < CACHE_SCAN_MAX_ROUNDS);
+				rounds++;
+			} while (cursor !== "0" && seen.size < cap && rounds < CACHE_SCAN_MAX_ROUNDS);
+		};
+		await withDeadline(scan(), deadlineMs, "cache scan");
 		return cacheSnapshotRowsFromKeys([...seen].slice(0, cap), sampledAt);
 	} catch {
 		return null;
@@ -358,8 +475,9 @@ export async function readAndaDecisionsSource(env: LedgerEnvRecord, limit: numbe
  * persistRun sink is wired to the ledger's recall-runs table (greptime
  * insertAndaRecallRun; read back here with the same column list as
  * recentAndaRecallRuns). Columns: run_id, query_hash, space, state,
- * hit_count, sources_used, cache, nexus, parity (JSON or null), ts. Returns
- * null when unconfigured, like readEventsSource.
+ * hit_count, sources_used, cache, nexus, parity (JSON or null), latency_ms
+ * (null on rows recorded without one), ts. Returns null when unconfigured,
+ * like readEventsSource.
  *
  * Formation has deliberately NO reader here: the formation outbox is a pure
  * in-process queue in the serving process (anda/formation.ts) with no durable
@@ -372,7 +490,7 @@ export async function readAndaRecallRunsSource(env: LedgerEnvRecord, limit: numb
 	if (!env.GREPTIME_URL?.trim()) return null;
 	const rows = await ledgerQuery(
 		env,
-		`SELECT "run_id", "query_hash", "space", "state", "hit_count", "sources_used", "cache", "nexus", "parity", "ts" FROM "anda_recall_runs" ORDER BY "ts" DESC LIMIT ${limit}`,
+		`SELECT "run_id", "query_hash", "space", "state", "hit_count", "sources_used", "cache", "nexus", "parity", "latency_ms", "ts" FROM "anda_recall_runs" ORDER BY "ts" DESC LIMIT ${limit}`,
 	);
 	return toSourceRows(rows);
 }
@@ -956,14 +1074,14 @@ export async function readAndaFsmSnapshotSource(fetchImpl: typeof fetch = fetch,
  * string is `bumped`, `skipped:no-cache-env` (no cache URL in this env
  * record) or `skipped:incr-failed`; this never throws and never blocks a sync.
  */
-export async function bumpWarehouseGeneration(env: LedgerEnvRecord) {
+export async function bumpWarehouseGeneration(env: LedgerEnvRecord, deadlineMs = CACHE_DEADLINE_MS) {
 	const url = env.DRAGONFLY_URL?.trim();
 	if (!url) return "skipped:no-cache-env";
 	let client: RedisClient | null = null;
 	try {
-		client = new RedisClient(url, { connectionTimeout: CACHE_CONNECT_TIMEOUT_MS, idleTimeout: 0, autoReconnect: false, maxRetries: 0, enableOfflineQueue: false });
-		await client.connect();
-		await client.incr(WAREHOUSE_GEN_KEY);
+		const redis = new RedisClient(url, { connectionTimeout: CACHE_CONNECT_TIMEOUT_MS, idleTimeout: deadlineMs, autoReconnect: false, maxRetries: 0, enableOfflineQueue: false });
+		client = redis;
+		await withDeadline(redis.connect().then(() => redis.incr(WAREHOUSE_GEN_KEY)), deadlineMs, "cache generation bump");
 		return "bumped";
 	} catch {
 		return "skipped:incr-failed";

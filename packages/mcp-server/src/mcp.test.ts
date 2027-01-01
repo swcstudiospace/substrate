@@ -10,18 +10,82 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ReadThroughCache, type CacheRedis } from "./cache.ts";
+import { ActionsQueue, InMemoryActionsQueueDriver } from "./loop-actions-queue.ts";
 import { loadConfig } from "./config.ts";
 import type { EventQuery } from "./greptime.ts";
-import { createMcpServer, ingestRefusalIsGate, resetRagMachine } from "./mcp.ts";
+import { createMcpServer } from "./mcp.ts";
+import { getCachedRagResult, ingestRefusalIsGate, ragMachine, resetRagMachine, setCachedRagResult } from "./rag-machine.ts";
 import { Substrate } from "./service.ts";
+import { memoryDocIndexStore, type DocIndexStore } from "./docs-index/store.ts";
 import { auditToolCalls, createObservability } from "./observe.ts";
 import { createTestLiveSessionAuthority } from "./planning/live-session.test-support.ts";
 import { reposSeam } from "./planning/tree.fixtures.ts";
 import type { PlanningFs } from "./planning/index.ts";
+import type { IndexStore } from "./index-store.ts";
 import { withoutHindsightEnv } from "./test-support.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import { ProposeFailed, ProposeRefused, type ProposeOptions, type ProposeResult, type SkillProposer } from "./skills/propose.ts";
 import type { SubstrateEvent, Surface } from "./types.ts";
+
+describe("the LightRAG replay cache (F-80)", () => {
+	test("set/get clone nested chunks, graph and state: holder mutation does not persist", () => {
+		const result = {
+			backend: "index" as const,
+			chunks: [{ content: "c", title: "t", sourceUrl: "u", score: 1 }],
+			graph: { entities: 1, relations: 2 },
+			state: { state: "IDLE" as const, updatedAt: "2026-01-01T00:00:00.000Z", consecutiveFailures: 0, consecutiveSuccesses: 1, stateHash: "h" },
+			degraded: false as const,
+		};
+		setCachedRagResult("f80-test-key", result);
+		const storedChunk = result.chunks[0];
+		if (storedChunk !== undefined) storedChunk.title = "mutated-at-store";
+		result.chunks.push({ content: "x", title: "x", sourceUrl: "x", score: 0 });
+		result.graph.entities = 99;
+		result.state.consecutiveFailures = 99;
+		const first = getCachedRagResult("f80-test-key");
+		expect(first?.chunks).toHaveLength(1);
+		expect(first?.chunks[0]?.title).toBe("t");
+		expect(first?.graph.entities).toBe(1);
+		expect(first?.state.consecutiveFailures).toBe(0);
+		if (first === undefined) throw new Error("expected a cached rag result");
+		const readChunk = first.chunks[0];
+		if (readChunk !== undefined) readChunk.title = "mutated-at-read";
+		first.graph.relations = 99;
+		first.state.consecutiveSuccesses = 99;
+		const second = getCachedRagResult("f80-test-key");
+		expect(second?.chunks[0]?.title).toBe("t");
+		expect(second?.graph.relations).toBe(2);
+		expect(second?.state.consecutiveSuccesses).toBe(1);
+		expect(second?.chunks[0]).not.toBe(first?.chunks[0]);
+	});
+
+	test("clone fallback deep-clones non-plain nested values (F-128)", () => {
+		class Box {
+			v: { n: number };
+			constructor(v: { n: number }) {
+				this.v = v;
+			}
+		}
+		const box = new Box({ n: 1 });
+		const result = {
+			backend: "index" as const,
+			// The function forces the top-level structuredClone to throw, exercising the fallback.
+			chunks: [{ content: "c", title: "t", sourceUrl: "u", score: 1, box, fn: () => 1 }],
+			graph: { entities: 1, relations: 2 },
+			state: { state: "IDLE" as const, updatedAt: "2026-01-01T00:00:00.000Z", consecutiveFailures: 0, consecutiveSuccesses: 1, stateHash: "h" },
+			degraded: false as const,
+		} as never;
+		setCachedRagResult("f128-test-key", result);
+		const first = getCachedRagResult("f128-test-key") as unknown as { chunks: Array<{ box: Box }> } | undefined;
+		if (first === undefined) throw new Error("expected a cached rag result");
+		const firstBox = first.chunks[0]?.box;
+		if (firstBox !== undefined) firstBox.v.n = 99;
+		const second = getCachedRagResult("f128-test-key") as unknown as { chunks: Array<{ box: Box }> } | undefined;
+		expect(second?.chunks[0]?.box.v.n).toBe(1);
+		expect(second?.chunks[0]?.box).not.toBe(box);
+		expect(second?.chunks[0]?.box).not.toBe(firstBox);
+	});
+});
 
 /** A ledger stub recording what was appended and what was asked of it. */
 function ledger(rows: Array<Record<string, unknown>> = []) {
@@ -53,14 +117,15 @@ function ledger(rows: Array<Record<string, unknown>> = []) {
 /** A connected client and the substrate behind it. Closed by the test runner's teardown. */
 async function connect(
 	greptime: unknown,
-	surface: Surface | null = "omp",
+	surface: Surface | { surface: Surface; isOperator: boolean } | null = "omp",
 	env: Record<string, string> = {},
-	deps: { cache?: ReadThroughCache; lightragFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; databendFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; planning?: { fs: PlanningFs; presence: null } } = {},
+	deps: { cache?: ReadThroughCache; lightragFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; databendFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; planning?: { fs: PlanningFs; presence: null }; index?: Pick<IndexStore, "actionsQueue">; docIndex?: DocIndexStore; teiFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response> } = {},
 ) {
 	const config = loadConfig(env);
 	const authority = createTestLiveSessionAuthority();
 	const observability = createObservability(config, {});
-	const substrate = new Substrate(config, { index: null, greptime: greptime as never, steering: { history: null, liveSessions: authority }, ...deps }, observability.observer, {
+	const { index = null, ...rest } = deps;
+	const substrate = new Substrate(config, { index: index as IndexStore | null, greptime: greptime as never, steering: { history: null, liveSessions: authority }, ...rest }, observability.observer, {
 		auditCalls: (caller, calls, transport) => auditToolCalls(observability, caller.surface, calls, transport),
 	});
 	const server = createMcpServer(substrate, surface);
@@ -123,6 +188,22 @@ describe("the tool surface", () => {
 		expect(byName.has("events_verify")).toBe(true);
 		expect(byName.get("events_query")?.annotations?.readOnlyHint).toBe(true);
 		expect(byName.get("events_verify")?.annotations?.readOnlyHint).toBe(true);
+	});
+});
+
+describe("actions_work_order_open", () => {
+	test("the review host's silent_round and non_converge orders open and read back; an unknown kind is refused", async () => {
+		const driver = new InMemoryActionsQueueDriver();
+		const index: Pick<IndexStore, "actionsQueue"> = { actionsQueue: (options) => new ActionsQueue(driver, options) };
+		const { client } = await connect(ledger().greptime, "omp", {}, { index });
+		const open = (kind: string) =>
+			call(client, "actions_work_order_open", { repo: "swcstudiospace/OmpOS", ref: { kind: "pull_request", number: 71 }, task: "Review escalation.", trigger: { kind } });
+
+		for (const kind of ["silent_round", "non_converge"]) expect((await open(kind)).isError).toBe(false);
+		expect((await open("noisy_round")).isError).toBe(true);
+
+		const orders = (await call(client, "actions_queue")).json()["orders"] as Array<{ trigger: { kind: string } }>;
+		expect(orders.map((order) => order.trigger.kind).sort()).toEqual(["non_converge", "silent_round"]);
 	});
 });
 
@@ -207,7 +288,7 @@ describe("events_query", () => {
 		expect(events).toHaveLength(1);
 		expect(events[0]?.hash).toBe(stub.written[0]?.hash);
 		expect(events[0]?.ts).toBe(stub.written[0]?.ts);
-		expect(events[0]?.payload).toEqual({});
+		expect(events[0]?.payload).toEqual({ substrate_writer: "omp" });
 	});
 
 	test("rejects a filter the ledger has no column value for", async () => {
@@ -1185,6 +1266,15 @@ const LIGHTRAG_QUERY_ENV = { LIGHTRAG_URL: "http://lightrag.test", SUBSTRATE_RAG
 const LIGHTRAG_INGEST_ENV = { LIGHTRAG_URL: "http://lightrag.test", SUBSTRATE_RAG_HALF_OPEN_MS: "60000" };
 const LIGHTRAG_BREAKER_ENV = { LIGHTRAG_URL: "http://lightrag.test", SUBSTRATE_RAG_MAX_RETRIES: "0", SUBSTRATE_RAG_HALF_OPEN_MS: "60000" };
 
+const OPERATOR = { surface: "omp", isOperator: true } as const;
+
+test("docs_ingest refuses a caller that is not an operator and uploads nothing", async () => {
+	const { client } = await connect(ledger().greptime, "omp");
+	const refused = await call(client, "docs_ingest", { dataset: "agent-substrate", pages: [PAGE_FOR_INGEST] });
+	expect(refused.isError).toBe(true);
+	expect(refused.json()).toMatchObject({ ok: false, reason: "operator-required" });
+});
+
 describe("docs_ingest refusals do not count against the RAG breaker", () => {
 	const realFetch = globalThis.fetch;
 	beforeEach(() => resetRagMachine());
@@ -1196,7 +1286,7 @@ describe("docs_ingest refusals do not count against the RAG breaker", () => {
 	test("several version.stale and outside-roots refusals leave the machine out of ERROR, and the next query is served", async () => {
 		const plane = stubFetch(async () => lightragAnswer());
 		const seam = reposSeam(["agent-substrate"]);
-		const { client } = await connect(ledger().greptime, "omp", { ...LIGHTRAG_INGEST_ENV, ...seam.env }, seam.stores);
+		const { client } = await connect(ledger().greptime, OPERATOR, { ...LIGHTRAG_INGEST_ENV, ...seam.env }, seam.stores);
 		const stale = { path: "docs/data-planes.md", source_url: "https://example.com/agent-substrate/data-planes", body: "A page.", expected_version: 1 };
 		const outside = { path: "secrets/keys.md", source_url: "https://example.com/agent-substrate/keys", body: "Keys." };
 
@@ -1223,7 +1313,7 @@ describe("docs_ingest refusals do not count against the RAG breaker", () => {
 	test("a plane error still counts: three failed uploads open the breaker", async () => {
 		stubFetch(async () => new Response("upstream down", { status: 500 }));
 		const seam = reposSeam(["agent-substrate"]);
-		const { client } = await connect(ledger().greptime, "omp", { ...LIGHTRAG_INGEST_ENV, ...seam.env }, seam.stores);
+		const { client } = await connect(ledger().greptime, OPERATOR, { ...LIGHTRAG_INGEST_ENV, ...seam.env }, seam.stores);
 
 		for (const n of [1, 2, 3]) {
 			const failed = await call(client, "docs_ingest", {
@@ -1236,7 +1326,7 @@ describe("docs_ingest refusals do not count against the RAG breaker", () => {
 	});
 
 	test("a refusal for a dataset with no lightrag configured never reaches a plane, so the machine stays out of ERROR", async () => {
-		const { client } = await connect(ledger().greptime, "omp", {});
+		const { client } = await connect(ledger().greptime, OPERATOR, { SUBSTRATE_DOCS_BACKEND: "lightrag" });
 
 		for (const n of [1, 2, 3, 4]) {
 			const refused = await call(client, "docs_ingest", {
@@ -1267,7 +1357,7 @@ describe("docs_ingest refusals do not count against the RAG breaker", () => {
 			return Response.json({ detail: "no route" }, { status: 404 });
 		}) as unknown as typeof fetch;
 		const seam = reposSeam(["agent-substrate"]);
-		const { client } = await connect(ledger().greptime, "omp", { ...LIGHTRAG_BREAKER_ENV, ...seam.env }, seam.stores);
+		const { client } = await connect(ledger().greptime, OPERATOR, { ...LIGHTRAG_BREAKER_ENV, ...seam.env }, seam.stores);
 		for (const question of ["trip one", "trip two", "trip three"]) {
 			expect((await call(client, "docs_lightrag_query", { question })).json().fallback).toBe("hindsight");
 		}
@@ -1291,7 +1381,7 @@ describe("docs_ingest refusals do not count against the RAG breaker", () => {
 	});
 
 	test("the refusals that never reach a plane are gate refusals, and a plane error is not", () => {
-		for (const reason of ["dataset-lock-timeout", "lightrag-not-configured", "lightrag-not-configured", "version.stale"]) {
+		for (const reason of ["dataset-lock-timeout", "lightrag-not-configured", "doc-index-not-configured", "version.stale"]) {
 			expect(ingestRefusalIsGate(reason)).toBe(true);
 		}
 		expect(ingestRefusalIsGate("lightrag 500")).toBe(false);
@@ -1374,7 +1464,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 
 		planeHealthy = true;
 		const probed = (await call(client, "docs_search", { question: "the probe" })).json();
-		expect(probed.degraded).toBeUndefined();
+		expect(probed.degraded).toBe(false);
 		expect((await call(client, "docs_rag_state")).json().state).toBe("IDLE");
 	});
 
@@ -1405,7 +1495,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 		// A zero cooldown has already elapsed, so the search after ERROR is the probe; no timer is needed.
 		const { client } = await connect(ledger().greptime, "omp", LIGHTRAG_QUERY_ENV, { cache: new ReadThroughCache({ redis: new MemoryRedis(), enabled: true, log: () => {} }) });
 		// Populates the cache with a healthy, non-degraded reply for the question the probe repeats.
-		expect((await call(client, "docs_search", { question: "the cached question" })).json().degraded).toBeUndefined();
+		expect((await call(client, "docs_search", { question: "the cached question" })).json().degraded).toBe(false);
 
 		planeHealthy = false;
 		for (const question of ["search one", "search two", "search three"]) {
@@ -1416,7 +1506,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 		planeHealthy = true;
 		const before = planeCalls;
 		const probed = (await call(client, "docs_search", { question: "the cached question" })).json();
-		expect(probed.degraded).toBeUndefined();
+		expect(probed.degraded).toBe(false);
 		expect(planeCalls).toBeGreaterThan(before);
 		expect((await call(client, "docs_rag_state")).json().state).toBe("IDLE");
 	});
@@ -1450,7 +1540,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 		}) as unknown as typeof fetch;
 		const { client } = await connect(ledger().greptime, "omp", LIGHTRAG_BREAKER_ENV, { cache: new ReadThroughCache({ redis: new MemoryRedis(), enabled: true, log: () => {} }) });
 		// Populates the cache with a healthy, non-degraded reply for the question the refused search repeats.
-		expect((await call(client, "docs_search", { question: "the cached question" })).json().degraded).toBeUndefined();
+		expect((await call(client, "docs_search", { question: "the cached question" })).json().degraded).toBe(false);
 
 		planeHealthy = false;
 		for (const question of ["search one", "search two", "search three"]) {
@@ -1460,7 +1550,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 
 		const before = planeCalls;
 		const answered = (await call(client, "docs_search", { question: "the cached question" })).json();
-		expect(answered.degraded).toBeUndefined();
+		expect(answered.degraded).toBe(false);
 		expect(answered.chunks).toHaveLength(1);
 		expect(planeCalls).toBe(before);
 	});
@@ -1497,7 +1587,7 @@ describe("a half-open probe is settled only by its own report", () => {
 		}) as unknown as typeof fetch;
 		// A zero cooldown has already elapsed, so the query after ERROR is the probe; no timer is needed.
 		const seam = reposSeam(["agent-substrate"]);
-		const { client } = await connect(ledger().greptime, "omp", { ...LIGHTRAG_QUERY_ENV, ...seam.env }, seam.stores);
+		const { client } = await connect(ledger().greptime, OPERATOR, { ...LIGHTRAG_QUERY_ENV, ...seam.env }, seam.stores);
 		for (const question of ["trip one", "trip two", "trip three"]) {
 			expect((await call(client, "docs_lightrag_query", { question })).json().fallback).toBe("hindsight");
 		}
@@ -1543,7 +1633,7 @@ describe("docs_lightrag_query serves a Hindsight answer as degraded", () => {
 		process.env.HINDSIGHT_BANKS = "sub-omp";
 		try {
 			const reply = await call(client, "docs_lightrag_query", { question: "where is the plan?" });
-			expect(reply.json()).toMatchObject({ degraded: true, fallback: "hindsight", reason: "lightrag 500" });
+			expect(reply.json()).toMatchObject({ backend: "hindsight", degraded: true, fallback: "hindsight", reason: "lightrag 500" });
 		} finally {
 			for (const [name, value] of saved) {
 				if (value === undefined) delete process.env[name];
@@ -1581,7 +1671,7 @@ describe("docs_lightrag_query runs through the LightRAG plane client and its bre
 		expect(substrate.planes.gate("lightrag").breaker?.state()).toBe("open");
 
 		const refused = await call(client, "docs_lightrag_query", { question: "asked while the breaker is open" });
-		expect(refused.json()).toMatchObject({ fallback: "hindsight", reason: expect.stringContaining("lightrag circuit open") });
+		expect(refused.json()).toMatchObject({ backend: "none", fallback: "hindsight", reason: expect.stringContaining("lightrag circuit open") });
 		// The open breaker refused the call before the server saw it.
 		expect(seen).toHaveLength(5);
 
@@ -1636,5 +1726,25 @@ describe("warehouse_search surface filter (G4)", () => {
 		expect(sqls).toHaveLength(2);
 		expect(sqls[1]).toContain("needle");
 		expect(sqls[1]).not.toContain("'omp'");
+	});
+});
+
+describe("docs_search lexical-only answers and RAG admission", () => {
+	beforeEach(() => resetRagMachine());
+	afterEach(() => resetRagMachine());
+
+	test("repeated lexical-only answers say they are degraded without tripping the RAG machine", async () => {
+		const { client } = await connect(
+			ledger().greptime,
+			"omp",
+			{ SUBSTRATE_DOCS_BACKEND: "index", TEI_URL: "http://tei.invalid", SUBSTRATE_RAG_HALF_OPEN_MS: "60000" },
+			{ docIndex: memoryDocIndexStore(), teiFetch: async () => new Response("busy", { status: 503 }) },
+		);
+		for (const n of [1, 2, 3, 4, 5, 6]) {
+			const reply = await call(client, "docs_search", { question: `under load ${n}` });
+			expect(reply.json()).toMatchObject({ backend: "index", degraded: true, reason: expect.stringMatching(/^lexical only: /) });
+		}
+		expect(ragMachine.snapshot().state).not.toBe("ERROR");
+		expect(ragMachine.snapshot().state).not.toBe("DEGRADED");
 	});
 });

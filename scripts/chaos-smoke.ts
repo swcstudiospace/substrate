@@ -5,7 +5,7 @@
  * breaker opens, `/healthz` names it, the brief still answers in time**.
  *
  *   bun run smoke:chaos                      # the ledger, as before
- *   bun run smoke:chaos -- --plane hindsight # one of index|hindsight|lightrag|cache
+ *   bun run smoke:chaos -- --plane hindsight # one of index|hindsight|cache
  *
  * The deterministic proof of the *decisions* is `packages/audit/src/chaos.test.ts`,
  * which runs in CI with no network and gates the build. This script proves the same
@@ -51,8 +51,9 @@
  * was failing on the deployment being healthy — which is the one thing a rehearsal
  * assumes.
  */
+import { envFlag } from "../packages/mcp-server/src/env-flag.ts";
 
-export const CHAOS_PLANES = ["greptime", "index", "hindsight", "lightrag", "cache"] as const;
+export const CHAOS_PLANES = ["greptime", "index", "hindsight", "cache"] as const; // LightRAG is retired: `--plane lightrag` is refused as usage, on purpose.
 export type ChaosPlane = (typeof CHAOS_PLANES)[number];
 
 /** `--plane <name>` or `--plane=<name>`; the ledger when absent. Anything else is a usage error. */
@@ -123,15 +124,41 @@ export function planeOutageIn(body: unknown, plane: ChaosPlane): boolean {
 	return ok === false || state === "open";
 }
 
-/** Whether a read answered `degraded: true` — the fail-open shape recall and docs search share. */
+/**
+ * Whether a read is explicitly degraded — the fail-open shape recall and docs search share.
+ * An absent flag on an unrelated/object/array body with no valid markers is not a degraded
+ * signal, so a healthy reply that never carried the field must not be reported as an outage.
+ */
 export function degradedIn(body: unknown): boolean {
-	return body !== null && typeof body === "object" && "degraded" in body && body.degraded === true;
+	if (body === null || typeof body !== "object" || Array.isArray(body)) return false;
+	const reply = body as Record<string, unknown>;
+	// F-108/F-113/F-139: align with the server boundary (`withInferredDegraded`/`shapeOk`):
+	// infer degradation from valid markers, so a pre-Phase-145/mixed-version server that
+	// omits `degraded` while fallback-serving (`fallback: "hindsight"`, a `hindsight`/`none`
+	// backend, or `degraded_datasets`) still reads as an outage. Present-but-malformed
+	// `degraded` (e.g. proxy-coerced `"false"`), `fallback` (e.g. `null`/`"other"`), or a
+	// non-array `degraded_datasets` is corrupt server-side, so it reads degraded here too —
+	// never healthy. Absent flag with no markers stays false.
+	// F-144: an explicit boolean from a newer server is its verdict — `degraded: false`
+	// wins over a `hindsight`/`none` backend marker, never a false-positive outage.
+	if (reply.degraded === true) return true;
+	if (reply.degraded === false) return false;
+	// Fail closed on present-but-malformed markers only on docs-search bodies
+	// (presence of `chunks`); the same keys on an unrelated shape with different
+	// semantics are not a docs outage signal. Valid markers below still infer.
+	const isDocsSearch = Array.isArray(reply.chunks);
+	if (isDocsSearch && reply.degraded !== undefined && typeof reply.degraded !== "boolean") return true;
+	if (isDocsSearch && reply.fallback !== undefined && reply.fallback !== "hindsight") return true;
+	if (isDocsSearch && reply.degraded_datasets !== undefined && !Array.isArray(reply.degraded_datasets)) return true;
+	if (reply.fallback === "hindsight") return true;
+	if (reply.backend === "hindsight" || reply.backend === "none") return true;
+	if (Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0) return true;
+	return false;
 }
 
 /** The read that must degrade while `plane` is down, if any; the brief covers the rest. */
 export function degradedReadFor(plane: ChaosPlane): { path: string; body: Record<string, unknown> } | null {
 	if (plane === "hindsight") return { path: "/memory/recall", body: { query: "chaos smoke" } };
-	if (plane === "lightrag") return { path: "/docs/search", body: { question: "chaos smoke" } };
 	return null;
 }
 
@@ -167,7 +194,7 @@ async function main(argv: string[]): Promise<number> {
 	const SESSION_ID = `chaos-${Date.now().toString(36)}`;
 	const NODE_ID = "n1";
 	/** Allows a green run against a healthy deployment, for checking the script itself. */
-	const REHEARSAL = /^(1|true|yes)$/i.test(process.env.CHAOS_REHEARSAL?.trim() ?? "");
+	const REHEARSAL = envFlag(process.env.CHAOS_REHEARSAL);
 
 	const headers = (): Record<string, string> => {
 		const token = process.env.SUBSTRATE_TOKEN?.trim();
@@ -474,7 +501,7 @@ async function main(argv: string[]): Promise<number> {
 
 	/**
 	 * The per-plane half (uplift-2 R2): during the window, every tick reads
-	 * `/healthz`, asks for a brief as `grok-bot`, and — for Hindsight and LightRAG
+	 * `/healthz`, asks for a brief as `grok-bot`, and — for Hindsight
 	 * — makes the read that plane serves. Nothing is appended.
 	 */
 	async function planeSmoke(): Promise<void> {

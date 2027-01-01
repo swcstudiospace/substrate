@@ -9,6 +9,8 @@ import {
 	hostCallTarget,
 	interruptedTasks,
 	isHostSandboxLabel,
+	loadProxySecret,
+	MAX_RESUMES,
 	MemoryTaskStore,
 	parseApprovalTimeoutMs,
 	pollCode,
@@ -47,9 +49,13 @@ type PromptInput = Parameters<VmHandle["sessions"]["prompt"]>[0];
 
 /** Fakes for every collaborator; `calls` records the order of every side effect. */
 function harness(opts: {
-	graphNode?: { claimed_by: string | null; claim_session: string | null } | null;
+	graphNode?: { claimed_by: string | null; claim_session: string | null; state?: string } | null;
+	/** events_emit answers in call order; exhausted queue answers stored:true. */
+	emits?: Array<{ stored: boolean; error?: string }>;
 	claimed?: boolean;
+	graphGetThrows?: string;
 	openThrows?: string;
+	proxySecret?: string;
 	modelRouteThrows?: string;
 	/** ensureModelRoute throws only for this graph id (the others succeed). */
 	modelRouteThrowsFor?: string;
@@ -60,6 +66,9 @@ function harness(opts: {
 	sessionState?: string;
 	store?: TaskStoreLike;
 	leases?: LeaseStoreLike;
+	route?: TaskServiceDeps["route"];
+	/** The sidecar's durable sessions (id → creation options); pass one map to two harnesses to model a restart. */
+	sessions?: Map<string, string>;
 	/** Lease id the fake claim grants (default fixed test value; plant high-entropy for log scans). */
 	leaseId?: string;
 	/** claimAndPersist grants without persisting (the missing-lease path). */
@@ -88,6 +97,7 @@ function harness(opts: {
 	let pending = Promise.withResolvers<{ stopReason: string }>();
 	let promptInFlight = false;
 	const files = new Map<string, string>();
+	const durable = opts.sessions ?? new Map<string, string>();
 	const handle: VmHandle = {
 		filesystem: {
 			mkdir: async (path, options) => {
@@ -103,6 +113,11 @@ function harness(opts: {
 			open: async (input) => {
 				record("sessions.open", input);
 				if (opts.openThrows) throw new Error(opts.openThrows);
+				// Like agentos 0.2.21: a stored session's creation options are immutable.
+				const options = JSON.stringify(input);
+				const stored = durable.get(input.sessionId);
+				if (stored !== undefined && stored !== options) throw new Error(`session_conflict: ${input.sessionId}`);
+				durable.set(input.sessionId, options);
 			},
 			prompt: (input) => {
 				record("sessions.prompt", input);
@@ -124,6 +139,10 @@ function harness(opts: {
 			unload: async (input) => {
 				record("sessions.unload", input);
 			},
+			delete: async (input) => {
+				record("sessions.delete", input);
+				durable.delete(input.sessionId);
+			},
 		},
 		respondPermission: async (input) => {
 			record("respondPermission", input);
@@ -136,11 +155,13 @@ function harness(opts: {
 	const leaseId = opts.leaseId ?? "lse_test_0123456789abcdef0123456789abcdef";
 	const heartbeatQueue = [...(opts.heartbeats ?? [])];
 	let claimCalls = 0;
+	const emitQueue = [...(opts.emits ?? [])];
 	const logs = opts.logs ?? [];
 	const deps: TaskServiceDeps = {
 		substrate: {
 			graphGet: async (graphId) => {
 				record("graphGet", graphId);
+				if (opts.graphGetThrows) throw new Error(opts.graphGetThrows);
 				return { graph_id: graphId, nodes: node ? [{ node_id: NID, ...node }] : [] } as never;
 			},
 			graphClaim: async (...args) => {
@@ -169,6 +190,11 @@ function harness(opts: {
 				return { released: true };
 			},
 			brief: async () => "# brief\n",
+			call: async (tool, args) => {
+				record(tool, args);
+				const reply = emitQueue.shift() ?? { stored: true };
+				return { id: `evt-${calls.length}`, ...reply };
+			},
 		},
 		vmFor: (graphId) => {
 			record("vmFor", graphId);
@@ -185,13 +211,14 @@ function harness(opts: {
 				throw new Error(`route failed after save for ${graphId}`);
 			}
 		},
-		route: ROUTE,
+		route: opts.route ?? ROUTE,
 		testsRoute: "sandbox",
 		model: "grok-4.6",
 		skills: [{ name: "ultrathink-sync", files: [{ rel: "SKILL.md", content: "# sync" }] }],
 		trackers: { notionDataSourceUrl: "https://www.notion.so/x", linearTeam: "SWC" },
 		log: (line) => logs.push(line),
 		now: () => new Date("2026-09-25T12:00:00Z"),
+		...(opts.proxySecret !== undefined ? { proxySecret: opts.proxySecret } : {}),
 		...(opts.approvalTimeoutMs !== undefined ? { approvalTimeoutMs: opts.approvalTimeoutMs } : {}),
 	};
 	const service = new TaskService(deps);
@@ -375,6 +402,12 @@ describe("TaskService.openTask", () => {
 		expect(h.named("graphRelease")[0]?.args).toEqual([GID, NID, "claude-code", NID]);
 		expect(h.store.get(GID, NID)?.released).toBe(true);
 		expect(interruptedTasks(h.store.list())).toEqual([]);
+		// The unprompted task reads as failed and held, and reopening it does not report it running.
+		expect((await h.service.status(GID, NID))?.exit_code).toBe(1);
+		const reopened = await h.service.openTask(openBody());
+		expect(reopened.status).toBe(200);
+		expect(reopened.body).toMatchObject({ exit_code: 1, phase: "held" });
+		expect(h.service.heartbeatArmed(GID, NID)).toBe(false);
 		// releaseOnce is the single release path: a second call on the released record is a no-op.
 		await h.service.releaseOnce(GID, NID);
 		expect(h.named("graphRelease")).toHaveLength(1);
@@ -665,6 +698,158 @@ function taskRecord(overrides: Partial<TaskRecord> = {}): TaskRecord {
 	};
 }
 
+/** The loop.transition payloads sent to the ledger, as `from->to` with their receipts. */
+function transitions(h: ReturnType<typeof harness>) {
+	return h
+		.named("events_emit")
+		.map((c) => (c.args[0] as { payload: { action: string; from_state: string; to_state: string; evidence_refs: string[]; seq: number } }).payload)
+		.filter((p) => p.action === "loop.transition");
+}
+
+describe("TaskService phases and repropose", () => {
+	const edges = (h: ReturnType<typeof harness>) => transitions(h).map((t) => `${t.from_state}->${t.to_state}`);
+
+	test("a clean turn without a completed node is held, not landed", async () => {
+		const h = harness();
+		await h.service.openTask(openBody());
+		await h.settlePrompt("end_turn");
+		await h.service.flushTransitions(GID, NID);
+		expect(h.store.get(GID, NID)).toMatchObject({ phase: "held", exit_code: 0 });
+		expect(edges(h)).toEqual(["PHASE_QUEUED->executing", "executing->held"]);
+	});
+
+	test("a completed node lands the task, citing a stored receipt", async () => {
+		const h = harness({ graphNode: { claimed_by: null, claim_session: null, state: "completed" } });
+		await h.service.openTask(openBody());
+		await h.settlePrompt("end_turn");
+		await h.service.flushTransitions(GID, NID);
+		expect(h.store.get(GID, NID)?.phase).toBe("landed");
+		expect(edges(h)).toEqual(["PHASE_QUEUED->executing", "executing->passed"]);
+		expect(transitions(h)[1]?.evidence_refs[0]).toStartWith("event:evt-");
+		expect((await h.service.repropose(GID, NID)).status).toBe(409);
+	});
+
+	test("a transition the ledger does not store stays queued and is sent first on the next flush", async () => {
+		const h = harness({ emits: [{ stored: false, error: "ledger down" }] });
+		await h.service.openTask(openBody());
+		await h.service.flushTransitions(GID, NID);
+		expect(h.store.get(GID, NID)?.outbox).toEqual([]);
+		expect(transitions(h).map((t) => t.seq)).toEqual([1, 1]);
+	});
+
+	test("a landing whose transition is refused is retried citing the same receipt", async () => {
+		const h = harness({
+			graphNode: { claimed_by: null, claim_session: null, state: "completed" },
+			emits: [{ stored: true }, { stored: true }, { stored: false, error: "ledger down" }],
+		});
+		await h.service.openTask(openBody());
+		await h.settlePrompt("end_turn");
+		await h.service.flushTransitions(GID, NID);
+		const actions = h.named("events_emit").map((c) => (c.args[0] as { payload: { action: string } }).payload.action);
+		expect(actions.filter((action) => action === "host.task.landed")).toHaveLength(1);
+		const landings = transitions(h).filter((t) => t.to_state === "passed");
+		expect(landings).toHaveLength(2);
+		expect(landings[1]?.evidence_refs).toEqual(landings[0]?.evidence_refs ?? []);
+		expect(h.store.get(GID, NID)?.outbox).toEqual([]);
+	});
+
+	test("a held task found completed leaves its hold through proposed before landing", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost" }));
+		const h = harness({ store, graphNode: { claimed_by: null, claim_session: null, state: "completed" } });
+		expect((await h.service.repropose(GID, NID)).status).toBe(409);
+		await h.service.flushTransitions(GID, NID);
+		expect(edges(h)).toEqual(["held->PHASE_QUEUED", "PHASE_QUEUED->executing", "executing->passed"]);
+	});
+
+	test("a task held by a kill that then lands drops the hold and cites its completion", async () => {
+		const h = harness({ graphNode: { claimed_by: null, claim_session: null, state: "completed" } });
+		await h.service.openTask(openBody());
+		await h.service.kill(GID, NID);
+		await h.settlePrompt("cancelled");
+		await h.service.flushTransitions(GID, NID);
+		expect(h.store.get(GID, NID)).toMatchObject({ phase: "landed", hold_reason: null });
+		const landed = h.named("events_emit").map((c) => {
+			// The fake records arguments as unknown; this is the event TaskService sent.
+			const event = c.args[0] as { payload: { action: string; evidence?: string } };
+			return event.payload;
+		});
+		expect(landed.find((p) => p.action === "host.task.landed")?.evidence).toBe("graph_complete");
+	});
+
+	test("a repropose with an unreadable graph claims and prompts nothing", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost" }));
+		const h = harness({ store, graphGetThrows: "graph unreachable" });
+		await expect(h.service.repropose(GID, NID)).rejects.toThrow("graph unreachable");
+		expect(h.named("claimAndPersist")).toHaveLength(0);
+		expect(h.prompts).toHaveLength(0);
+		expect(store.get(GID, NID)).toMatchObject({ phase: "held", hold_reason: "lease lost" });
+	});
+
+	test("a gate left unanswered is never recorded as approved, on landing or on resume", async () => {
+		const unanswered = ["human_needed->held", "held->PHASE_QUEUED", "PHASE_QUEUED->executing"];
+		const landing = harness();
+		await landing.service.openTask(openBody());
+		landing.service.recordApproval(GID, NID, "req-1", "Bash");
+		await landing.service.complete(GID, NID, { summary: "work", tests_pass: true });
+		await landing.service.flushTransitions(GID, NID);
+		expect(edges(landing).slice(-4)).toEqual([...unanswered, "executing->passed"]);
+		await landing.settlePrompt("end_turn");
+
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ phase: "gated", pending_approvals: [{ request_id: "req-1", tool: "Read", at: "2026-09-25T12:00:01.000Z" }] }));
+		const resumed = harness({ store });
+		await resumed.service.resumeInterrupted();
+		await resumed.service.flushTransitions(GID, NID);
+		expect(edges(resumed)).toEqual(unanswered);
+	});
+
+	test("a transition queued by an earlier process is sent at boot with its own seq", async () => {
+		const store = new MemoryTaskStore();
+		store.save(
+			taskRecord({
+				turn_in_flight: false,
+				released: true,
+				phase: "held",
+				hold_reason: "lease lost",
+				transition_seq: 2,
+				outbox: [{ seq: 2, from: "active", to: "held", at: "2026-09-25T12:00:01.000Z", reason: "lease lost" }],
+			}),
+		);
+		const h = harness({ store });
+		await h.service.resumeInterrupted();
+		await h.service.flushTransitions(GID, NID);
+		expect(transitions(h).map((t) => t.seq)).toEqual([2]);
+		expect(store.get(GID, NID)?.outbox).toEqual([]);
+	});
+
+	test("repropose runs a held task as a new attempt with its own prompt key and keeps the old outcome", async () => {
+		const h = harness();
+		await h.service.openTask(openBody());
+		await h.failPrompt(new Error("adapter exited"));
+		const result = await h.service.repropose(GID, NID);
+		expect(result.status).toBe(202);
+		expect(h.prompts.map((p) => p.idempotencyKey)).toEqual([`${GID}:${NID}:1`, `${GID}:${NID}:a2:1`]);
+		const stored = h.store.get(GID, NID);
+		expect(stored).toMatchObject({ phase: "active", attempt: 2, released: false, exit_code: null, last_error: null });
+		expect(stored?.history?.[0]).toMatchObject({ attempt: 1, exit_code: 1 });
+		await h.service.flushTransitions(GID, NID);
+		expect(edges(h).slice(-2)).toEqual(["held->PHASE_QUEUED", "PHASE_QUEUED->executing"]);
+		expect((await h.service.repropose(GID, NID)).status).toBe(409);
+	});
+
+	test("a repropose that fails before prompting releases its new claim and leaves the task held", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost" }));
+		const h = harness({ store, openThrows: "vm boot failed" });
+		expect((await h.service.repropose(GID, NID)).status).toBe(502);
+		expect(h.named("graphRelease")).toHaveLength(1);
+		expect(store.get(GID, NID)).toMatchObject({ phase: "held", hold_reason: "lease lost" });
+		expect((await h.service.repropose(GID, "n9")).status).toBe(404);
+	});
+});
+
 describe("interruptedTasks", () => {
 	test("returns exactly the records whose turn was in flight, not released and not finished", () => {
 		const inFlight = taskRecord({ graph_id: "ut-in-11111111" });
@@ -678,6 +863,49 @@ describe("interruptedTasks", () => {
 });
 
 describe("TaskService.resumeInterrupted", () => {
+	test("a resume rewrites the VM's MCP config and restores the stored session without reopening it", async () => {
+		const store = new MemoryTaskStore();
+		const sessions = new Map<string, string>();
+		const route = parseRoute("a:loopback,b:prompt_hostfn,c:hostfn_commit,s:mcp");
+		const first = harness({ store, sessions, route, proxySecret: "host-secret" });
+		await first.service.openTask(openBody());
+		first.service.beginShutdown();
+
+		const h = harness({ store, sessions, route, proxySecret: "host-secret" });
+		h.files.set("/home/agentos/.claude.json", JSON.stringify({ projects: { kept: true }, mcpServers: {} }));
+		expect(await h.service.resumeInterrupted()).toBe(1);
+		const config = JSON.parse(h.files.get("/home/agentos/.claude.json") ?? "{}");
+		expect(config.projects).toEqual({ kept: true });
+		expect(config.mcpServers.substrate.headers).toEqual({ "x-substrate-proxy-secret": "host-secret" });
+		expect(h.named("sessions.unload")).toHaveLength(1);
+		expect(h.named("sessions.open")).toHaveLength(0);
+		expect(h.logs.join("\n")).not.toContain("host-secret");
+		await h.settlePrompt("end_turn");
+	});
+
+	test("repropose replaces a stored session whose creation options lack the current proxy header", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost" }));
+		const sessions = new Map([[NID, "opened without the header"]]);
+		const h = harness({ store, sessions, route: parseRoute("a:loopback,b:prompt_hostfn,c:hostfn_commit,s:mcp"), proxySecret: "host-secret" });
+		expect((await h.service.repropose(GID, NID)).status).toBe(202);
+		expect(sessions.get(NID)).toContain("host-secret");
+		await h.settlePrompt("end_turn");
+	});
+
+	test("the proxy secret is created 0600 and reused by the next boot", () => {
+		const dir = mkdtempSync(join(tmpdir(), "substrate-secret-"));
+		try {
+			const path = join(dir, "proxy-secret");
+			const secret = loadProxySecret(path);
+			expect(secret).toMatch(/^[0-9a-f]{64}$/);
+			expect(statSync(path).mode & 0o777).toBe(0o600);
+			expect(loadProxySecret(path)).toBe(secret);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("one interrupted record gets one continuation prompt keyed resume:1; approvals of the dead turn become stale", async () => {
 		const store = new MemoryTaskStore();
 		store.save(
@@ -737,7 +965,19 @@ describe("TaskService.resumeInterrupted", () => {
 			expect(r.resumes).toBe(0);
 			expect(r.prompt_count).toBe(1);
 		}
-		expect(store.get("ut-rel-22222222", NID)?.pending_approvals).toHaveLength(1);
+		// Released while its turn was in flight: nothing will ever settle it, so it is held.
+		expect(store.get("ut-rel-22222222", NID)).toMatchObject({ phase: "held", exit_code: 1, stale_approvals: 1 });
+	});
+
+	test("an attempt at the resume limit is held and released, with no further prompt", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ resumes: MAX_RESUMES }));
+		const h = harness({ store });
+		expect(await h.service.resumeInterrupted()).toBe(0);
+		expect(h.prompts).toHaveLength(0);
+		expect(store.get(GID, NID)).toMatchObject({ phase: "held", exit_code: 1, released: true, turn_in_flight: false });
+		expect(store.get(GID, NID)?.hold_reason).toContain("resume limit");
+		expect(h.named("graphRelease")).toHaveLength(1);
 	});
 
 	test("a continuation prompt that rejects fails that task only; the other task still resumes", async () => {
@@ -771,6 +1011,9 @@ describe("TaskService.resumeInterrupted", () => {
 		expect(failed?.last_error).toContain("relay failed");
 		expect(failed?.turn_in_flight).toBe(false);
 		expect(failed?.resumes).toBe(0);
+		expect(failed?.released).toBe(true);
+		expect(failed?.phase).toBe("held");
+		expect(h.named("graphRelease").map((c) => c.args[0])).toEqual(["ut-aaa-11111111"]);
 		expect(store.get("ut-bbb-22222222", NID)?.resumes).toBe(1);
 		expect(store.get("ut-bbb-22222222", NID)?.exit_code).toBeNull();
 	});

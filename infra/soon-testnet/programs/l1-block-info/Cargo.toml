@@ -1,0 +1,20 @@
+# SOON L1 block info program (soonlabs/kona-soon, see SOURCE), built against stock Agave 2.0.
+[package]
+name = "l1-block-info"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.75"
+license = "Apache-2.0"
+
+[dependencies]
+arrayref = "0.3.7"
+num-derive = "0.4"
+num-traits = "0.2"
+solana-program = "=2.0.25"
+thiserror = "1.0"
+
+[lib]
+name = "l1_block_info"
+crate-type = ["cdylib", "lib"]
+
+[workspace]

@@ -1,5 +1,7 @@
 # Mac Mini model host — embed + Qwen for LightRAG and Substrate
 
+> **Retired (ADR 0029).** The operator removed the LightRAG service; this repository ships no LightRAG unit, probe or bridge. Kept as a record: do not run the steps below. Docs are served by the document index ([docs-search-ingest.md](../docs-search-ingest.md#document-index)); remove leftovers with `infra/vps/remove-lightrag.sh --dry-run`.
+
 Tracked as the Mac half of the Qwen-primary cutover (Phase 46 LLM route;
 VPS wiring is in `mac-mini-models.md` in this directory). Confirmed
 2026-12-10: key-based `ove` SSH from the VPS to the operator-confirmed

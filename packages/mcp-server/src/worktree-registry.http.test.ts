@@ -147,8 +147,8 @@ describe("with the registry off (the default)", () => {
 		expect({ isError: result.isError, body: JSON.parse(text) }).toEqual({ isError: true, body: { error: "worktrees.disabled" } });
 	});
 
-	test("anything but on is off", async () => {
-		const harness = await start({ ...TOKENS, SUBSTRATE_WORKTREE_REGISTRY: "true" });
+	test("anything but an on spelling is off", async () => {
+		const harness = await start({ ...TOKENS, SUBSTRATE_WORKTREE_REGISTRY: "onn" });
 		expect((await post(harness, "tok-agent", body())).status).toBe(503);
 		expect(harness.store.reports).toBe(0);
 	});

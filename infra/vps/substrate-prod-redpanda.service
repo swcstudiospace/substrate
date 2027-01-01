@@ -1,0 +1,38 @@
+# substrate-prod-redpanda.service — STAGED ONLY (TEXT ONLY, do NOT systemctl install).
+#
+# Install/restart is OPERATOR-GATED: staging means this file exists in the repo; installing means the
+# operator copies it to /etc/systemd/system and restarts.
+#
+# Redpanda recall telemetry plane (SUBSTRATE_REDPANDA; README.md "Redpanda"): the HTTP Proxy on
+# 127.0.0.1:28082 and the admin API on 127.0.0.1:29644 only. Kafka and RPC stay inside the container.
+# Image: redpandadata/redpanda, pinned by digest. It holds derived analytics copies only, never the
+# queue (NATS) or the ledger. Owner redeployed it on 2026-12-28.
+#
+# Memory: 2GiB limit, no extra swap; Redpanda itself is given 1536M. CPU: 1.5.
+[Unit]
+Description=Agent Substrate — prod Redpanda telemetry broker (substrate-prod-redpanda)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=docker.service network-online.target
+Wants=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# The doctor's release invariant (scripts/doctor-units.ts + doctor-runtime.ts): every substrate unit
+# declares the release working directory, its env file and its slice, even though a container launch
+# needs none of them. The env file is referenced, never read by this repo.
+WorkingDirectory=/opt/agent-substrate/current
+EnvironmentFile=/etc/substrate/substrate.env
+ExecStartPre=-/usr/bin/docker rm -f substrate-prod-redpanda
+ExecStart=/usr/bin/docker run --name substrate-prod-redpanda --restart unless-stopped --memory 2147483648 --memory-swap 2147483648 --cpus 1.5 --health-cmd "rpk cluster health | grep -qE 'Healthy:.+true'" --health-interval 10s --health-timeout 5s --health-retries 20 -p 127.0.0.1:28082:8082 -p 127.0.0.1:29644:9644 -v substrate-prod-redpanda-data:/var/lib/redpanda/data redpandadata/redpanda@sha256:218469e5d088757bb2c3ff4c5e272f7eebdc4e94c933e6e15aff10b845cbcd07 redpanda start --node-id 0 --smp 1 --memory 1536M --reserve-memory 0M --overprovisioned --check=false --kafka-addr internal://0.0.0.0:9092 --advertise-kafka-addr internal://127.0.0.1:9092 --pandaproxy-addr internal://0.0.0.0:8082 --advertise-pandaproxy-addr internal://127.0.0.1:28082 --rpc-addr 127.0.0.1:33145 --advertise-rpc-addr 127.0.0.1:33145
+ExecStop=/usr/bin/docker stop substrate-prod-redpanda
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+StandardOutput=journal
+Slice=substrate.slice
+StandardError=journal
+SyslogIdentifier=substrate-prod-redpanda
+
+[Install]
+WantedBy=multi-user.target

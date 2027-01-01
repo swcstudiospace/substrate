@@ -12,6 +12,9 @@
  * Flag off: {@link memoryHealthScorecard} returns `{ state: "disabled" }` and never touches the port.
  */
 import { withDeadline } from "./docs-freshness.ts";
+import { envFlag } from "./env-flag.ts";
+import type { ClaudeMemResult } from "./planes/claude-mem.ts";
+import { claudeMemLifecycleState, type ClaudeMemLifecycleState, type ClaudeMemSettingsLike } from "./planes/claude-mem-lifecycle.ts";
 
 
 const DAY_MS = 86_400_000;
@@ -69,11 +72,62 @@ export type HealthRead =
 
 export type HealthScorecard =
 	| { state: "disabled" }
-	| { state: "ok"; banks: BankScore[]; unavailable: { bank: string; reason: HealthUnavailableReason }[] };
+	| { state: "ok"; banks: BankScore[]; unavailable: { bank: string; reason: HealthUnavailableReason }[]; claude_mem?: ClaudeMemPlaneStatus };
 
-/** `on` (case- and space-insensitive) turns the scorecard on; anything else, blank included, is off. */
+/**
+ * W3: the truthful claude-mem plane reading on the memory-health surface.
+ *
+ * Distinct readings, never conflated:
+ *   - `DISABLED` (kill switch) and `NOT_CONFIGURED` (engaged mode, no
+ *     credential): `configured: false`, no probe is attempted.
+ *   - `SHADOW`/`ENFORCE` with a probe that answered an empty list:
+ *     account `empty` — "connected, account empty (no sync yet)". The
+ *     cmem.ai account currently holds NO synced memories, so this is the
+ *     expected live reading until a first sync exists; it is NOT an error.
+ *   - Probe answered with items: account `non-empty`.
+ *   - Probe failed: account `error`, with the connector's error kind.
+ *   - Configured but no probe supplied: account `unknown`, probe `null`.
+ */
+export interface ClaudeMemPlaneStatus {
+	plane: "claude-mem";
+	state: ClaudeMemLifecycleState;
+	configured: boolean;
+	account: "empty" | "non-empty" | "unknown" | "error";
+	/** The last probe's outcome; `null` when no probe was supplied or the plane is not configured. */
+	probe: { ok: boolean; error_kind?: string } | null;
+	message: string;
+}
+
+/** The probe the status reading runs: one connector recall-shaped call (a search or timeline read against stubs/fake in tests). */
+export type ClaudeMemProbe = () => Promise<ClaudeMemResult<readonly unknown[]>>;
+
+export async function claudeMemPlaneStatus(settings: ClaudeMemSettingsLike, probe?: ClaudeMemProbe, deadlineMs = 1_500): Promise<ClaudeMemPlaneStatus> {
+	const state = claudeMemLifecycleState(settings);
+	const base = { plane: "claude-mem" as const, state };
+	if (state === "DISABLED") return { ...base, configured: false, account: "unknown", probe: null, message: "disabled: SUBSTRATE_CLAUDE_MEM is off (kill switch)" };
+	if (state === "NOT_CONFIGURED") return { ...base, configured: false, account: "unknown", probe: null, message: "not configured: mode is engaged but no claude-mem credential is present" };
+	if (probe === undefined) return { ...base, configured: true, account: "unknown", probe: null, message: "connected: configured, not probed" };
+	let reply: ClaudeMemResult<readonly unknown[]>;
+	try {
+		// F-4 (review round 1): the probe is deadline-bounded here, so a hanging connector cannot hang the health surface.
+		reply = await withDeadline(probe(), deadlineMs);
+	} catch (cause) {
+		// F-10 (review round 2): only a deadline expiry is a timeout. Any
+		// other throw (a synchronous connector throw, a fetch throw the
+		// connector did not convert) is a network-class failure, named so.
+		const timedOut = cause instanceof Error && (cause.message === "deadline exceeded" || cause.name === "TimeoutError" || cause.name === "AbortError");
+		return timedOut
+			? { ...base, configured: true, account: "error", probe: { ok: false, error_kind: "timeout" }, message: "error: claude-mem probe did not answer within its deadline" }
+			: { ...base, configured: true, account: "error", probe: { ok: false, error_kind: "network" }, message: "error: claude-mem probe threw" };
+	}
+	if (!reply.ok) return { ...base, configured: true, account: "error", probe: { ok: false, error_kind: reply.error.kind }, message: `error: claude-mem probe failed (${reply.error.kind})` };
+	if (reply.value.length === 0) return { ...base, configured: true, account: "empty", probe: { ok: true }, message: "connected, account empty (no sync yet)" };
+	return { ...base, configured: true, account: "non-empty", probe: { ok: true }, message: "connected, account has synced memories" };
+}
+
+/** `1`, `true`, `yes` or `on` (case- and space-insensitive) turns the scorecard on; anything else, blank included, is off. */
 export function parseMemoryHealthFlag(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 /** A fraction over its denominator, or `null` when the denominator is zero. */

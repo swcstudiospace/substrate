@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Iceberg archive retention (snapshot expiry, FR-10)
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1800
+Persistent=true
+Unit=substrate-iceberg-retention.service
+
+[Install]
+WantedBy=timers.target

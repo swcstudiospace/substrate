@@ -1,0 +1,33 @@
+table_name: wh_v_anda_recall_trend
+description: "Worst recall at k per scored day."
+main_dttm_col: day
+schema: substrate_warehouse
+uuid: "8597be1c-a785-50eb-bf5d-18b826f9bff1"
+database_uuid: c642dfdc-13d3-519c-9009-2afdf7b7c6d4
+version: "1.0.0"
+columns:
+  - column_name: day
+    type: TIMESTAMP
+    is_dttm: true
+    groupby: true
+    filterable: true
+  - column_name: min_worst_recall_at_k
+    type: DOUBLE
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: avg_worst_recall_at_k
+    type: DOUBLE
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: scored_run_count
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+metrics:
+  - metric_name: worst_recall
+    expression: "min(min_worst_recall_at_k)"
+  - metric_name: avg_recall
+    expression: "avg(avg_worst_recall_at_k)"

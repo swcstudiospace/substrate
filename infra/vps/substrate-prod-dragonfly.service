@@ -20,17 +20,16 @@
 # memory = no swap, same no-swap stance as the old cap).
 #
 # Image/shape parity: scripts/substrate-install.sh (DRAGONFLY_IMAGE and the
-# compose `dragonfly:` block) — docker.dragonflydb.io/dragonflydb/dragonfly:v2.1,
+# compose `dragonfly:` block) — docker.dragonflydb.io/dragonflydb/dragonfly pinned
+# by digest (v2.1),
 # restart unless-stopped, /data volume, redis PING healthcheck. Prod-estate
 # differences from a fresh install, all read off the live container:
 # host port 127.0.0.1:26379 -> 6379 (install default 6379), and the /data
 # volume keeps its existing name
 # e4d11a5451393b3e63378b092c1da77d8a3c472e0cdb36f2b3a9f5a1e93f77cc (install
 # default dragonfly-data) so the staged unit reattaches the same data instead
-# of minting an empty volume. Note the live container's image reference is
-# untagged (resolves to :latest locally) while its binary reports df-v2.1;
-# this unit pins the installer's :v2.1 tag — the operator confirms that tag
-# resolves locally before installing (no pull was run for this staging).
+# of minting an empty volume. The digest is the image
+# production runs (binary reports df-v2.1).
 #
 # Health: the docker healthcheck is the installer compose check,
 # `redis-cli -p 6379 ping | grep -q PONG` in-container. The host-side cache
@@ -51,7 +50,7 @@ Type=simple
 WorkingDirectory=/opt/agent-substrate/current
 EnvironmentFile=/etc/substrate/substrate.env
 ExecStartPre=-/usr/bin/docker rm -f substrate-prod-dragonfly
-ExecStart=/usr/bin/docker run --name substrate-prod-dragonfly --restart unless-stopped --memory 1073741824 --memory-swap 1073741824 --health-cmd "redis-cli -p 6379 ping | grep -q PONG" --health-interval 10s --health-retries 5 -p 127.0.0.1:26379:6379 -v e4d11a5451393b3e63378b092c1da77d8a3c472e0cdb36f2b3a9f5a1e93f77cc:/data docker.dragonflydb.io/dragonflydb/dragonfly:v2.1 dragonfly --logtostderr --proactor_threads=2
+ExecStart=/usr/bin/docker run --name substrate-prod-dragonfly --restart unless-stopped --memory 1073741824 --memory-swap 1073741824 --health-cmd "redis-cli -p 6379 ping | grep -q PONG" --health-interval 10s --health-retries 5 -p 127.0.0.1:26379:6379 -v e4d11a5451393b3e63378b092c1da77d8a3c472e0cdb36f2b3a9f5a1e93f77cc:/data docker.dragonflydb.io/dragonflydb/dragonfly@sha256:94891bb22ce2fb0f7a5a3ff1bb3b2fbbc5830e2523293e47723d87fa3e5b1184 dragonfly --logtostderr --proactor_threads=2
 ExecStop=/usr/bin/docker stop substrate-prod-dragonfly
 Restart=always
 RestartSec=5

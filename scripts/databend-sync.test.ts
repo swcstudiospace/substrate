@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import recordedDdl from "./databend-ddl.recorded.json";
 import { REDACTED } from "../packages/mcp-server/src/redact.ts";
 import { andaFormationDeadFromLine, andaFormationFromJournals, andaFormationQueueFromLine, andaFsmSnapshotFromHealth, andaFsmTransitionFromLine, andaRelationFromDocument, andaSalienceFromLine, andaSettlementFromPayload, bumpWarehouseGeneration, cacheKeyClassOf, cacheSnapshotRowsFromKeys, readAllPages, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRelationsSource, readCacheSnapshotSource, readDlqSource, readFsmTransitionJournalSource, readFormationQueueJournalSource, readSalienceJournalSource, syncDlqFromLine } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import {
+	DEDUPE_LIMIT,
+	INSERT_BATCH_ROWS,
 	PRUNE_TABLES,
 	WH_VIEWS,
 	andaDecisionWarehouseRow,
@@ -21,10 +24,15 @@ import {
 	buildInsertSqlBatches,
 	buildPruneSql,
 	buildSchemaSql,
+	buildStaleDeleteSql,
 	cacheSnapshotWarehouseRow,
 	contentHashOf,
+	databendCloudConfigFromEnv,
 	databendConfigFromEnv,
+	deleteStaleRows,
+	diffSchemaDdl,
 	escapeSqlString,
+	schemaStatements,
 	eventWarehouseRow,
 	graphEdgeWarehouseRow,
 	graphStepWarehouseRow,
@@ -34,11 +42,19 @@ import {
 	parseToolCatalog,
 	phaseArtifactKind,
 	phaseStateWarehouseRow,
+	pruneSkipReason,
 	scrubCapped,
 	scrubWithCount,
 	shouldInsert,
+	staleKeys,
+	type SyncState,
 	toIsoTimestamp,
 	worstRecallAtK,
+	syncToolReceipts,
+	type ToolReceiptsSource,
+	steeringEventRow,
+	syncSteeringAudit,
+	type SteeringAuditSource,
 } from "./databend-sync.ts";
 import { WAREHOUSE_TABLES, WAREHOUSE_VIEWS } from "../packages/cli/src/warehouse.ts";
 import { WH_TABLES, WH_VIEWS as PLANE_WH_VIEWS } from "../packages/mcp-server/src/planes/databend.ts";
@@ -131,16 +147,17 @@ describe("buildInsertSql / buildInsertSqlBatches", () => {
 });
 
 describe("buildSchemaSql", () => {
-	test("creates the database, all twenty-three warehouse tables, the column ALTERs and thirty-two views idempotently", () => {
+	test("creates the database, all twenty-four warehouse tables, the column ALTERs and thirty-three views idempotently", () => {
 		const statements = buildSchemaSql("substrate_warehouse");
 		expect(statements[0]).toBe("CREATE DATABASE IF NOT EXISTS substrate_warehouse");
-		expect(statements.length).toBe(61);
-		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead", "wh_sync_dlq", "wh_anda_salience", "wh_anda_formation_queue", "wh_anda_fsm_transitions", "wh_anda_fsm_snapshots"]) {
+		expect(statements.length).toBe(96);
+		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead", "wh_sync_dlq", "wh_anda_salience", "wh_anda_formation_queue", "wh_anda_fsm_transitions", "wh_anda_fsm_snapshots", "wh_tool_call_receipts"]) {
 			expect(statements.some((sql) => sql.startsWith(`CREATE TABLE IF NOT EXISTS substrate_warehouse.${table} (`))).toBe(true);
 		}
-		expect(WH_VIEWS).toHaveLength(32);
+		expect(WH_VIEWS).toHaveLength(33);
 		for (const view of WH_VIEWS) {
-			expect(statements.some((sql) => sql.startsWith(`CREATE OR REPLACE VIEW substrate_warehouse.${view} AS `))).toBe(true);
+			expect(statements.some((sql) => sql.startsWith(`CREATE VIEW IF NOT EXISTS substrate_warehouse.${view} AS `))).toBe(true);
+			expect(statements.some((sql) => sql.startsWith(`ALTER VIEW substrate_warehouse.${view} AS `))).toBe(true);
 		}
 		const joined = statements.join("\n");
 		expect(joined).toContain("content_hash STRING");
@@ -212,7 +229,7 @@ describe("buildSchemaSql", () => {
 		const sourcesAlterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS sources_used STRING"));
 		const latencyAlterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS latency_ms BIGINT"));
 		const hitAlterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS hit_count BIGINT"));
-		const firstViewAt = statements.findIndex((sql) => sql.startsWith("CREATE OR REPLACE VIEW"));
+		const firstViewAt = statements.findIndex((sql) => sql.startsWith("CREATE VIEW"));
 		expect(alterAt).toBeGreaterThan(0);
 		expect(prevAlterAt).toBe(alterAt + 1);
 		expect(sourcesAlterAt).toBe(prevAlterAt + 1);
@@ -270,12 +287,12 @@ describe("toIsoTimestamp", () => {
 
 describe("parseSyncArgs", () => {
 	test("defaults to files, live, limit 500, prune off", () => {
-		expect(parseSyncArgs([])).toEqual({ source: "files", dryRun: false, limit: 500, help: false, pruneOlderThanDays: null, apply: false });
+		expect(parseSyncArgs([])).toEqual({ target: "local", source: "files", dryRun: false, limit: 500, help: false, pruneOlderThanDays: null, apply: false });
 	});
 
 	test("parses = and space forms for --source and --limit, plus --dry-run", () => {
-		expect(parseSyncArgs(["--source=memory", "--dry-run", "--limit=7"])).toEqual({ source: "memory", dryRun: true, limit: 7, help: false, pruneOlderThanDays: null, apply: false });
-		expect(parseSyncArgs(["--source", "events", "--limit", "9"])).toEqual({ source: "events", dryRun: false, limit: 9, help: false, pruneOlderThanDays: null, apply: false });
+		expect(parseSyncArgs(["--source=memory", "--dry-run", "--limit=7"])).toEqual({ target: "local", source: "memory", dryRun: true, limit: 7, help: false, pruneOlderThanDays: null, apply: false });
+		expect(parseSyncArgs(["--source", "events", "--limit", "9"])).toEqual({ target: "local", source: "events", dryRun: false, limit: 9, help: false, pruneOlderThanDays: null, apply: false });
 		expect(parseSyncArgs(["--source=all", "--help"]).help).toBe(true);
 	});
 
@@ -728,9 +745,9 @@ describe("Phase 1 warehouse contract — D1 coverage drift, D2 pagination, D5 fo
 			return names;
 		};
 		const tables = namesOf(/CREATE TABLE IF NOT EXISTS \w+\.(\w+)/g);
-		const views = namesOf(/CREATE OR REPLACE VIEW \w+\.(\w+)/g);
-		expect(tables.size).toBe(23);
-		expect(views.size).toBe(32);
+		const views = namesOf(/CREATE VIEW IF NOT EXISTS \w+\.(\w+)/g);
+		expect(tables.size).toBe(24);
+		expect(views.size).toBe(33);
 		expect([...WH_TABLES].sort() as string[]).toEqual([...tables].sort());
 		expect([...WAREHOUSE_TABLES].sort() as string[]).toEqual([...tables].sort());
 		expect([...PLANE_WH_VIEWS].sort() as string[]).toEqual([...views].sort());
@@ -819,5 +836,470 @@ describe("Phase 1 warehouse contract — D1 coverage drift, D2 pagination, D5 fo
 		const row = andaFormationWarehouseRow({ entry_id: "e1", state: "formed", attempts: 2.9, updated_at: "2026-01-01T00:02:00Z" }, "2026-01-02T00:00:00.000Z");
 		expect(row).toMatchObject({ entry_id: "e1", state: "formed", attempts: 2, updated_at: "2026-01-01T00:02:00.000Z" });
 		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+	});
+});
+
+describe("--target cloud (XFD-25)", () => {
+	const SCRIPT = join(import.meta.dir, "databend-sync.ts");
+
+	/** Runs the script with only the given environment, against two counting loopback servers. */
+	async function run(args: string[], env: (cloud: string) => Record<string, string>) {
+		const bodies: { local: string[]; cloud: string[] } = { local: [], cloud: [] };
+		const serve = (into: string[]) =>
+			Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				fetch: async (request) => {
+					into.push(await request.text());
+					return Response.json({ state: "Succeeded", schema: [], data: [], error: null });
+				},
+			});
+		const local = serve(bodies.local);
+		const cloud = serve(bodies.cloud);
+		const dir = mkdtempSync(join(tmpdir(), "xfd131-sync-"));
+		try {
+			const child = Bun.spawn([process.execPath, "--no-env-file", SCRIPT, ...args], {
+				env: { PATH: process.env.PATH ?? "", HOME: dir, SUBSTRATE_AGENT_SKILLS_ROOT: dir, SUBSTRATE_DATABEND_DLQ_PATH: join(dir, "dlq.jsonl"), DATABEND_URL: `http://127.0.0.1:${local.port}`, ...env(`http://127.0.0.1:${cloud.port}`) },
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+			return { code, stdout, stderr, bodies };
+		} finally {
+			local.stop(true);
+			cloud.stop(true);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
+	test("--dry-run lists every warehouse statement for cloud and sends nothing to either warehouse", async () => {
+		const { code, stdout, bodies } = await run(["--target=cloud", "--dry-run", "--source=dlq"], (url) => ({ DATABEND_CLOUD_URL: url }));
+		expect(code).toBe(0);
+		expect(bodies).toEqual({ local: [], cloud: [] });
+		const summary: { target: string; ddl: { statement: string; target: string; recorded: string }[] } = JSON.parse(stdout);
+		expect(summary.target).toBe("cloud");
+		expect(summary.ddl.every((row) => row.recorded === "same")).toBe(true);
+		expect(summary.ddl.filter((row) => row.recorded !== "removed").map((row) => row.statement)).toEqual(schemaStatements().map((row) => row.statement));
+		const listed = summary.ddl.map((row) => row.statement).join("\n");
+		for (const name of new Set(buildSchemaSql("d").join("\n").match(/\bwh_\w+/g))) expect(listed).toContain(name);
+		expect(summary.ddl.every((row) => row.target === "cloud")).toBe(true);
+	}, 30_000);
+
+	test("the diff against the recorded DDL marks what changed, what is new and what is gone", () => {
+		const current = schemaStatements();
+		expect(new Set(current.map((row) => row.statement)).size).toBe(current.length);
+		expect(Object.keys(recordedDdl).length).toBeGreaterThan(50);
+		// Built from the committed recorded file, not from schemaStatements(): a stale or incomplete file must fail here.
+		const recorded: Record<string, string> = { ...recordedDdl };
+		expect(new Set(Object.keys(recorded))).toEqual(new Set(current.map((row) => row.statement)));
+		expect(diffSchemaDdl(current, recorded).every((row) => row.recorded === "same")).toBe(true);
+		recorded["create table wh_events"] = "0";
+		delete recorded["create view wh_v_steering"];
+		recorded["create table wh_retired"] = "1";
+		expect(diffSchemaDdl(current, recorded).filter((row) => row.recorded !== "same")).toEqual([
+			{ statement: "create table wh_events", target: "cloud", recorded: "changed" },
+			{ statement: "create view wh_v_steering", target: "cloud", recorded: "new" },
+			{ statement: "create table wh_retired", target: "cloud", recorded: "removed" },
+		]);
+	});
+
+	test("a real cloud run is refused while the flag is off, before any request", async () => {
+		const { code, stderr, bodies } = await run(["--target=cloud", "--source=dlq"], (url) => ({ DATABEND_CLOUD_URL: url }));
+		expect(code).toBe(2);
+		expect(stderr).toContain("SUBSTRATE_DATABEND");
+		expect(bodies).toEqual({ local: [], cloud: [] });
+	}, 30_000);
+
+	test("with the flag on, a local twin gets the schema and the local warehouse gets nothing", async () => {
+		const { code, bodies } = await run(["--target=cloud", "--source=dlq"], (url) => ({ DATABEND_CLOUD_URL: url, SUBSTRATE_DATABEND: "shadow" }));
+		expect(code).toBe(0);
+		expect(bodies.local).toEqual([]);
+		expect(bodies.cloud.filter((body) => body.includes("CREATE ")).length).toBeGreaterThan(50);
+	}, 30_000);
+
+	test("a later run applies changed view definitions and leaves the reader's SELECT in place", async () => {
+		// Databend's semantics: a grant binds to the view object. CREATE OR REPLACE makes a new one; ALTER VIEW keeps it.
+		const views = new Map<string, { definition: string; readerMaySelect: boolean }>();
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: async (request) => {
+				const { sql } = (await request.json()) as { sql: string };
+				const [, verb, name = "", definition = ""] = /^(CREATE OR REPLACE|CREATE|ALTER) VIEW (?:IF NOT EXISTS )?\w+\.(\w+) AS (.+)$/s.exec(sql) ?? [];
+				const view = views.get(name);
+				if (verb === "CREATE OR REPLACE" || (verb === "CREATE" && view === undefined)) views.set(name, { definition, readerMaySelect: false });
+				else if (verb === "ALTER" && view !== undefined) view.definition = definition;
+				const error = verb === "ALTER" && view === undefined ? { message: `Unknown view ${name}` } : null;
+				return Response.json({ state: error === null ? "Succeeded" : "Failed", schema: [], data: [], error });
+			},
+		});
+		const dir = mkdtempSync(join(tmpdir(), "wh-grants-"));
+		const sync = async () => {
+			const child = Bun.spawn([process.execPath, "--no-env-file", SCRIPT, "--source=dlq"], {
+				env: { PATH: process.env.PATH ?? "", HOME: dir, SUBSTRATE_DATABEND_DLQ_PATH: join(dir, "dlq.jsonl"), DATABEND_URL: `http://127.0.0.1:${server.port}` },
+				stdout: "ignore",
+				stderr: "ignore",
+			});
+			expect(await child.exited).toBe(0);
+		};
+		try {
+			await sync();
+			const current = views.get("wh_v_sync_lag")?.definition ?? "";
+			views.set("wh_v_sync_lag", { definition: "SELECT 1 AS stale", readerMaySelect: true });
+			await sync();
+			expect(views.get("wh_v_sync_lag")).toEqual({ definition: current, readerMaySelect: true });
+		} finally {
+			server.stop(true);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 30_000);
+
+	test("the default target is untouched: no target key and no plan in the summary", async () => {
+		const { stdout, bodies } = await run(["--dry-run", "--source=dlq"], () => ({}));
+		expect(Object.keys(JSON.parse(stdout))).toEqual(["source", "seen", "written", "skipped", "failed", "dryRun", "details"]);
+		expect(bodies).toEqual({ local: [], cloud: [] });
+	}, 30_000);
+
+	test("arguments and the twin's reach", () => {
+		expect(parseSyncArgs(["--target", "cloud"]).target).toBe("cloud");
+		expect(() => parseSyncArgs(["--target=elsewhere"])).toThrow("local|cloud");
+		const env = { SUBSTRATE_DATABEND: "shadow", DATABEND_CLOUD_USER: "sync", SUBSTRATE_DB_CLOUD_SUFFIXES: "cloud.invalid" };
+		expect(databendCloudConfigFromEnv({ ...env, DATABEND_CLOUD_URL: "https://t.cloud.invalid/" })).toMatchObject({ url: "https://t.cloud.invalid", user: "sync", database: "substrate_warehouse" });
+		expect(() => databendCloudConfigFromEnv({ ...env, DATABEND_CLOUD_URL: "http://t.cloud.invalid" })).toThrow("DATABEND_CLOUD_URL");
+	});
+});
+
+describe("tool receipts sync (CDP-164-01)", () => {
+	/** A warehouse that keeps the receipt rows inserted into it and answers the watermark and held-hash reads from them. */
+	async function sync(runs: number, source: ToolReceiptsSource) {
+		const held: { hash: string }[] = [];
+		const statements: string[] = [];
+		const original = globalThis.fetch;
+		const dir = mkdtempSync(join(tmpdir(), "databend-receipts-"));
+		globalThis.fetch = (async (_url: string, init: RequestInit) => {
+			const body: unknown = JSON.parse(String(init.body));
+			const sql = typeof body === "object" && body !== null && "sql" in body ? String(body.sql) : "";
+			statements.push(sql);
+			let column = "newest";
+			let data: unknown[][] = [];
+			if (sql.startsWith("INSERT ")) for (const hash of sql.match(/\b[0-9a-f]{64}\b(?=', '2026-12-27)/g) ?? []) held.push({ hash });
+			else if (sql.startsWith("SELECT to_unix_timestamp")) data = [[held.length === 0 ? null : "1798452000"]];
+			else {
+				column = "content_hash";
+				data = held.map((row) => [row.hash]);
+			}
+			return Response.json({ state: "Succeeded", schema: [{ name: column }], data, error: null });
+		}) as unknown as typeof fetch;
+		const totals: SyncState["totals"][] = [];
+		try {
+			for (let run = 0; run < runs; run += 1) {
+				const state: SyncState = {
+					config: { url: "http://databend.invalid", user: "sync", password: "unused", database: "wh", timeoutMs: 5_000 },
+					dryRun: false,
+					ingestedAt: "2026-12-27T00:00:00.000Z",
+					dlqPath: join(dir, "dlq.jsonl"),
+					totals: { seen: 0, written: 0, skipped: 0, failed: 0 },
+					details: {},
+					existingByTable: new Map(),
+				};
+				await syncToolReceipts(state, 500, source);
+				totals.push(state.totals);
+			}
+			return { held, statements, totals };
+		} finally {
+			globalThis.fetch = original;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
+	const rows = ["tcr_a", "tcr_b"].map((receipt_id) => ({ receipt_id, tool: "bash", outcome: "ok", started_at: "2026-12-28T10:00:00.000Z", recorded_at: "2026-12-28T10:00:00.000Z" }));
+
+	test("a re-run adds no duplicate and reads only from the watermark less the overlap", async () => {
+		const since: (string | null)[] = [];
+		const { held, totals } = await sync(2, {
+			present: async () => true,
+			read: async (from, limit, offset) => {
+				since.push(from);
+				return rows.slice(offset, offset + limit);
+			},
+		});
+		expect(held.length).toBe(2);
+		expect(totals.map((t) => [t.written, t.skipped, t.failed])).toEqual([
+			[2, 0, 0],
+			[0, 2, 0],
+		]);
+		expect(since).toEqual([null, new Date(1798452000_000 - 300_000).toISOString()]);
+	});
+
+	test("a missing source table is skipped without touching the warehouse", async () => {
+		const { statements, totals } = await sync(1, {
+			present: async () => false,
+			read: async () => {
+				throw new Error("relation does not exist");
+			},
+		});
+		expect(statements).toEqual([]);
+		expect(totals[0]).toEqual({ seen: 0, written: 0, skipped: 0, failed: 0 });
+	});
+});
+
+describe("W5-F8 staleKeys (graph state-table mirror)", () => {
+	test("keys absent from the current source set are stale; present keys are kept", () => {
+		expect(staleKeys(new Set(["a:1", "b:2"]), ["a:1", "b:2", "c:3"])).toEqual(["c:3"]);
+	});
+	test("an empty source set makes every warehouse key stale", () => {
+		expect(staleKeys(new Set(), ["x", "y"])).toEqual(["x", "y"]);
+	});
+	test("an empty warehouse has nothing stale", () => {
+		expect(staleKeys(new Set(["a"]), [])).toEqual([]);
+	});
+});
+
+describe("W5-F8/F11 pruneSkipReason (mirror completeness guard)", () => {
+	const never = async () => {
+		throw new Error("recheck must not run");
+	};
+	test("a single-page read that fills its limit may leave rows unread, so it never prunes", async () => {
+		expect(await pruneSkipReason(500, 500, never)).toBe("skipped:read-at-limit");
+		expect(await pruneSkipReason(0, 0, never)).toBe("skipped:read-at-limit");
+	});
+	test("a non-empty read prunes only when it matches the unfiltered source count", async () => {
+		expect(await pruneSkipReason(3, 500, async () => 3)).toBeNull();
+		expect(await pruneSkipReason(3, null, async () => 3)).toBeNull();
+	});
+	test("a read smaller than the unfiltered source count (filtered or truncated) never prunes", async () => {
+		expect(await pruneSkipReason(3, null, async () => 5)).toBe("skipped:read-count-mismatch");
+		expect(await pruneSkipReason(3, 500, async () => 5)).toBe("skipped:read-count-mismatch");
+	});
+	test("an empty read prunes only when a fresh count confirms the source is empty", async () => {
+		expect(await pruneSkipReason(0, null, async () => 1)).toBe("skipped:empty-read-unconfirmed");
+		expect(await pruneSkipReason(0, 500, async () => 1)).toBe("skipped:empty-read-unconfirmed");
+		expect(await pruneSkipReason(0, null, async () => 0)).toBeNull();
+	});
+	test("a failing recheck propagates instead of clearing the prune", async () => {
+		await expect(pruneSkipReason(0, null, async () => Promise.reject(new Error("pg down")))).rejects.toThrow("pg down");
+	});
+});
+
+describe("W5-F8 deleteStaleRows (warehouse mirror delete)", () => {
+	/** A fake Databend query API holding one sorted key column: answers keyset-paged SELECTs, records every statement. */
+	function fakeDatabend(keys: readonly string[], failDelete: (index: number) => boolean = () => false, failSelect = false) {
+		const statements: string[] = [];
+		let deletes = 0;
+		const fake = (async (_url: unknown, init?: RequestInit) => {
+			const body: unknown = JSON.parse(String(init?.body));
+			const sql = typeof body === "object" && body !== null && "sql" in body ? String(body.sql) : "";
+			statements.push(sql);
+			if (sql.startsWith("DELETE ")) {
+				if (failDelete(deletes++)) return new Response("boom", { status: 500 });
+				return Response.json({ state: "Succeeded", schema: [], data: [] });
+			}
+			if (failSelect) return new Response("boom", { status: 500 });
+			const [, limit = "0"] = /LIMIT (\d+)$/.exec(sql) ?? [];
+			const [, column = ""] = /^SELECT DISTINCT (\w+) /.exec(sql) ?? [];
+			const after = / > '([^']*)' /.exec(sql)?.[1];
+			const page = keys.filter((key) => after === undefined || key > after).slice(0, Number(limit));
+			return Response.json({ state: "Succeeded", schema: [{ name: column }], data: page.map((key) => [key]) });
+		}) as unknown as typeof fetch;
+		return { statements, fake };
+	}
+	function stateFor(dlqDir: string, overrides: Partial<SyncState> = {}): SyncState {
+		return {
+			config: { url: "http://databend.invalid", user: "sync", password: "unused", database: "wh", timeoutMs: 5_000 },
+			dryRun: false,
+			ingestedAt: "2026-12-27T00:00:00.000Z",
+			dlqPath: join(dlqDir, "dlq.jsonl"),
+			totals: { seen: 0, written: 0, skipped: 0, failed: 0 },
+			details: {},
+			existingByTable: new Map(),
+			...overrides,
+		};
+	}
+	async function withFetch<T>(fake: typeof fetch, run: (dlqDir: string) => Promise<T>): Promise<T> {
+		const original = globalThis.fetch;
+		const dlqDir = mkdtempSync(join(tmpdir(), "databend-mirror-"));
+		globalThis.fetch = fake;
+		try {
+			return await run(dlqDir);
+		} finally {
+			globalThis.fetch = original;
+			rmSync(dlqDir, { recursive: true, force: true });
+		}
+	}
+
+	test("reads every warehouse key page, so a stale key past the first DEDUPE_LIMIT rows is still deleted", async () => {
+		const keys = Array.from({ length: DEDUPE_LIMIT + 1 }, (_, i) => `k${String(i).padStart(7, "0")}`);
+		const current = new Set(keys);
+		current.delete("k0000005");
+		current.delete(keys[DEDUPE_LIMIT] as string);
+		const { statements, fake } = fakeDatabend(keys);
+		const deleted = await withFetch(fake, (dir) => deleteStaleRows(stateFor(dir), "wh_graph_edges", "edge_id", current));
+		expect(deleted).toBe(2);
+		expect(statements).toEqual([
+			`SELECT DISTINCT edge_id FROM wh.wh_graph_edges ORDER BY edge_id LIMIT ${DEDUPE_LIMIT}`,
+			`SELECT DISTINCT edge_id FROM wh.wh_graph_edges WHERE edge_id > '${keys[DEDUPE_LIMIT - 1]}' ORDER BY edge_id LIMIT ${DEDUPE_LIMIT}`,
+			`DELETE FROM wh.wh_graph_edges WHERE edge_id IN ('k0000005', '${keys[DEDUPE_LIMIT]}')`,
+		]);
+	});
+
+	test("escapes every key and batches the IN list at INSERT_BATCH_ROWS keys", async () => {
+		const hostile = ["it's", String.raw`C:\new`, "x') OR 1=1 --"];
+		const filler = Array.from({ length: INSERT_BATCH_ROWS - hostile.length + 1 }, (_, i) => `f${i}`);
+		const { statements, fake } = fakeDatabend([...hostile, ...filler]);
+		const state = await withFetch(fake, async (dir) => {
+			const s = stateFor(dir);
+			expect(await deleteStaleRows(s, "wh_graph_edges", "edge_id", new Set())).toBe(INSERT_BATCH_ROWS + 1);
+			return s;
+		});
+		const deletes = statements.filter((sql) => sql.startsWith("DELETE "));
+		expect(deletes).toEqual(buildStaleDeleteSql("wh.wh_graph_edges", "edge_id", [...hostile, ...filler]));
+		expect(deletes).toHaveLength(2);
+		expect(deletes[0]).toStartWith(String.raw`DELETE FROM wh.wh_graph_edges WHERE edge_id IN ('it\'s', 'C:\\new', 'x\') OR 1=1 --', 'f0'`);
+		expect(deletes[1]).toBe(`DELETE FROM wh.wh_graph_edges WHERE edge_id IN ('f${filler.length - 1}')`);
+		expect(state.totals.failed).toBe(0);
+	});
+
+	test("a failed delete batch is counted and DLQ'd, and the next batch still runs", async () => {
+		const keys = Array.from({ length: INSERT_BATCH_ROWS + 2 }, (_, i) => `s${i}`);
+		const { statements, fake } = fakeDatabend(keys, (index) => index === 0);
+		await withFetch(fake, async (dir) => {
+			const state = stateFor(dir);
+			expect(await deleteStaleRows(state, "wh_graph_steps", "step_id", new Set())).toBe(2);
+			expect(state.totals.failed).toBe(1);
+			expect(readFileSync(state.dlqPath, "utf8")).toContain("mirror delete failed");
+		});
+		expect(statements.filter((sql) => sql.startsWith("DELETE "))).toHaveLength(2);
+	});
+
+	test("a failed key read is counted and DLQ'd, deletes nothing, and does not throw", async () => {
+		const { statements, fake } = fakeDatabend(["a", "b"], () => false, true);
+		await withFetch(fake, async (dir) => {
+			const state = stateFor(dir);
+			expect(await deleteStaleRows(state, "wh_memory", "entry_id", new Set())).toBe(0);
+			expect(state.totals.failed).toBe(1);
+			expect(readFileSync(state.dlqPath, "utf8")).toContain("mirror key read failed");
+		});
+		expect(statements.filter((sql) => sql.startsWith("DELETE "))).toEqual([]);
+	});
+
+	test("an empty-string warehouse key absent from the source set is deleted, not silently kept", async () => {
+		const { statements, fake } = fakeDatabend(["", "a"]);
+		const deleted = await withFetch(fake, (dir) => deleteStaleRows(stateFor(dir), "wh_memory", "entry_id", new Set(["a"])));
+		expect(deleted).toBe(1);
+		expect(statements.filter((sql) => sql.startsWith("DELETE "))).toEqual(["DELETE FROM wh.wh_memory WHERE entry_id IN ('')"]);
+	});
+
+	test("a non-identifier database, table or key column is refused before any SQL is sent", async () => {
+		const { statements, fake } = fakeDatabend(["a"]);
+		await withFetch(fake, async (dir) => {
+			await expect(deleteStaleRows(stateFor(dir, { config: { url: "http://databend.invalid", user: "sync", password: "unused", database: "wh; DROP DATABASE wh", timeoutMs: 5_000 } }), "wh_memory", "entry_id", new Set())).rejects.toThrow("invalid table identifier");
+			await expect(deleteStaleRows(stateFor(dir), "wh_memory WHERE 1=1", "entry_id", new Set())).rejects.toThrow("invalid table identifier");
+			await expect(deleteStaleRows(stateFor(dir), "wh_memory", "entry_id) OR (1=1", new Set())).rejects.toThrow("invalid column identifier");
+		});
+		expect(statements).toEqual([]);
+		expect(() => buildStaleDeleteSql("wh.wh_memory", "entry_id; --", ["a"])).toThrow("invalid column identifier");
+	});
+
+	test("a dry run or a run without Databend config sends nothing and deletes nothing", async () => {
+		const { statements, fake } = fakeDatabend(["a", "b"]);
+		await withFetch(fake, async (dir) => {
+			expect(await deleteStaleRows(stateFor(dir, { dryRun: true }), "wh_memory", "entry_id", new Set())).toBe(0);
+			expect(await deleteStaleRows(stateFor(dir, { config: null }), "wh_memory", "entry_id", new Set())).toBe(0);
+		});
+		expect(statements).toEqual([]);
+	});
+});
+
+describe("steering audit rows (F7 warehouse coverage)", () => {
+	const ingestedAt = "2026-12-30T00:00:00.000Z";
+	const queuedRow = {
+		directive_id: "idem-abc",
+		transition: "queued",
+		outcome: null,
+		reason: null,
+		author_principal: "muse",
+		author_kind: "human",
+		target_session_id: "ls_target",
+		idempotency_surface: null,
+		recorded_at: "2026-12-29T00:00:00.000Z",
+	};
+
+	test("a queued audit row becomes a steering.queued event under the ordered event id", () => {
+		const row = steeringEventRow(queuedRow, ingestedAt);
+		expect(row).toMatchObject({
+			event_id: "steering:8:idem-abc:queued",
+			kind: "steering.queued",
+			surface: "author:human",
+			graph_id: "ls_target",
+			session_id: "ls_target",
+			actor: "muse",
+			summary: "steering directive queued",
+			ingested_at: ingestedAt,
+		});
+		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	test("an acknowledged row carries its outcome (and timeout reason) in the summary, with the bare steering surface", () => {
+		const applied = steeringEventRow({ ...queuedRow, transition: "acknowledged", outcome: "applied", author_principal: null, author_kind: null }, ingestedAt);
+		expect(applied).toMatchObject({ event_id: "steering:8:idem-abc:acknowledged", kind: "steering.acknowledged", surface: "steering", actor: "", summary: "steering directive acknowledged applied" });
+		const timeout = steeringEventRow({ ...queuedRow, transition: "acknowledged", outcome: "declined", reason: "timeout", author_principal: null, author_kind: null }, ingestedAt);
+		expect(timeout.summary).toBe("steering directive acknowledged declined timeout");
+		const declined = steeringEventRow({ ...queuedRow, transition: "acknowledged", outcome: "declined", author_principal: null, author_kind: null }, ingestedAt);
+		expect(declined.summary).toBe("steering directive acknowledged declined");
+	});
+
+	test("the event id length prefix counts code points, and a claimed idempotency surface is keyed, never bare", () => {
+		const row = steeringEventRow({ ...queuedRow, directive_id: "x\u{1F680}y", idempotency_surface: "muse" }, ingestedAt);
+		expect(row.event_id).toBe("steering:3:x\u{1F680}y:queued");
+		expect(row.surface).toBe("keyed:muse");
+	});
+
+	test("outcome and reason are clamped to the audit's closed vocabularies before riding in the summary", () => {
+		const smuggled = steeringEventRow({ ...queuedRow, transition: "acknowledged", outcome: "declined", reason: "applied", author_principal: null, author_kind: null }, ingestedAt);
+		expect(smuggled.summary).toBe("steering directive acknowledged declined");
+		const bogus = steeringEventRow({ ...queuedRow, transition: "acknowledged", outcome: "applied-ish", author_principal: null, author_kind: null }, ingestedAt);
+		expect(bogus.summary).toBe("steering directive acknowledged unknown");
+	});
+
+	test("a transition outside queued/acknowledged is clamped to steering.unknown, never a stored-string kind", () => {
+		const row = steeringEventRow({ ...queuedRow, transition: "superseded" }, ingestedAt);
+		expect(row.kind).toBe("steering.unknown");
+		expect(row.summary).toBe("steering directive unknown");
+		const oddAuthor = steeringEventRow({ ...queuedRow, author_kind: "applied", author_principal: null }, ingestedAt);
+		expect(oddAuthor.surface).toBe("steering");
+	});
+
+	test("parseSyncArgs accepts the steering source", () => {
+		expect(parseSyncArgs(["--source=steering"]).source).toBe("steering");
+		expect(parseSyncArgs(["--source", "steering"]).source).toBe("steering");
+	});
+
+	test("syncSteeringAudit writes one row per audit row in dry-run, and skips when the audit table is absent", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "databend-steering-"));
+		try {
+			const state: SyncState = {
+				config: null,
+				dryRun: true,
+				ingestedAt,
+				dlqPath: join(dir, "dlq.jsonl"),
+				totals: { seen: 0, written: 0, skipped: 0, failed: 0 },
+				details: {},
+				existingByTable: new Map(),
+			};
+			const all = [queuedRow, { ...queuedRow, transition: "acknowledged", outcome: "applied", author_principal: null, author_kind: null }];
+			const source: SteeringAuditSource = {
+				present: async () => true,
+				read: async (limit, offset) => all.slice(offset, offset + limit),
+			};
+			await syncSteeringAudit(state, 500, source);
+			expect(state.totals).toEqual({ seen: 2, written: 2, skipped: 0, failed: 0 });
+
+			const absent: SyncState = { ...state, totals: { seen: 0, written: 0, skipped: 0, failed: 0 }, details: {}, existingByTable: new Map() };
+			await syncSteeringAudit(absent, 500, { present: async () => false, read: async () => [] });
+			expect(absent.totals.seen).toBe(0);
+			expect(absent.details.steering).toBe("skipped:no-steering-audit-table");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

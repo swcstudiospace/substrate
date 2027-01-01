@@ -1,0 +1,14 @@
+[Unit]
+Description=Print the Iceberg maintenance plan weekly, Mondays 05:07 UTC (substrate-iceberg-maintain.service; staged, opt-in)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+
+[Timer]
+# Staged, not installed: copying this file and `systemctl enable --now substrate-iceberg-maintain.timer`
+# are operator steps (docs/runbooks/iceberg-lakehouse.md).
+OnCalendar=Mon *-*-* 05:07:00
+Persistent=true
+RandomizedDelaySec=600
+Unit=substrate-iceberg-maintain.service
+
+[Install]
+WantedBy=timers.target

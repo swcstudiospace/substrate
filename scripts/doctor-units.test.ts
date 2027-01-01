@@ -274,6 +274,7 @@ describe("repo units", () => {
 		expect(units.map((unit) => unit.name).sort()).toEqual([
 			"substrate-alert@.service",
 			"substrate-anchor.service",
+			"substrate-audit-custody.service",
 			"substrate-canary.service",
 			"substrate-collector-grok.service",
 			"substrate-collector-herdr.service",
@@ -284,23 +285,34 @@ describe("repo units", () => {
 			"substrate-databend-backup.service",
 			"substrate-databend-prune.service",
 			"substrate-databend-sync.service",
+			"substrate-delta-app.service",
+			"substrate-delta-waker.service",
 			"substrate-dispatcher.service",
+			"substrate-doc-graph-feed.service",
 			"substrate-docs-canary.service",
 			"substrate-doctor.service",
 			"substrate-host.service",
+			"substrate-iceberg-maintain.service",
 			"substrate-index-archive.service",
 			"substrate-index-sweep.service",
+			"substrate-langfuse-maintain.service",
 			"substrate-ledger-archive.service",
 			"substrate-mcp.service",
 			"substrate-offbox-backup.service",
 			"substrate-offline-restore-drill.service",
+			"substrate-openwiki-ingest.service",
+			"substrate-presence.service",
+			"substrate-prod-clickhouse.service",
 			"substrate-prod-databend.service",
 			"substrate-prod-dragonfly.service",
 			"substrate-prod-lightrag.service",
+			"substrate-prod-redpanda.service",
 			"substrate-prod-tei.service",
 			"substrate-replay.service",
 			"substrate-skills-bridge.service",
 			"substrate-skills-sync.service",
+			"substrate-steering-exporter.service",
+			"substrate-zk.service",
 		]);
 		for (const unit of units) {
 			expect(unit.workingDirectory).toBe(RELEASE_CURRENT);
@@ -462,6 +474,13 @@ describe("repo units", () => {
 		expect(databendPrune?.restart).toBeNull();
 		expect(databendPrune?.execStart).toContain("scripts/databend-sync.ts --source=files --limit=1 --prune-older-than-days=90 --apply");
 		expect(databendPrune?.environment.get("SUBSTRATE_DATABEND_DLQ_PATH")).toBe("/var/lib/substrate/databend-retention/dlq.jsonl");
+		// The Iceberg maintenance unit (XFD-15) can only print a plan: the apply is never on a unit.
+		const iceberg = units.find((unit) => unit.name === "substrate-iceberg-maintain.service");
+		expect(iceberg?.workingDirectory).toBe(RELEASE_CURRENT);
+		expect(iceberg?.environmentFiles).toEqual([SHARED_ENV_FILE]);
+		expect(iceberg?.restart).toBeNull();
+		expect(iceberg?.execStart).toContain("scripts/iceberg-lakehouse.ts maintain --dry-run");
+		expect(iceberg?.execStart).not.toContain("--apply");
 	});
 
 	test("the dry-run command reports no findings and does not claim it wrote anything", () => {

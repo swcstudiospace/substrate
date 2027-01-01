@@ -5,7 +5,8 @@
   "type": "module",
   "main": "src/index.ts",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@continuum/kernel": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@nats-io/jetstream": "^3.5.0",
     "@nats-io/transport-node": "^3.5.0",
     "@substrate/audit": "workspace:*",
@@ -13,6 +14,7 @@
     "@substrate/evidence": "workspace:*",
     "@substrate/ledger": "workspace:*",
     "@substrate/observability": "workspace:*",
-    "zod": "^4.6.7"
+    "zod": "^4.6.7",
+    "@biscuit-auth/biscuit-wasm": "0.7.0"
   }
 }

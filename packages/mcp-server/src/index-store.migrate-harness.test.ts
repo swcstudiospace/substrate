@@ -15,16 +15,14 @@
  */
 import type { SQL } from "bun";
 import { describe, expect, test } from "bun:test";
+import { MIGRATION_STEPS, applicableMigrationSteps, migrationStatements } from "./index-migrations.ts";
+import { PLANNING_HASH_TABLE_REPAIR } from "./index-store.ts";
 import {
 	INDEX_MIGRATE_LOCK_TIMEOUT_MS,
 	INDEX_MIGRATE_DDL_LOCK_TIMEOUT_MS,
 	INDEX_MIGRATE_STATEMENT_TIMEOUT_MS,
 	IndexStore,
-	MIGRATION_STEPS,
-	PLANNING_HASH_TABLE_REPAIR,
-	applicableMigrationSteps,
 	indexMigrateLockKey,
-	migrationStatements,
 } from "./index-store.ts";
 
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
@@ -233,7 +231,7 @@ describe("IndexStore.migrate() against a fake connection", () => {
 		expect(reason?.down).toBe("alter table planning_steering_audit drop column if exists reason");
 		const { store, events, ledger, tables, columns, reserved } = fakeIndex({ migrationOptIns: { "steering-audit": true } });
 		await store.migrate();
-		expect(ALL_WITH_STEERING_AUDIT).toEqual([...ALL, 33, 34, 44, 45].sort((a, b) => a - b));
+		expect(ALL_WITH_STEERING_AUDIT).toEqual([...ALL, 33, 34, 44, 45, 78].sort((a, b) => a - b));
 		expect(events).toEqual(expectedRun(new Set(), ALL_WITH_STEERING_AUDIT));
 		expect(ledger.has(33)).toBe(true);
 		expect(ledger.has(34)).toBe(true);
@@ -395,6 +393,29 @@ describe("IndexStore.migrate() against a fake connection", () => {
 		expect(events[at + 5]).toBe("check 49");
 		expect(events.indexOf("drop memory_reviews_hash_idx")).toBeGreaterThan(events.indexOf("check 49"));
 		expect(ledger.has(48)).toBe(true);
+	});
+
+	test("step 73 (retire F6/F7) runs its do block and both drops as one unit inside one BEGIN..COMMIT with its ledger insert, so the ACCESS EXCLUSIVE locks its do block takes are held until the drops commit", async () => {
+		const step73 = STEP_BY_VERSION.get(73);
+		expect(transactional(73)).toBe(true);
+		// The whole `sql` (lock, check and raise in the do block, then both drops) is one recorded unit: `ddl 73` is only
+		// recorded for that exact text, sent in a single call.
+		expect(migrationStatements(step73?.sql ?? "")).toHaveLength(3);
+		expect(DDL_VERSION.get(squash(step73?.sql ?? ""))).toBe(73);
+		const { store, events, ledger } = fakeIndex({ applied: ALL.filter((version) => version !== 73) });
+		await store.migrate();
+		const at = events.indexOf("check 73");
+		expect(events.slice(at, at + 5)).toEqual(["check 73", "begin", "ddl 73", "ledger 73", "commit"]);
+		expect(events.filter((event) => event === "ddl 73")).toHaveLength(1);
+		expect(ledger.has(73)).toBe(true);
+
+		// The do block raising (a table holds a row) rolls the whole step back: no drop commits and no ledger row is written.
+		const refused = fakeIndex({ applied: ALL.filter((version) => version !== 73), failDdlAt: 73 });
+		await expect(refused.store.migrate()).rejects.toThrow("boom at step 73");
+		const refusedAt = refused.events.indexOf("check 73");
+		expect(refused.events.slice(refusedAt, refusedAt + 5)).toEqual(["check 73", "begin", "ddl 73", "rollback", "unlock"]);
+		expect(refused.events).not.toContain("ledger 73");
+		expect(refused.ledger.has(73)).toBe(false);
 	});
 
 	test("a failing step 48 has no BEGIN or ROLLBACK, writes no ledger row, rethrows, and still releases the lock", async () => {

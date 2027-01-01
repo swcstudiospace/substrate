@@ -42,7 +42,7 @@ const BASE = Date.now();
 const at = (n: number) => (): number => BASE + n * 5_000;
 
 /** `information_schema.columns.data_type` for each archive column type. */
-const PG_DATA_TYPE: Record<ColumnType, string> = { text: "text", int: "integer", smallint: "smallint", bigint: "bigint", bool: "boolean", timestamptz: "timestamp with time zone", jsonb: "jsonb" };
+const PG_DATA_TYPE: Record<ColumnType, string> = { text: "text", int: "integer", smallint: "smallint", bigint: "bigint", bool: "boolean", float8: "double precision", timestamptz: "timestamp with time zone", jsonb: "jsonb", "text[]": "ARRAY" };
 
 let store: IndexStore;
 let raw: SQL;
@@ -64,7 +64,7 @@ async function directRows(spec: ArchiveTableSpec): Promise<Array<Record<string, 
 		.map((column) =>
 			column.type === "timestamptz"
 				? `to_char("${column.name}" at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "${column.name}"`
-				: column.type === "bigint" || column.type === "jsonb"
+				: column.type === "bigint" || column.type === "jsonb" || column.type === "text[]"
 					? `"${column.name}"::text as "${column.name}"`
 					: `"${column.name}"`,
 		)
@@ -112,6 +112,8 @@ describeLive("index archive against a live index", () => {
 		await raw`delete from memory_writes where idempotency_key like ${like}`.catch(() => undefined);
 		await raw`delete from context_matrix_entries where entry_id like ${like}`.catch(() => undefined);
 		await raw`delete from corpus_documents where repo like ${like}`.catch(() => undefined);
+		await raw`delete from memory_bank_edges where from_bank like ${like}`.catch(() => undefined);
+		await raw`delete from memory_banks where bank like ${like}`.catch(() => undefined);
 		if (scratchName !== null) await raw.unsafe(`drop database if exists "${scratchName}" with (force)`).catch(() => undefined);
 		await raw.end().catch(() => undefined);
 		await store.close().catch(() => undefined);
@@ -158,6 +160,10 @@ describeLive("index archive against a live index", () => {
 		for (const name of ["d1", "d2", "d3"]) {
 			await raw`insert into corpus_documents (repo, path, kind, tier, sha256, bytes, source, state, ingested_at)
 				values (${`${RUN}/seed`}, ${`doc-${name}.md`}, 'doc', 2, ${"0".repeat(64)}, 10, 'fs', 'active', now())`;
+		}
+		for (const name of ["b1", "b2", "b3"]) {
+			await raw`insert into memory_banks (bank, kind, readers, created_by) values (${id(name)}, 'topic', array['omp', '*'], 'omp')`;
+			await raw`insert into memory_bank_edges (from_bank, to_bank, kind, weight, created_by, by_operator) values (${id("b1")}, ${id(name)}, 'informs', 0.1, 'omp', true)`;
 		}
 	}
 
@@ -248,6 +254,9 @@ describeLive("index archive against a live index", () => {
 				expect(parked[0]?.body).toBe("[withheld by index-archive]");
 				expect(parked[0]?.subject).toBeNull();
 				expect(parked[0]?.entry_hash).toBe(`hash-${RUN}-q1`);
+				const banks = (await restored`select array_to_json(b.readers)::text as readers, e.weight, e.by_operator
+					from memory_bank_edges e join memory_banks b on b.bank = e.to_bank where e.to_bank = ${id("b2")}`) as Array<Record<string, unknown>>;
+				expect(banks[0]).toMatchObject({ readers: '["omp","*"]', weight: 0.1, by_operator: true });
 				// The manifest's identity sequence was moved past the restored rows: the next write takes a number above all of them.
 				const top = (await restored`select max(manifest_seq)::text as top from corpus_documents`) as Array<Record<string, unknown>>;
 				const fresh = (await restored`insert into corpus_documents (repo, path, kind, tier, sha256, bytes, source, state)

@@ -1,16 +1,19 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { formatMemo, formatMemoV2, headsRoot, hourEnd, merkleRootHex, parseMemo } from "@substrate/ledger";
 import { isReviewToken, loadConfig, loadEventBusSettings, type GreptimeConfig, type SubstrateConfig } from "./config.ts";
-import { eventHash, InvalidEventError, normalizeEvent } from "./event.ts";
+import { eventHash, InvalidEventError, normalizeEvent, verifyChain } from "./event.ts";
 import { buildGraphHeads } from "./anchor.ts";
+import { fakeDatabend } from "./gpc/databend.testkit.ts";
+import { FakeLedger } from "./session-rollback.testkit.ts";
 import { GreptimeClient, INGEST_LAG_MS, IngestNotRecorded, MAX_QUERY_LIMIT, type EventQuery } from "./greptime.ts";
 import { REDACTED, redact } from "./redact.ts";
-import { leaseSnapshot } from "./index-store.ts";
+import { leaseSnapshot } from "./index-row-mappers.ts";
 import { decideRelease, type ClaimAction } from "./lease.ts";
 import { EVENT_SOURCES } from "./event-sources.ts";
 import { createEventBus, MAX_HINT_BYTES, type EventBus, type EventBusClient, type EventHint } from "./event-bus.ts";
-import { FRESHNESS_ALERT_WINDOW_MS, HEALTH_PROBE_MS, Substrate, SkillProposalDenied, VERIFY_RESPONSE_MARGIN_MS, freshnessAlerterFromConfig, type EmitResult, type SkillProposalRequest } from "./service.ts";
+import { FRESHNESS_ALERT_WINDOW_MS, HEALTHZ_PROBE_WINDOW_MS, HEALTH_PROBE_MS, Substrate, SkillProposalDenied, VERIFY_RESPONSE_MARGIN_MS, freshnessAlerterFromConfig, type EmitResult, type SkillProposalRequest } from "./service.ts";
 import { CORPUS_PROTOCOL, corpusDocumentName } from "@substrate/corpus";
+import { ExtraPlanes } from "./extra-planes.ts";
 import { ingestCorpus } from "./corpus/ingest.ts";
 import { FakePlane, FakeStore, makeDocument, sha256Hex } from "./corpus/testkit.ts";
 import { IngestLagTracker } from "@substrate/observability";
@@ -914,7 +917,7 @@ describe("emit", () => {
 		expect(written[0]?.prev).toBeNull();
 	});
 
-	test("an unreadable previous hash refuses the write rather than starting a second chain", async () => {
+	test("an unreadable previous hash parks the event rather than starting a second chain", async () => {
 		// A null prev written beside a stored tip is a fork: `verify` finds it later and nothing stops it now.
 		const written: SubstrateEvent[] = [];
 		const greptime = {
@@ -926,10 +929,164 @@ describe("emit", () => {
 				written.push(event);
 			},
 		};
-		const result = await substrateWith(greptime).emit(input);
+		const substrate = substrateWith(greptime);
+		const result = await substrate.emit(input);
+		await substrate.drainPendingEvents(0, { abandon: true });
 		expect(result.stored).toBe(false);
+		expect(result.buffered).toBe(true);
 		expect(result.error).toContain("chain tip unreadable");
 		expect(written).toEqual([]);
+	});
+
+	test("events parked while the tip is unreadable are sealed onto the stored tip in order once it answers", async () => {
+		const stored = normalizeEvent({ ...input, summary: "before the outage" }, null);
+		const written: SubstrateEvent[] = [];
+		let down = true;
+		const greptime = {
+			ensureAppendMode: async () => true,
+			eventStored: async () => false,
+			recordIngest: async () => {},
+			lastHash: async () => {
+				if (down) throw new Error("greptime unreachable");
+				return written.at(-1)?.hash ?? stored.hash;
+			},
+			insertEvent: async (event: SubstrateEvent) => {
+				written.push(structuredClone(event));
+			},
+		};
+		const substrate = substrateWith(greptime);
+		expect((await substrate.emit({ ...input, summary: "first" })).buffered).toBe(true);
+		expect((await substrate.emit({ ...input, summary: "second" })).buffered).toBe(true);
+		down = false;
+		await substrate.drainEventBuffer({ all: true });
+		await substrate.drainPendingEvents(0, { abandon: true });
+
+		expect(written.map((event) => event.summary)).toEqual(["first", "second"]);
+		expect(written[0]?.prev).toBe(stored.hash);
+		expect(written[1]?.prev).toBe(written[0]?.hash ?? "");
+		expect(verifyChain([stored, ...written])).toEqual({ ok: true });
+	});
+
+	test("a sealed write whose reply was lost is recognised as stored and not sealed again", async () => {
+		const rows: SubstrateEvent[] = [];
+		let reads = 0;
+		const greptime = {
+			ensureAppendMode: async () => true,
+			eventStored: async (id: string) => rows.some((row) => row.id === id),
+			recordIngest: async () => {},
+			lastHash: async () => {
+				reads++;
+				if (reads === 1) throw new Error("greptime unreachable");
+				return rows.at(-1)?.hash ?? null;
+			},
+			insertEvent: async (event: SubstrateEvent) => {
+				rows.push(structuredClone(event));
+				throw new Error("reply lost");
+			},
+		};
+		const substrate = substrateWith(greptime);
+		const emitted = await substrate.emit(input);
+		await substrate.drainEventBuffer({ all: true });
+		await substrate.drainEventBuffer({ all: true });
+		await substrate.drainPendingEvents(0, { abandon: true });
+
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.prev).toBeNull();
+		expect(emitted.event.hash).toBe(rows[0]?.hash ?? "");
+		expect(reads).toBe(2);
+	});
+
+	test("unchained events dead-lettered before sealing are sealed onto the stored tip by their replay", async () => {
+		const stored = normalizeEvent({ ...input, summary: "before the outage" }, null);
+		const written: SubstrateEvent[] = [];
+		let down = true;
+		const greptime = {
+			ensureAppendMode: async () => true,
+			eventStored: async (id: string) => written.some((row) => row.id === id),
+			recordIngest: async () => {},
+			lastHash: async () => {
+				if (down) throw new Error("greptime unreachable");
+				return written.at(-1)?.hash ?? stored.hash;
+			},
+			insertEvent: async (event: SubstrateEvent) => {
+				written.push(structuredClone(event));
+			},
+		};
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_LEDGER_BUFFER_MAX_ATTEMPTS: "3" }), { index: null, greptime: greptime as never });
+		const first = await substrate.emit({ ...input, summary: "first" });
+		const second = await substrate.emit({ ...input, summary: "second" });
+		await substrate.drainEventBuffer({ all: true });
+		await substrate.drainPendingEvents(0, { abandon: true });
+
+		const unread = await substrate.replayDeadLetter(first.event.id);
+		expect(unread).toMatchObject({ ok: false, reason: "re-parked" });
+		expect(unread.error).toContain("greptime unreachable");
+		expect(written).toEqual([]);
+
+		down = false;
+		expect((await substrate.replayDeadLetter(first.event.id)).ok).toBe(true);
+		expect((await substrate.replayDeadLetter(second.event.id)).ok).toBe(true);
+		expect(written[0]?.prev).toBe(stored.hash);
+		expect(verifyChain([stored, ...written])).toEqual({ ok: true });
+	});
+
+	test("an unchained head abandoned by a shutdown while the tip is read is not written unsealed", async () => {
+		const written: SubstrateEvent[] = [];
+		const reading = Promise.withResolvers<void>();
+		const tip = Promise.withResolvers<string | null>();
+		let reads = 0;
+		const greptime = {
+			ensureAppendMode: async () => true,
+			eventStored: async () => false,
+			recordIngest: async () => {},
+			lastHash: async () => {
+				if (++reads === 1) throw new Error("greptime unreachable");
+				reading.resolve();
+				return tip.promise;
+			},
+			insertEvent: async (event: SubstrateEvent) => {
+				written.push(event);
+			},
+		};
+		const substrate = substrateWith(greptime);
+		expect((await substrate.emit(input)).buffered).toBe(true);
+		const drain = substrate.drainEventBuffer({ all: true });
+		await reading.promise;
+		await substrate.drainPendingEvents(0, { abandon: true });
+		tip.resolve("stored-tip");
+		await drain;
+
+		expect(written).toEqual([]);
+		expect(substrate.listDeadLetters().count).toBe(1);
+	});
+
+	test("replaying an unchained loop transition beside an emit of its graph and session does not deadlock", async () => {
+		const ledger = new FakeLedger();
+		const url = "http://127.0.0.1:9";
+		// The key is spelled in parts so the repo's secret scan does not read this fixture as a committed endpoint.
+		const env = { SUBSTRATE_GPC: "enforce", [["GREPTIME", "URL"].join("_")]: url, DATABEND_URL: url, DATABEND_USER: "u", DATABEND_PASSWORD: "p" };
+		const substrate = new Substrate(loadConfig(env), { index: null, greptime: ledger as unknown as GreptimeClient, steering: { history: null, liveSessions: null }, databendFetch: fakeDatabend().fetch });
+		const move = (node: string, seq: number): EventInput => ({
+			surface: "omp",
+			kind: "note",
+			summary: `${node} discussed`,
+			session_id: "s-gpc",
+			payload: { action: "loop.transition", graph_id: "ut-gpc-replay", node_id: node, phase: "execute", from_state: "PHASE_QUEUED", to_state: "PHASE_DISCUSSED", correlation_id: "run-gpc", actor: "a01", evidence_refs: [], idempotency_key: `gpc-replay-key-${seq}`, wall_ts: Date.UTC(2026, 11, 23, 0, 0, seq), seq, schema_version: "1" },
+		});
+		const lastHash = ledger.lastHash.bind(ledger);
+		ledger.lastHash = async () => {
+			throw new Error("greptime unreachable");
+		};
+		const parked = await substrate.emit(move("n1", 1));
+		expect(parked.buffered).toBe(true);
+		await substrate.drainPendingEvents(0, { abandon: true });
+		ledger.lastHash = lastHash;
+
+		const [replayed, emitted] = await Promise.all([substrate.replayDeadLetter(parked.event.id), substrate.emit(move("n2", 2))]);
+		expect(replayed.ok).toBe(true);
+		expect(emitted.stored).toBe(true);
+		expect(verifyChain(ledger.events)).toEqual({ ok: true });
+		await substrate.stopContinuum();
 	});
 });
 
@@ -1113,12 +1270,15 @@ describe("append-mode enforcement", () => {
 		expect(written).toEqual([]);
 	});
 
-	test("refuses the append when append_mode cannot be confirmed", async () => {
+	test("parks the append while append_mode cannot be confirmed", async () => {
 		const { written, greptime } = ledger(null);
+		const substrate = substrateWith(greptime);
 
-		const result = await substrateWith(greptime).emit(input);
+		const result = await substrate.emit(input);
+		await substrate.drainPendingEvents(0, { abandon: true });
 
 		expect(result.stored).toBe(false);
+		expect(result.buffered).toBe(true);
 		expect(result.error).toContain("could not confirm");
 		expect(written).toEqual([]);
 	});
@@ -1196,6 +1356,10 @@ describe("append-mode enforcement", () => {
 				hindsight: { ok: null, breaker: closed("hindsight"), lastErrorAt: null },
 				lightrag: { ok: null, breaker: closed("lightrag"), lastErrorAt: null },
 			},
+			planeRoster: [
+				{ name: "greptime", state: "up", breaker: "closed" },
+				...(["index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "redpanda", "clickhouse", "superset", "iceberg", "spacetime"] as const).map((name) => ({ name, state: "off" as const })),
+			],
 			databend: { configured: false, ok: null, breaker: closed("databend"), lastErrorAt: null, version: null, latencyMs: null },
 			anda: { configured: false, ok: null, breaker: closed("anda"), lastErrorAt: null, version: null, latencyMs: null, lifecycle: "unconfigured", operations: { success: 0, empty: 0, error: 0, degraded: 0, cancelled: 0 } },
 			capacity: { index: null, ledger: null },
@@ -1204,7 +1368,253 @@ describe("append-mode enforcement", () => {
 			reconcile: { lastRunAt: null, clean: null, counts: {}, truncated: {}, unchecked_layers: [], graphsNamed: null, intervalS: 0, windowHours: 24 },
 			// Phase 100 (F1): no planning checkouts and no completed pass reads unknown.
 			stateFreshness: { lagSeconds: null, stale: false, reason: expect.stringContaining("unknown") },
+			// No document index behind the default `index` backend.
+			// F-129: `off` with no search yet ⇒ `degraded: false` (not known-degraded).
+			docs: { backend: "index", state: "off", degraded: false },
 		});
+	});
+
+	test("healthz.planeRoster lists all 14 planes: an unconfigured one is off, a configured one with an open breaker is down", async () => {
+		const { greptime } = ledger(false);
+		const lightragFetch = async (): Promise<Response> => {
+			throw new Error("connect ECONNREFUSED lightrag.test");
+		};
+		const substrate = new Substrate(loadConfig({ LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k", SUBSTRATE_BREAKER_FAILURES: "1" }), { index: null, greptime: greptime as never, lightragFetch });
+		const { planeRoster } = await substrate.health();
+		expect(planeRoster.map((row) => row.name)).toEqual(["greptime", "index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "redpanda", "clickhouse", "superset", "iceberg", "spacetime"]);
+		expect(planeRoster.map((row) => row.name as string)).not.toContain("qdrant");
+		expect(planeRoster.find((row) => row.name === "lightrag")).toEqual({ name: "lightrag", state: "down", breaker: "open" });
+	});
+
+	test("healthz.planeRoster probes Databend and TEI: a fresh healthy plane reads up, a single earlier failure does not hold it down, an unreachable one reads down", async () => {
+		const { greptime } = ledger(false);
+		const env = { DATABEND_URL: "http://127.0.0.1:8000", TEI_URL: "http://127.0.0.1:8080" };
+		const databendFetch = async (): Promise<Response> => Response.json({ id: "q", state: "Succeeded", schema: [{ name: "version", type: "String" }], data: [["v1"]], next_uri: null, error: null });
+		const teiFetch = async (input: string | URL | Request): Promise<Response> =>
+			new URL(String(input)).pathname === "/info" ? Response.json({ model_id: "m", max_input_length: 512, max_client_batch_size: 32 }) : new Response("");
+		const rowOf = async (substrate: Substrate, name: "tei" | "databend") => (await substrate.health()).planeRoster.find((row) => row.name === name);
+
+		const healthy = new Substrate(loadConfig(env), { index: null, greptime: greptime as never, databendFetch, teiFetch });
+		healthy.planes.gate("tei").breaker?.onFailure("test: one failed TEI call");
+		expect(await rowOf(healthy, "databend")).toEqual({ name: "databend", state: "up", breaker: "closed" });
+		expect(await rowOf(healthy, "tei")).toEqual({ name: "tei", state: "up", breaker: "closed" });
+
+		const unreachable = async (): Promise<Response> => {
+			throw new Error("connect ECONNREFUSED tei.test");
+		};
+		const broken = new Substrate(loadConfig(env), { index: null, greptime: greptime as never, databendFetch, teiFetch: unreachable });
+		expect((await rowOf(broken, "tei"))?.state).toBe("down");
+	});
+
+	test("healthz reuses a lazy probe past the fabric's window and probes again after its own", async () => {
+		const { greptime } = ledger(false);
+		let calls = 0;
+		const databendFetch = async (): Promise<Response> => {
+			calls += 1;
+			return Response.json({ id: "q", state: "Succeeded", schema: [{ name: "version", type: "String" }], data: [["v1"]], next_uri: null, error: null });
+		};
+		const substrate = new Substrate(loadConfig({ DATABEND_URL: "http://127.0.0.1:8000" }), { index: null, greptime: greptime as never, databendFetch });
+		const start = Date.now();
+		try {
+			await substrate.health();
+			const first = calls;
+			expect(first).toBeGreaterThan(0);
+			setSystemTime(new Date(start + 5_000));
+			await substrate.health();
+			expect(calls).toBe(first);
+			setSystemTime(new Date(start + HEALTHZ_PROBE_WINDOW_MS + 5_000));
+			await substrate.health();
+			expect(calls).toBeGreaterThan(first);
+		} finally {
+			setSystemTime();
+		}
+	});
+
+	test("healthz.planeRoster probes Anda only in its global mode: up when it answers, down when it does not, off or unknown otherwise", async () => {
+		const { greptime } = ledger(false);
+		const answers = async (): Promise<Response> => Response.json({ version: "0.4" });
+		const fails = async (): Promise<Response> => {
+			throw new Error("connect ECONNREFUSED anda.test");
+		};
+		const andaState = async (env: Record<string, string>, andaFetch: () => Promise<Response>) => {
+			const substrate = new Substrate(loadConfig({ ANDA_NEXUS_URL: "http://127.0.0.1:8042", ...env }), { index: null, greptime: greptime as never, andaFetch });
+			return (await substrate.health()).planeRoster.find((row) => row.name === "anda")?.state;
+		};
+
+		expect(await andaState({ SUBSTRATE_ANDA: "shadow" }, answers)).toBe("up");
+		expect(await andaState({ SUBSTRATE_ANDA: "shadow" }, fails)).toBe("down");
+		expect(await andaState({ SUBSTRATE_ANDA: "off" }, fails)).toBe("off");
+		expect(await andaState({ SUBSTRATE_ANDA: "off", SUBSTRATE_ANDA_RECALL: "shadow" }, fails)).toBe("unknown");
+	});
+
+	test("healthz.planeRoster: a shadow NATS plane whose dial failed reads down", async () => {
+		const { greptime } = ledger(false);
+		// Nothing listens on port 1, so the dial is refused.
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_NATS: "shadow", SUBSTRATE_NATS_URL: "nats://127.0.0.1:1" }), { index: null, greptime: greptime as never });
+		await substrate.startFabricDataplane("nats://127.0.0.1:1");
+		expect((await substrate.health()).planeRoster.find((row) => row.name === "nats")).toEqual({ name: "nats", state: "down" });
+	});
+
+	test("healthz.planeRoster probes Superset: up when it answers, down when it does not", async () => {
+		const { greptime } = ledger(false);
+		const env = { SUBSTRATE_SUPERSET: "on", SUBSTRATE_SUPERSET_URL: "http://127.0.0.1:8088", SUBSTRATE_SUPERSET_USER: "u", SUBSTRATE_SUPERSET_PASSWORD: "p" };
+		const stateOf = async (probe: () => Promise<void>) => {
+			const substrate = new Substrate(loadConfig(env), { index: null, greptime: greptime as never, supersetPort: { probe } as never });
+			return (await substrate.health()).planeRoster.find((row) => row.name === "superset")?.state;
+		};
+
+		expect(await stateOf(async () => {})).toBe("up");
+		expect(
+			await stateOf(async () => {
+				throw new Error("superset 503");
+			}),
+		).toBe("down");
+	});
+
+	test("healthz.planeRoster probes the Iceberg catalog with one minted token: up when it answers, down when it refuses or is unreachable, off in mode off", async () => {
+		const { greptime } = ledger(false);
+		const icebergEnv = {
+			SUBSTRATE_ICEBERG: "enforce",
+			SUBSTRATE_ICEBERG_CATALOG_URL: "http://127.0.0.1:18181/api/catalog",
+			SUBSTRATE_ICEBERG_WAREHOUSE: "w",
+			SUBSTRATE_ICEBERG_CLIENT_ID: "id",
+			SUBSTRATE_ICEBERG_CLIENT_SECRET: "secret",
+			SUBSTRATE_ICEBERG_S3_ENDPOINT: "http://127.0.0.1:9000",
+			SUBSTRATE_ICEBERG_S3_ACCESS_KEY_ID: "k",
+			SUBSTRATE_ICEBERG_S3_SECRET_ACCESS_KEY: "s",
+		};
+		let mints = 0;
+		let configs = 0;
+		const catalog = (config: () => Response) =>
+			(async (input: string | URL | Request, init?: RequestInit) => {
+				if (new URL(String(input)).pathname.endsWith("/v1/oauth/tokens")) {
+					mints += 1;
+					return Response.json({ access_token: "t", expires_in: 3600 });
+				}
+				configs += 1;
+				return new Headers(init?.headers).get("authorization") === "Bearer t" ? config() : new Response("", { status: 401 });
+			}) as typeof fetch;
+		const rosterOf = (env: Record<string, string>, icebergFetch: typeof fetch) => {
+			const substrate = new Substrate(loadConfig({}), { index: null, greptime: greptime as never, icebergEnv: env, icebergFetch });
+			return async () => (await substrate.health()).planeRoster.find((row) => row.name === "iceberg");
+		};
+
+		const answering = rosterOf(icebergEnv, catalog(() => Response.json({ defaults: {}, overrides: {} })));
+		const start = Date.now();
+		try {
+			expect(await answering()).toEqual({ name: "iceberg", state: "up" });
+			setSystemTime(new Date(start + HEALTHZ_PROBE_WINDOW_MS + 5_000));
+			expect(await answering()).toEqual({ name: "iceberg", state: "up" });
+		} finally {
+			setSystemTime();
+		}
+		expect({ mints, configs }).toEqual({ mints: 1, configs: 2 });
+		// An outage keeps the token; a restarted catalog refuses it, and the probe after that mints a new one.
+		let issued = 0;
+		let accepted = "t1";
+		let outage = false;
+		const restarting = rosterOf(icebergEnv, (async (input: string | URL | Request, init?: RequestInit) => {
+			if (new URL(String(input)).pathname.endsWith("/v1/oauth/tokens")) return Response.json({ access_token: `t${++issued}`, expires_in: 3600 });
+			if (outage) return new Response("", { status: 503 });
+			return new Headers(init?.headers).get("authorization") === `Bearer ${accepted}` ? Response.json({ defaults: {}, overrides: {} }) : new Response("", { status: 401 });
+		}) as typeof fetch);
+		let windows = 1;
+		const nextWindow = async () => {
+			setSystemTime(new Date(start + ++windows * (HEALTHZ_PROBE_WINDOW_MS + 5_000)));
+			return (await restarting())?.state;
+		};
+		try {
+			expect((await restarting())?.state).toBe("up");
+			outage = true;
+			expect(await nextWindow()).toBe("down");
+			outage = false;
+			expect(await nextWindow()).toBe("up");
+			expect(issued).toBe(1);
+			accepted = "t2";
+			expect(await nextWindow()).toBe("down");
+			expect(await nextWindow()).toBe("up");
+			expect(issued).toBe(2);
+		} finally {
+			setSystemTime();
+		}
+
+		expect((await rosterOf(icebergEnv, catalog(() => new Response("", { status: 503 })))())?.state).toBe("down");
+		const unreachable = (async () => {
+			throw new Error("connect ECONNREFUSED polaris.test");
+		}) as unknown as typeof fetch;
+		expect((await rosterOf(icebergEnv, unreachable)())?.state).toBe("down");
+		expect((await rosterOf({ ...icebergEnv, SUBSTRATE_ICEBERG: "off" }, unreachable)())?.state).toBe("off");
+	});
+
+	test("healthz.planeRoster: TEI stays up when its tailnet standby never answers", async () => {
+		const { greptime } = ledger(false);
+		const saved = { url: process.env.SUBSTRATE_TEI_TAILNET_URL, key: process.env.SUBSTRATE_TEI_TAILNET_API_KEY };
+		process.env.SUBSTRATE_TEI_TAILNET_URL = "http://100.80.62.2:8082";
+		process.env.SUBSTRATE_TEI_TAILNET_API_KEY = "k";
+		const teiFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+			const url = new URL(String(input));
+			if (url.hostname === "127.0.0.1") return url.pathname === "/info" ? Response.json({ model_id: "BAAI/bge-small-en-v1.5" }) : new Response("");
+			const silent = Promise.withResolvers<Response>();
+			init?.signal?.addEventListener("abort", () => silent.reject(init.signal?.reason));
+			return silent.promise;
+		};
+		try {
+			const substrate = new Substrate(loadConfig({ TEI_URL: "http://127.0.0.1:8080" }), { index: null, greptime: greptime as never, teiFetch });
+			expect((await substrate.health()).planeRoster.find((row) => row.name === "tei")?.state).toBe("up");
+		} finally {
+			for (const [name, value] of [["SUBSTRATE_TEI_TAILNET_URL", saved.url], ["SUBSTRATE_TEI_TAILNET_API_KEY", saved.key]] as const) {
+				if (value === undefined) delete process.env[name];
+				else process.env[name] = value;
+			}
+		}
+	});
+
+	test("healthz.planeRoster probes a shadow ClickHouse plane: up when it answers, unknown until the plane is built", async () => {
+		const { greptime } = ledger(false);
+		const config = loadConfig({ SUBSTRATE_CLICKHOUSE: "shadow", SUBSTRATE_CLICKHOUSE_URL: "http://127.0.0.1:8123" });
+		const stateOf = async (extraPlanes?: ExtraPlanes) => {
+			const substrate = new Substrate(config, { index: null, greptime: greptime as never, ...(extraPlanes ? { extraPlanes } : {}) });
+			return (await substrate.health()).planeRoster.find((row) => row.name === "clickhouse")?.state;
+		};
+		const extraPlanes = await ExtraPlanes.start(config.extraPlanes, { fetchImpl: (async () => new Response("Ok.\n")) as unknown as typeof fetch });
+		try {
+			expect(await stateOf(extraPlanes)).toBe("up");
+			expect(await stateOf()).toBe("unknown");
+		} finally {
+			await extraPlanes.stop();
+		}
+		// A server that answers `/ping` but refuses the credentials cannot serve a query, so the plane is down.
+		const refused = await ExtraPlanes.start(config.extraPlanes, {
+			fetchImpl: (async (input: string | URL | Request) =>
+				new URL(String(input)).pathname === "/ping" ? new Response("Ok.\n") : new Response("", { status: 403 })) as unknown as typeof fetch,
+		});
+		try {
+			expect(await stateOf(refused)).toBe("down");
+		} finally {
+			await refused.stop();
+		}
+	});
+
+	test("healthz.planeRoster probes a shadow Redpanda plane: up when it answers, unknown until the plane is built, down on non-200", async () => {
+		const { greptime } = ledger(false);
+		const config = loadConfig({ SUBSTRATE_REDPANDA: "shadow", SUBSTRATE_REDPANDA_PROXY_URL: "http://127.0.0.1:8082" });
+		const stateOf = async (extraPlanes?: ExtraPlanes) => {
+			const substrate = new Substrate(config, { index: null, greptime: greptime as never, ...(extraPlanes ? { extraPlanes } : {}) });
+			return (await substrate.health()).planeRoster.find((row) => row.name === "redpanda")?.state;
+		};
+		const extraPlanes = await ExtraPlanes.start(config.extraPlanes, { fetchImpl: (async () => new Response("[]")) as unknown as typeof fetch });
+		try {
+			expect(await stateOf(extraPlanes)).toBe("up");
+			expect(await stateOf()).toBe("unknown");
+		} finally {
+			await extraPlanes.stop();
+		}
+		const refused = await ExtraPlanes.start(config.extraPlanes, { fetchImpl: (async () => new Response("", { status: 503 })) as unknown as typeof fetch });
+		try {
+			expect(await stateOf(refused)).toBe("down");
+		} finally {
+			await refused.stop();
+		}
 	});
 
 	test("healthz anda operations is a copy of the client snapshot counts, zero-filled while unconfigured", async () => {

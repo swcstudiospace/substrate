@@ -712,9 +712,9 @@ export interface LedgerReads {
 	readEvent(id: string): Promise<Record<string, unknown> | null>;
 }
 
-/** The write the ledger adapter needs: one `note` through the ledger's chained, redacting write path (`Substrate.emit`, or the repair run's direct append). */
+/** The write the ledger adapter needs: one `note` (or, from the consistency checks, one `warning`) through the ledger's chained, redacting write path (`Substrate.emit`, or the repair run's direct append). */
 export interface NoteWriter {
-	emit(input: { surface: Surface; kind: "note"; summary: string; payload: Record<string, unknown> }): Promise<{ stored: boolean; event: { id: string } }>;
+	emit(input: { surface: Surface; kind: "note" | "warning"; summary: string; payload: Record<string, unknown> }): Promise<{ stored: boolean; event: { id: string } }>;
 }
 
 function decodePayload(raw: unknown): Record<string, unknown> | null {

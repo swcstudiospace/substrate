@@ -291,6 +291,7 @@ describe("statuses", () => {
 			[refused({ code: "idempotency-conflict" }), 409],
 			[refused({ code: "rate-limited", retryAfterMs: 1_500 }), 429],
 			[refused({ code: "audit-unavailable", attempts: 2, lastErrorCode: "X" }), 503],
+			[refused({ code: "registry-unavailable", attempts: 2, lastErrorCode: "X" }), 503],
 			[refused({ code: "invalid-directive", issues: [] }), 400],
 			[refused({ code: "invalid-acknowledgement", issues: [] }), 400],
 			[{ status: "queued", directive_id: "d", target_session_id: "s", queued_at_ms: NOW }, 200],

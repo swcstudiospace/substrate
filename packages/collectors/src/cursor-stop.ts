@@ -20,7 +20,6 @@
  * `SUBSTRATE_CURSOR_ROOT` and `SUBSTRATE_TRANSCRIPTS_DIR` override the defaults,
  * and are read when the hook runs, not when the module loads.
  */
-import { spawnSync } from "node:child_process";
 import { chmodSync, closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { extractDurableFacts, flushSessionLesson } from "../../cli/src/lessons.ts";
@@ -28,6 +27,8 @@ import { resolveBearer } from "../../cli/src/token.ts";
 import { redact } from "../../mcp-server/src/redact.ts";
 import type { EventInput } from "../../mcp-server/src/types.ts";
 import { HOOK_TIMEOUT_MS, postEvent } from "./emit.ts";
+import { boundedGit } from "./git-context.ts";
+import { collectorHost, httpPlane, uploadTranscript } from "./plane.ts";
 
 export const TRANSCRIPTS_DIR = "/var/lib/substrate/transcripts/cursor";
 export const CURSOR_ROOT = "/root/.cursor";
@@ -74,6 +75,8 @@ export interface StopDeps {
 	 * the Cursor turn. Absent in tests that only assert the event.
 	 */
 	flushLesson?: (lesson: { sessionId: string; text: string }) => Promise<void>;
+	/** Puts the redacted copy into server custody; resolves to its reference, or null. */
+	upload?: (copy: { conversationId: string; text: string; deadline: number }) => Promise<string | null>;
 	/**
 	 * Wall-clock budget shared by the lesson flush and `session.end`.
 	 * Defaults to the hook timeout. The flush keeps all but a reserve (at most
@@ -252,6 +255,17 @@ export async function runStop(raw: string, deps: StopDeps): Promise<CopyResult> 
 			}
 		}
 
+		// Custody on the server: a failure leaves the local copy and this event as they are, for a later stop to retry.
+		let transcriptKey: string | null = null;
+		if (id && result.ref && deps.upload) {
+			try {
+				const uploadMs = Math.max(0, left() - reserveMs);
+				if (uploadMs > 0) transcriptKey = await finishWithin(deps.upload({ conversationId: id, text: readFileSync(result.ref, "utf8"), deadline: Date.now() + uploadMs }), uploadMs);
+			} catch {
+				process.stderr.write(`[substrate] transcript upload failed correlation=${id}\n`);
+			}
+		}
+
 		event = {
 			surface: "cursor",
 			kind: "session.end",
@@ -261,6 +275,7 @@ export async function runStop(raw: string, deps: StopDeps): Promise<CopyResult> 
 			payload: {
 				conversation_id: id,
 				transcript_ref: result.ref,
+				...(transcriptKey === null ? {} : { transcript_key: transcriptKey }),
 				status,
 				...(result.reason ? { reason: result.reason } : {}),
 			},
@@ -312,8 +327,9 @@ async function readStdin(timeoutMs: number): Promise<string> {
 function originRepo(): string | undefined {
 	const named = process.env.SUBSTRATE_REPO?.trim();
 	if (named) return named;
-	const result = spawnSync("git", ["remote", "get-url", "origin"], { encoding: "utf8" });
-	if (result.status !== 0) return undefined;
+	// One short attempt: the default 2s+4s retry would exceed HOOK_TIMEOUT_MS (1.5s) and lose the event to a hook kill.
+	const result = boundedGit(["remote", "get-url", "origin"], { timeoutMs: 500, attempts: 1 });
+	if (result.status !== 0 || result.stdout === undefined) return undefined;
 	return result.stdout.trim().match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/)?.[1];
 }
 
@@ -327,6 +343,10 @@ if (import.meta.main) {
 			root: paths.root,
 			destDir: paths.destDir,
 			budgetMs: HOOK_TIMEOUT_MS,
+			upload: async (copy) => {
+				const plane = httpPlane("cursor");
+				return plane === null ? null : uploadTranscript(plane, { ...copy, host: collectorHost(), ...(repo === undefined ? {} : { repo }) }, copy.deadline);
+			},
 			flushLesson: (lesson) => {
 				const token = resolveBearer("cursor", process.env) ?? undefined;
 				return flushSessionLesson({

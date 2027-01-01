@@ -11,6 +11,7 @@
  * run publishes nothing. Flag off: no plane is called, nothing is published and no timer is armed.
  */
 import { withDeadline } from "./docs-freshness.ts";
+import { envFlag } from "./env-flag.ts";
 import { PARITY_STORES, type ParityStore } from "./anda/reliability.ts";
 import type { RecallIntent } from "./brief-recall-intent.ts";
 import { type IntentParity, parityByIntent } from "./canary-parity.ts";
@@ -61,9 +62,9 @@ export type CanaryRunOutcome =
 	| { state: "skipped"; reason: "off" }
 	| { state: "ran"; regressions: CanaryRegression[]; unavailable: CanaryPlane[]; alert: CanaryAlertOutcome; parity: IntentParity[] };
 
-/** `on` (case- and space-insensitive) turns the canary on; anything else, blank included, is off. */
+/** `1`, `true`, `yes` or `on` (case- and space-insensitive) turns the canary on; anything else, blank included, is off. */
 export function parseCanaryGoldenFlag(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 /**

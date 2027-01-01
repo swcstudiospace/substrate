@@ -3,7 +3,7 @@
  * The live test runs only when SUBSTRATE_TEST_NATS_URL names a JetStream broker:
  *   SUBSTRATE_TEST_NATS_URL=nats://127.0.0.1:4222 bun test planes/nats
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, spyOn } from "bun:test";
 import { AckPolicy, jetstreamManager } from "@nats-io/jetstream";
 import { connect, type NatsConnection } from "@nats-io/transport-node";
 import { gatherOutboxRow } from "../fabric/gather.ts";
@@ -46,6 +46,12 @@ class FakePort implements NatsPort {
 		this.attempts += 1;
 		await this.gate();
 		return this.deliveries;
+	}
+
+	async lastOnSubject(subject: string): Promise<string | null> {
+		this.attempts += 1;
+		await this.gate();
+		return this.published.findLast((message) => message.subject === subject)?.payload ?? null;
 	}
 
 	async probe(): Promise<void> {
@@ -94,6 +100,20 @@ describe("the mode gate and the no-throw contract", () => {
 	});
 });
 
+describe("the in-flight cap", () => {
+	test("a publish past the cap fails fast, sends nothing and leaves the breaker closed", async () => {
+		const port = new FakePort();
+		port.behavior = "hang";
+		const plane = new NatsPlane({ mode: "enforce", port, deadlineMs: 20, maxInFlight: 1, breaker: { failureThreshold: 2 } });
+		await plane.publish("fabric.graph.lease", {}, { dedupeKey: "a" });
+		for (let i = 0; i < 3; i++) {
+			expect(await plane.publish("fabric.graph.lease", {}, { dedupeKey: "b" })).toEqual({ ok: false, outcome: "failed", reason: "overloaded" });
+		}
+		expect(port.attempts).toBe(1);
+		expect(plane.snapshot().breaker).toBe("closed");
+	});
+});
+
 describe("the pull bound", () => {
 	test("a fetch that lands just past its expiry still returns its messages (the local bound carries grace)", async () => {
 		const slowPort: NatsPort = {
@@ -102,6 +122,7 @@ describe("the pull bound", () => {
 				await new Promise((resolve) => setTimeout(resolve, 120));
 				return [{ subject: "fabric.memory.write", payload: "{}", ack: async () => {} }];
 			},
+			lastOnSubject: async () => null,
 			probe: async () => {},
 			close: async () => {},
 		};
@@ -110,6 +131,15 @@ describe("the pull bound", () => {
 		expect(pulled.ok).toBe(true);
 		if (!pulled.ok || pulled.outcome !== "pulled") throw new Error("pull did not return messages");
 		expect(pulled.messages.map((message) => message.payload)).toEqual(["{}"]);
+	});
+});
+
+describe("lastOnSubject", () => {
+	test("is observed under its own op label, not pull", async () => {
+		const ops: string[] = [];
+		const plane = new NatsPlane({ mode: "enforce", port: new FakePort(), observe: (sample) => ops.push(sample.op) });
+		expect(await plane.lastOnSubject("fabric.a.b")).toEqual({ ok: true, value: null });
+		expect(ops).toEqual(["last"]);
 	});
 });
 
@@ -200,7 +230,7 @@ if (LIVE_URL === undefined || LIVE_URL === "") {
 		const marker = `ut${Date.now().toString(36)}`;
 		// The port first: connecting it is what creates the FABRIC stream on a broker that has never
 		// carried one, and the consumer add below needs the stream to already exist.
-		const port = await connectNatsPort({ servers: url, streamMaxBytes: Number(process.env.SUBSTRATE_TEST_NATS_STREAM_MAX_BYTES ?? "") || undefined, stream });
+		const port = await connectNatsPort({ servers: url, deadlineMs: 5_000, streamMaxBytes: Number(process.env.SUBSTRATE_TEST_NATS_STREAM_MAX_BYTES ?? "") || undefined, stream });
 		try {
 			await jsm.consumers.add(stream, {
 				durable_name: marker,
@@ -217,6 +247,8 @@ if (LIVE_URL === undefined || LIVE_URL === "") {
 			if (!pulled.ok || pulled.outcome !== "pulled") throw new Error("pull did not return messages");
 			expect(pulled.messages.map((message) => message.payload)).toEqual(['{"n":1}']);
 			for (const message of pulled.messages) await message.ack();
+			// Reads the configured stream, so a shared stream (SUBSTRATE_TEST_NATS_STREAM) answers too.
+			expect(await plane.lastOnSubject(subject)).toEqual({ ok: true, value: '{"n":1}' });
 		} finally {
 			await jsm.consumers.delete(stream, marker).catch(() => undefined);
 			await port.close();
@@ -293,7 +325,7 @@ describe("the outbox relay", () => {
 		await outbox.transaction((tx) => outbox.enqueue(tx, { dedupeKey: "lease-9", subject: "fabric.graph.lease", payload: { holder: "A01" } }));
 		const port = new FakePort();
 		const relay = new FabricRelay({ outbox, publish: natsPublisher(new NatsPlane({ mode: "enforce", port })), intervalMs: 1_000, deadlineMs: 500 });
-		expect(await relay.tick()).toEqual({ claimed: 1, published: 1, failed: 0, deferred: 0 });
+		expect(await relay.tick()).toEqual({ claimed: 1, published: 1, failed: 0, shed: 0, deferred: 0 });
 		expect(port.published).toEqual([{ subject: "fabric.graph.lease", payload: '{"holder":"A01"}', msgId: "lease-9" }]);
 		expect(store.outboxRows()[0]?.publishedAt).not.toBeNull();
 	});
@@ -305,7 +337,7 @@ describe("the outbox relay", () => {
 		const port = new FakePort();
 		port.behavior = "error";
 		const publish = natsPublisher(new NatsPlane({ mode: "enforce", port, deadlineMs: 200 }));
-		expect(await outbox.drainOnce({ publish, deadlineMs: 500 })).toEqual({ claimed: 1, published: 0, failed: 1, deferred: 0 });
+		expect(await outbox.drainOnce({ publish, deadlineMs: 500 })).toEqual({ claimed: 1, published: 0, failed: 1, shed: 0, deferred: 0 });
 		expect(store.outboxRows()[0]).toMatchObject({ publishedAt: null, attempts: 1, lastError: "NATS publish failed: error" });
 	});
 
@@ -335,6 +367,21 @@ describe("the outbox relay", () => {
 		expect(relay.drained).toBe(false);
 	});
 
+	test("a relay with no onError writes a rejected drain to stderr", async () => {
+		const outbox = new FabricOutbox(new MemoryFabricStore());
+		const relay = new FabricRelay({ outbox, publish: async () => undefined, intervalMs: 1_000, deadlineMs: 500 });
+		outbox.drainOnce = async () => {
+			throw new Error("mark failed");
+		};
+		const write = spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			await relay.tick();
+			expect(write.mock.calls.map((call) => String(call[0])).join("")).toContain("fabric relay drain failed: mark failed");
+		} finally {
+			write.mockRestore();
+		}
+	});
+
 	test("a relay whose publish always fails (NATS unreachable at boot) keeps draining: rows stay pending with attempts recorded, drained stays false", async () => {
 		const store = new MemoryFabricStore();
 		const outbox = new FabricOutbox(store);
@@ -346,10 +393,10 @@ describe("the outbox relay", () => {
 			deadlineMs: 500,
 			onError: () => undefined,
 		});
-		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, deferred: 0 });
+		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, shed: 0, deferred: 0 });
 		expect(relay.drained).toBe(false);
 		expect(store.outboxRows()[0]).toMatchObject({ publishedAt: null, attempts: 1, lastError: "NATS publish failed: nats-unavailable" });
-		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, deferred: 0 });
+		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, shed: 0, deferred: 0 });
 		expect(store.outboxRows()[0]).toMatchObject({ attempts: 2 });
 	});
 });

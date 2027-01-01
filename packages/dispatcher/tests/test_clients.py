@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -49,6 +50,27 @@ def test_dispatch_candidates_sends_poll_filter_and_splits_dispatch_labels():
         Candidate("iss-1", "SWC-465", "team-1", "SWC", "hermes", "l-h", "dispatch:hermes"),
         Candidate("iss-1", "SWC-465", "team-1", "SWC", "claude-code", "l-c", "dispatch:claude-code"),
     ]
+
+
+def test_dispatch_candidates_follows_the_cursor_up_to_the_page_bound():
+    cursors = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        cursors.append(json.loads(request.content).get("variables", {}).get("after"))
+        issue = {**_issue([("l-h", "dispatch:hermes")]), "id": f"iss-{len(cursors)}"}
+        page = {"hasNextPage": True, "endCursor": f"c{len(cursors)}"}
+        return httpx.Response(200, json={"data": {"issues": {"nodes": [issue], "pageInfo": page}}})
+
+    got = _linear(handler).dispatch_candidates()
+
+    assert cursors == [None, *(f"c{n}" for n in range(1, 10))]
+    assert [c.issue_id for c in got] == [f"iss-{n}" for n in range(1, 11)]
+
+
+def test_a_non_object_reply_is_an_api_error():
+    client = _linear(lambda _request: httpx.Response(200, json=["nope"]))
+    with pytest.raises(LinearApiError):
+        client.dispatch_candidates()
 
 
 @pytest.mark.parametrize(
@@ -230,7 +252,7 @@ def test_resolve_substrate_bearer_prefers_unit_var_then_env_then_file_then_dir(t
     )
     assert (
         resolve_substrate_bearer(
-            {"SUBSTRATE_TOKEN_FILE": str(token_file)}, read=lambda p: open(p).read().strip()
+            {"SUBSTRATE_TOKEN_FILE": str(token_file)}, read=lambda p: Path(p).read_text().strip()
         )
         == "file-bearer"
     )

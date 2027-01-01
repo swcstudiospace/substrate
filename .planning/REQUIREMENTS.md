@@ -76,3 +76,103 @@ Deferred.
 ---
 *Requirements defined: 2026-11-28*
 *Last updated: 2026-11-28 after v1.11 milestone creation*
+
+## v1.23 Continuum data plane v2 traceability
+
+Requirement definitions are in each phase's `CONTEXT.md`; evidence is in its VERIFICATION file and
+`v1.23-MILESTONE-AUDIT.md`. "Built" means the code exists (on `main` or in a pull request the audit names); nothing here
+is verified live.
+
+| Requirement | Phase | Status |
+|---|---|---|
+| CDP-156-01 | Phase 156 | Built, human_needed |
+| CDP-156-02 | Phase 156 | Built, human_needed |
+| CDP-156-03 | Phase 156 | Built, human_needed |
+| CDP-156-04 | Phase 156 | Built, human_needed |
+| CDP-156-05 | Phase 156 | Built, human_needed |
+| CDP-157-01 | Phase 157 | Built, human_needed |
+| CDP-157-02 | Phase 157 | Built, human_needed |
+| CDP-157-03 | Phase 157 | Built, human_needed (override) |
+| CDP-157-04 | Phase 157 | Built, human_needed |
+| CDP-157-05 | Phase 157 | Built, human_needed |
+| CDP-157-06 | Phase 157 | Built, human_needed |
+| CDP-158-01 | Phase 158 | Built, human_needed |
+| CDP-158-02 | Phase 158 | Built, human_needed |
+| CDP-158-03 | Phase 158 | Built, human_needed |
+| CDP-158-04 | Phase 158 | Built, human_needed |
+| CDP-158-05 | Phase 158 | Built, human_needed (Swarm part in swarm#276, not merged) |
+| CDP-158-06 | Phase 158 | Built, human_needed |
+| CDP-159-01 | Phase 159 | Built, human_needed |
+| CDP-159-02 | Phase 159 | Built, human_needed |
+| CDP-159-03 | Phase 159 | Superseded by ADR 0034 |
+| CDP-159-04 | Phase 159 | Built, human_needed |
+| CDP-159-05 | Phase 159 | Built, human_needed (offline spike) |
+| CDP-160-01 | Phase 160 | Built, human_needed |
+| CDP-160-02 | Phase 160 | Built, human_needed |
+| CDP-160-03 | Phase 160 | Built, human_needed |
+| CDP-160-04 | Phase 160 | Built, human_needed |
+| CDP-160-05 | Phase 160 | Built, human_needed |
+| CDP-161-01 | Phase 161 | Built, human_needed |
+| CDP-161-02 | Phase 161 | Built, human_needed |
+| CDP-161-03 | Phase 161 | Built, human_needed |
+| CDP-161-04 | Phase 161 | Built, human_needed |
+| CDP-161-05 | Phase 161 | Built, human_needed |
+| CDP-161-06 | Phase 161 | Built, human_needed |
+| CDP-162-01 | Phase 162 | Built, human_needed (Swarm part in swarm#276, not merged) |
+| CDP-162-02 | Phase 162 | Built, human_needed |
+| CDP-162-03 | Phase 162 | Built, human_needed (Swarm part in swarm#276, not merged) |
+| CDP-162-04 | Phase 162 | Built, human_needed (Swarm part in swarm#276, not merged) |
+| CDP-162-05 | Phase 162 | Built, human_needed |
+| CDP-163-01 | Phase 163 | Built, human_needed |
+| CDP-163-02 | Phase 163 | Built, human_needed |
+| CDP-163-03 | Phase 163 | Built, human_needed |
+| CDP-163-04 | Phase 163 | Built, human_needed |
+| CDP-164-01 | Phase 164 | Built, human_needed |
+| CDP-164-02 | Phase 164 | Built, human_needed |
+| CDP-164-03 | Phase 164 | Built, human_needed |
+| CDP-164-04 | Phase 164 | Built, human_needed |
+| CDP-165-01 | Phase 165 | Built, human_needed |
+| CDP-165-02 | Phase 165 | Built, human_needed |
+| CDP-165-03 | Phase 165 | Built, human_needed |
+| CDP-165-04 | Phase 165 | Built, human_needed |
+| CDP-166-01 | Phase 166 | Built, human_needed |
+| CDP-166-02 | Phase 166 | Built, human_needed |
+| CDP-166-03 | Phase 166 | Built, human_needed |
+| CDP-166-04 | Phase 166 | Built, human_needed |
+
+**Coverage:**
+- v1.23 requirements: 54 total
+- Mapped to phases: 54
+- Unmapped: 0 ✓
+
+## v1.24 Consolidated data mesh traceability
+
+Requirement definitions are in each phase's `CONTEXT.md`; evidence is in its VERIFICATION file and
+`milestones/v1.24-MILESTONE-AUDIT.md`. All 18 are met; phases 170 and 171 passed live, 167–169 passed on the owner's
+reported owner checks of 2026-12-30.
+
+| Requirement | Phase | Status |
+|---|---|---|
+| DM-167-01 | Phase 167 | Met, passed |
+| DM-167-02 | Phase 167 | Met, passed |
+| DM-167-03 | Phase 167 | Met, passed |
+| DM-167-04 | Phase 167 | Met, passed |
+| DM-167-05 | Phase 167 | Met, passed |
+| AW-168-01 | Phase 168 | Met, passed |
+| AW-168-02 | Phase 168 | Met, passed |
+| AW-168-03 | Phase 168 | Met, passed |
+| AW-168-04 | Phase 168 | Met, passed |
+| NG-169-01 | Phase 169 | Met, passed |
+| NG-169-02 | Phase 169 | Met, passed |
+| NG-169-03 | Phase 169 | Met, passed |
+| NG-169-04 | Phase 169 | Met, passed |
+| MS-170-01 | Phase 170 | Met, passed |
+| MS-170-02 | Phase 170 | Met, passed |
+| BD-171-01 | Phase 171 | Met, passed |
+| BD-171-02 | Phase 171 | Met, passed |
+| BD-171-03 | Phase 171 | Met, passed |
+
+**Coverage:**
+- v1.24 requirements: 18 total
+- Mapped to phases: 18
+- Unmapped: 0 ✓

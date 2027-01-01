@@ -26,6 +26,7 @@
 import { spawnSync } from "node:child_process";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { followDatabendPages } from "../packages/mcp-server/src/planes/databend.ts";
 import { redact } from "../packages/mcp-server/src/redact.ts";
 import { databendConfigFromEnv, type DatabendConfig } from "./databend-sync.ts";
 
@@ -234,22 +235,22 @@ async function defaultListBackups(dir: string): Promise<BackupEntry[]> {
 
 /** One bounded Databend query's rows, or null on any failure. Error detail never leaves this function. */
 async function queryCount(fetchFn: FetchFn, config: DatabendConfig, sql: string): Promise<number | null> {
-	let response: Response;
-	try {
-		const basic = Buffer.from(`${config.user}:${config.password}`).toString("base64");
-		response = await fetchFn(`${config.url}/v1/query/`, {
-			method: "POST",
-			headers: { "content-type": "application/json", authorization: `Basic ${basic}` },
-			body: JSON.stringify({ sql }),
-			signal: AbortSignal.timeout(config.timeoutMs),
-		});
-	} catch {
-		return null;
-	}
-	if (!response.ok) return null;
+	const authorization = `Basic ${Buffer.from(`${config.user}:${config.password}`).toString("base64")}`;
+	const signal = AbortSignal.timeout(config.timeoutMs);
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(await response.text());
+		const response = await fetchFn(`${config.url}/v1/query/`, {
+			method: "POST",
+			headers: { "content-type": "application/json", authorization },
+			body: JSON.stringify({ sql }),
+			signal,
+		});
+		if (!response.ok) return null;
+		parsed = await followDatabendPages(JSON.parse(await response.text()), async (path) => {
+			const page = await fetchFn(`${config.url}${path}`, { headers: { authorization }, signal });
+			if (!page.ok) throw new Error(`databend page http ${page.status}`);
+			return page.json();
+		});
 	} catch {
 		return null;
 	}

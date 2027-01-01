@@ -20,7 +20,7 @@ they reference tokens by name or path.
 
 | Class | What | Holder (reader) |
 |---|---|---|
-| `surface` | One `SUBSTRATE_TOKEN_<SURFACE>` per `SURFACES` entry (43, derived from the vocabulary — see lockstep below) | `mcp-server/config.ts` |
+| `surface` | One `SUBSTRATE_TOKEN_<SURFACE>` per `SURFACES` entry (44, derived from the vocabulary — see lockstep below) | `mcp-server/config.ts` |
 | `gateway` | `SUBSTRATE_OPERATOR_TOKENS`, `SUBSTRATE_MEMORY_REVIEW_TOKENS`, `SUBSTRATE_HANDOFF_KEY`, `SUBSTRATE_HANDOFF_KEY_PREV`, `SUBSTRATE_TOKEN`, `SUBSTRATE_REPO_CREDENTIAL`, plus third-party keys the fabric holds (`LINEAR_API_KEY`, `NOTION_API_KEY`) | `mcp-server/config.ts`, `cli/token.ts, host/substrate.ts`, `mcp-server/repo-executor.ts`, `host/sync.ts` |
 | `collector` | `SUBSTRATE_TOKEN_FILE`, `SUBSTRATE_TOKENS_DIR` (default `/etc/substrate/tokens`) | `cli/token.ts, host/substrate.ts` |
 | `projector` | `SUBSTRATE_MUSE_TOKEN_FILE` (default `/etc/substrate/substrate-collector-muse.env`) | `projector/muse.ts` |

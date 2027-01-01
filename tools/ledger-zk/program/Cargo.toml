@@ -1,0 +1,26 @@
+[package]
+name = "ledger-zk-verifier"
+version = "0.1.0"
+edition = "2021"
+# The rustc of cargo-build-sbf 3.0.14's platform-tools v1.51; keeps Cargo.lock buildable by it.
+rust-version = "1.84"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+solana-program = "2"
+# SP1 circuit v6.1.0 (SDK v6.10.0) verifier: succinctlabs/sp1-solana#24, unmerged and unaudited.
+sp1-solana = { git = "https://github.com/True-AI-Labs/sp1-solana", rev = "db4b89415b7b4992be9c220f2518aa147b1e60af" }
+
+[dev-dependencies]
+hex = "0.4"
+serde_json = "1"
+
+[lints.rust]
+unexpected_cfgs = { level = "allow" }
+
+# Not part of any enclosing workspace.
+[workspace]
+resolver = "3"

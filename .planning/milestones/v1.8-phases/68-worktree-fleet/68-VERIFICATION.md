@@ -71,6 +71,13 @@ audit_acknowledged:
   status: human_needed
 ---
 
+## Update 2026-12-24: owner decision and current state
+
+- **SC4 bound accepted.** The owner accepted that conflict prediction stops at 300 pairs (packages/fleet/src/conflicts.ts), the rest reported unavailable.
+- The workspace guard now has callers in packages/cli/src/worktree/command.ts (the cleanup and guard subcommands), and the dispatcher reads SUBSTRATE_WORKTREE_ROOTS.
+- worktree-registry.pg.test.ts ran in the CI run of PR 493 at 9f2e1e42 (2026-12-24): 11 pass, 0 skip.
+- Still open: merge-back can race check-then-note across worktrees or hosts, and no timer unit runs the fleet report.
+
 # Phase 68: Worktree Fleet Verification Report
 
 **Phase Goal:** Many sessions can work in git worktrees of the same repository without filling the disk, losing track of which worktree is whose, or finding out about conflicts at merge time.

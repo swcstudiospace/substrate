@@ -5,7 +5,7 @@ This is a private repository with a single maintainer. Cloud agents and humans f
 ## Setup
 
 - Bun 1.4.0 (`packageManager` in `package.json`; `engines.bun` is `>=1.4.0`, and CI pins 1.4.0).
-- System Python 3 for the miner and dispatcher suites. `bun run verify` runs them through `uv run` with pinned `httpx` and `pytest`, so `uv` must be on `PATH`. Without `uv`, `python3 -m pytest packages/miner/tests packages/dispatcher/tests` needs `httpx` and `pytest` installed for system `python3`.
+- System Python 3 for the miner, dispatcher and embed standby bridge suites. `bun run verify` runs them through `uv run` with pinned `httpx` and `pytest`, so `uv` must be on `PATH`. Without `uv`, `python3 -m pytest packages/miner/tests packages/dispatcher/tests infra/vps/embed-standby` needs `httpx` and `pytest` installed for system `python3`.
 - Postgres 16 for the live index tests (leases, memory, search, graph bindings). They read the connection string from `SUBSTRATE_TEST_PG_URL` and skip, saying so, when it is unset. CI creates a database named `substrate_test` through [`.github/actions/scratch-postgres`](.github/actions/scratch-postgres/action.yml); the user, password and port for the local scratch instance are in [`AGENTS.md`](AGENTS.md) and that action. [`docs/rehearsal.md`](docs/rehearsal.md) describes a scratch twin that writes the variable for you.
 - Environment variables are documented in [`.env.example`](.env.example) and [`docs/config-reference.md`](docs/config-reference.md). Never commit a filled-in env file.
 
@@ -15,7 +15,7 @@ This is a private repository with a single maintainer. Cloud agents and humans f
 bun install --frozen-lockfile
 bunx tsc --noEmit                    # typecheck
 bun test                             # full suite; set SUBSTRATE_TEST_PG_URL to run the live index tests
-python3 -m pytest packages/miner/tests packages/dispatcher/tests
+python3 -m pytest packages/miner/tests packages/dispatcher/tests infra/vps/embed-standby
 bun run check:phase-close            # event vocabulary, store lock and audit policy; the redaction locks run in bun test
 bun run verify                       # the whole gate: install, types, lint, tests, python, locks
 bun run verify --only types,locks    # selected steps (ids: install, types, lint, tests, python, locks, audit)

@@ -11,9 +11,8 @@ export const DEFAULT_MAX_CHARS = 4000;
 
 const TRUNCATED_MARKER = "[truncated]";
 
-// C0 and C1 control characters, except tab (0x09) and newline (0x0a).
-// biome-ignore lint/suspicious/noControlCharactersInRegex: removing these is the purpose of the pattern
-const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
+/** Every control character (C0, DEL, C1) except tab, newline and carriage return. */
+const CONTROL_CHARS = /[^\P{Cc}\t\n\r]/gu;
 const CLOSING_TAG_LEAD = /<(\/untrusted-data)/gi;
 const ATTRIBUTE_SPECIALS = /[&<>"]/g;
 const ATTRIBUTE_ENTITIES: Record<string, string> = {

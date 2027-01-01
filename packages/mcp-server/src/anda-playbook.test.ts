@@ -22,6 +22,7 @@ function lanePort(answer: NexusResult<ObserveReceipt>): { port: NexusPort; obser
 		attention: () => notConfigured(),
 		maintain: () => notConfigured(),
 		exportDigest: () => notConfigured(),
+		exactRead: () => notConfigured(),
 	};
 	return { port, observed };
 }

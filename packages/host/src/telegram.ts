@@ -2,7 +2,7 @@
 // answers a request except an authorised single-use callback. The standing-permission
 // option is never offered — after it the adapter would answer later calls with no tap.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
@@ -10,7 +10,6 @@ import { redact } from "../../mcp-server/src/redact.ts";
 
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const TEXT_CAP = 3500;
-const TRUNCATED = "…[truncated]";
 const DEFAULT_STATE_PATH = "/var/lib/substrate/agentos/approvals.json";
 const GET_UPDATES_TIMEOUT_MS = 35_000;
 const CALL_TIMEOUT_MS = 10_000;
@@ -129,6 +128,15 @@ export function isAuthorised(update: unknown, cfg: ApprovalConfig): boolean {
 	return String(chatId) === String(cfg.chatId);
 }
 
+/** Keeps head and tail so padding cannot push the end of a command out of the approver's sight. */
+function elideMiddle(text: string, digest: string): string {
+	const marker = (omitted: number) => `\n…[truncated: ${omitted} characters omitted; sha256 of full input ${digest}]…\n`;
+	// Reserved with text.length, which has at least as many digits as the real omitted count.
+	const keep = TEXT_CAP - marker(text.length).length;
+	const head = Math.ceil(keep / 2);
+	return text.slice(0, head) + marker(text.length - keep) + text.slice(text.length - (keep - head));
+}
+
 export function renderApprovalMessage(input: {
 	graphId: string;
 	nodeId: string;
@@ -137,9 +145,10 @@ export function renderApprovalMessage(input: {
 	options: ApprovalOption[];
 }): RenderedApproval {
 	const tool = redact(input.tool);
-	const body = redact(JSON.stringify(input.input ?? null));
+	const raw = JSON.stringify(input.input ?? null);
+	const body = redact(raw);
 	let text = `Approval ${input.graphId}/${input.nodeId}\n${tool}\n${body}`;
-	if (text.length > TEXT_CAP) text = text.slice(0, TEXT_CAP - TRUNCATED.length) + TRUNCATED;
+	if (text.length > TEXT_CAP) text = elideMiddle(text, createHash("sha256").update(raw).digest("hex"));
 	let approve: ApprovalButton | null = null;
 	let deny: ApprovalButton | null = null;
 	input.options.forEach((option, index) => {
@@ -330,11 +339,11 @@ export class ApprovalBroker {
 			message_id: entry.messageId,
 			reply_markup: { inline_keyboard: [] },
 		});
-		const edited = `${entry.text}\n\n${verb} by ${who}`;
 		await this.client.call("editMessageText", {
 			chat_id: this.chatId,
 			message_id: entry.messageId,
-			text: edited.length > TEXT_CAP ? edited.slice(0, TEXT_CAP - TRUNCATED.length) + TRUNCATED : edited,
+			// entry.text is at most TEXT_CAP, so the verdict line stays under Telegram's 4096 without cutting the tail.
+			text: `${entry.text}\n\n${verb} by ${who}`,
 		});
 	}
 

@@ -1,0 +1,152 @@
+import { describe, expect, test } from "bun:test";
+import type { AddressInfo } from "node:net";
+import { loadConfig } from "./config.ts";
+import { HindsightFake } from "./hindsight-fake.ts";
+import { createObservability } from "./observe.ts";
+import { createHttpServer } from "./server.ts";
+import { Substrate } from "./service.ts";
+import {
+	exportRecallProvenance,
+	recallContentHash,
+	recallRefsOfHits,
+	RECALL_PROVENANCE_MAX_SOURCES,
+} from "./recall-provenance-export.ts";
+
+const secret = ["sk-", "ant-", "a".repeat(30)].join("");
+
+describe("XFD-80 provenance export for memory answers", () => {
+	test("each source carries plane, id, commit/file ref and the sha256 content hash", () => {
+		const outcome = exportRecallProvenance([
+			{ plane: "hindsight", id: "hind-1", ref: "abc1234:src/recall.ts", text: "deploy freeze notes" },
+			{ plane: "index", id: "idx-1", text: "deploy freeze notes" },
+		]);
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) return;
+		expect(outcome.sources[0]).toEqual({
+			plane: "hindsight",
+			id: "hind-1",
+			ref: "abc1234:src/recall.ts",
+			hash: recallContentHash("deploy freeze notes"),
+		});
+		expect(outcome.sources[0]?.hash).toMatch(/^[0-9a-f]{64}$/);
+		expect(outcome.sources[1]?.ref).toBeUndefined();
+		expect(outcome.bytes).toBeGreaterThan(0);
+	});
+
+	test("the content hash is the compose join-key hash: case/whitespace variants hash alike", () => {
+		expect(recallContentHash("  Deploy   Freeze\nNotes ")).toBe(recallContentHash("deploy freeze notes"));
+	});
+
+	test("derived hits export with bank as plane and the related commit/file as ref", () => {
+		const refs = recallRefsOfHits([
+			{ bank: "sub-omp", id: "doc-1", text: "shared memory", related: [{ commit: "deadbeef", source_path: "src/a.ts" }] },
+			{ bank: "sub-muse", id: "doc-2", text: "other memory" },
+		]);
+		const outcome = exportRecallProvenance(refs);
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) return;
+		expect(outcome.sources[0]).toMatchObject({ plane: "sub-omp", id: "doc-1", ref: "deadbeef:src/a.ts" });
+		expect(outcome.sources[1]?.ref).toBeUndefined();
+	});
+
+	test("F-4: malformed derived hits fail closed into a refused export, never a throw", () => {
+		for (const bad of [null, undefined, { bank: "b", id: "i", text: "t", related: [{ commit: 1 }] }, { bank: "b", id: "i", text: "t", related: [{}] }]) {
+			const refs = recallRefsOfHits([bad] as never);
+			expect(exportRecallProvenance(refs)).toMatchObject({ ok: false, reason: "invalid" });
+		}
+	});
+
+	test("F-1: a non-array hits argument fails closed instead of exporting empty ok", () => {
+		for (const bad of [null, undefined, {}, "hits", 1]) {
+			expect(exportRecallProvenance(recallRefsOfHits(bad as never))).toMatchObject({ ok: false, reason: "invalid" });
+		}
+		expect(exportRecallProvenance(recallRefsOfHits([]))).toMatchObject({ ok: true, sources: [] });
+	});
+
+	test("oversize source count is refused whole, never truncated", () => {
+		const sources = Array.from({ length: RECALL_PROVENANCE_MAX_SOURCES + 1 }, (_, index) => ({
+			plane: "index",
+			id: `id-${index}`,
+			text: "text",
+		}));
+		const outcome = exportRecallProvenance(sources);
+		expect(outcome).toMatchObject({ ok: false, reason: "oversize" });
+	});
+
+	test("oversize serialized export is refused whole", () => {
+		const outcome = exportRecallProvenance([{ plane: "index", id: "x".repeat(250), text: "t".repeat(20_000) }]);
+		const many = exportRecallProvenance(
+			Array.from({ length: 50 }, (_, index) => ({ plane: "hindsight", id: `${index}-${"y".repeat(240)}`, ref: "z".repeat(250), text: "t" })),
+		);
+		expect(many.ok).toBe(false);
+		if (!many.ok) expect(many.reason).toBe("oversize");
+		expect(outcome.ok).toBe(true);
+	});
+
+	test("a blank ref is treated as absent; only an overlong ref refuses", () => {
+		const outcome = exportRecallProvenance([{ plane: "index", id: "id-1", ref: "  ", text: "t" }]);
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) return;
+		expect(outcome.sources[0]?.ref).toBeUndefined();
+	});
+
+	test("a secret-shaped id is refused whole, never rewritten to a redaction marker", () => {
+		const outcome = exportRecallProvenance([{ plane: "index", id: secret, text: "t" }]);
+		expect(outcome).toMatchObject({ ok: false, reason: "invalid" });
+	});
+
+	test("F-5: secret-bearing text is refused whole; no hash of it is emitted", () => {
+		const text = `token is ${secret} end`;
+		expect(exportRecallProvenance([{ plane: "index", id: "id-1", text }])).toMatchObject({ ok: false, reason: "invalid" });
+	});
+
+	test("F-6: identity fields with surrounding whitespace are refused, never trim-accepted", () => {
+		expect(exportRecallProvenance([{ plane: "index", id: " idx-1 ", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
+		expect(exportRecallProvenance([{ plane: " index", id: "id-1", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
+		expect(exportRecallProvenance([{ plane: "index", id: "id-1", ref: " abc:src/a.ts ", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
+	});
+
+	test("F-5: a null source entry and oversize text refuse without throwing", () => {
+		expect(exportRecallProvenance([null] as never)).toMatchObject({ ok: false, reason: "invalid" });
+		expect(exportRecallProvenance([{ plane: "index", id: "id-1", text: "t".repeat(70_000) }])).toMatchObject({ ok: false, reason: "oversize" });
+	});
+
+	test("invalid sources (empty plane/id/text, overlong ref) are refused", () => {
+		expect(exportRecallProvenance([{ plane: "", id: "id-1", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
+		expect(exportRecallProvenance([{ plane: "index", id: "id-1", text: "" }])).toMatchObject({ ok: false, reason: "invalid" });
+		expect(exportRecallProvenance([{ plane: "index", id: "id-1", text: "   " }])).toMatchObject({ ok: false, reason: "invalid" });
+		expect(exportRecallProvenance([{ plane: "index", id: "id-1", ref: "r".repeat(300), text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
+	});
+});
+
+describe("memory_recall export_provenance (XFD-80)", () => {
+	test("the flag adds each hit's bank, id and content hash; without it the reply is unchanged", async () => {
+		const saved = { url: process.env.HINDSIGHT_URL, key: process.env.HINDSIGHT_API_KEY, banks: process.env.HINDSIGHT_BANKS };
+		Object.assign(process.env, { HINDSIGHT_URL: "http://fake", HINDSIGHT_API_KEY: "test-bearer", HINDSIGHT_BANKS: "sub-cursor" });
+		const hindsight = new HindsightFake();
+		hindsight.seed("sub-cursor", [{ id: "h1", text: "fence the lease", document_id: "mwd_h1", tags: ["cursor"], metadata: {}, score: 0.9 }]);
+		const env = { SUBSTRATE_TOKEN_CURSOR: "tok-cursor" };
+		const config = loadConfig(env);
+		const observability = createObservability(config, env);
+		const server = createHttpServer(new Substrate(config, { index: null, greptime: null, hindsightFetch: hindsight.fetch }, observability.observer), config, observability);
+		try {
+			const listening = Promise.withResolvers<void>();
+			server.listen(0, "127.0.0.1", () => listening.resolve());
+			await listening.promise;
+			const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/memory/recall`;
+			const recall = async (body: Record<string, unknown>) =>
+				(await (await fetch(url, { method: "POST", headers: { authorization: "Bearer tok-cursor", "content-type": "application/json" }, body: JSON.stringify(body) })).json()) as { results: unknown[]; provenance_export?: unknown };
+			const plain = await recall({ query: "lease" });
+			expect(plain.results).toHaveLength(1);
+			expect(plain).not.toHaveProperty("provenance_export");
+			const exported = await recall({ query: "lease", export_provenance: true });
+			expect(exported.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "sub-cursor", id: "h1", hash: recallContentHash("fence the lease") }] });
+		} finally {
+			server.close();
+			for (const [name, value] of [["HINDSIGHT_URL", saved.url], ["HINDSIGHT_API_KEY", saved.key], ["HINDSIGHT_BANKS", saved.banks]] as const) {
+				if (value === undefined) delete process.env[name];
+				else process.env[name] = value;
+			}
+		}
+	});
+});

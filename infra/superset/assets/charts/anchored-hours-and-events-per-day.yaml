@@ -1,0 +1,16 @@
+slice_name: Anchored hours and events per day
+viz_type: echarts_timeseries_line
+params:
+  viz_type: echarts_timeseries_line
+  x_axis: day
+  time_grain_sqla: null
+  metrics:
+    - anchored_hours
+    - anchored_events
+  groupby: []
+  row_limit: 1000
+  show_legend: true
+  rich_tooltip: true
+uuid: eac68c3f-52a5-5d70-a5d0-419427d22cc4
+dataset_uuid: "1434e877-48c1-5e35-82e7-2ff39263c555"
+version: "1.0.0"

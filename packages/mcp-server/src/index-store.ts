@@ -16,6 +16,7 @@ import { type FabricOutbox, type OutboxMessage, postgresFabricTx } from "./fabri
 import type { RecallFeedbackRow, RecallFeedbackWrite, RecallFeedbackWriteResult, RecallIssuedWrite } from "./recall-feedback.ts";
 import type { RecallIntent } from "./brief-recall-intent.ts";
 import type { BanditArmWrite, BanditSnapshotRow } from "./recall-bandit.ts";
+import type { RecentMemoryReceipt } from "./insights/types.ts";
 // phase-113a:end
 import {
 	TERMINAL_GRAPH_STATUSES,
@@ -28,8 +29,11 @@ import {
 	type SweepStatement,
 } from "./index-sweep.ts";
 import { exportedColumns, tableSpec, type ArchiveRow, type ArchiveTableSpec, type ColumnType } from "./index-archive-spec.ts";
-import { grantedToCaller, memoryExpiry, memoryGraphId, needsReverification, type GraphLifetime } from "./memory-policy.ts";
+import { MAX_EDGES_PER_BANK, type BankEdgeKind, type BankKind, type BankNeighbourRow, type MemoryBank, type MemoryBankEdge, type MemoryBankLinkWrite } from "./memory-banks.ts";
+import { grantedToCaller, memoryExpiry, memoryGraphId, type GraphLifetime } from "./memory-policy.ts";
 import { PostgresMemoryReceiptStore } from "./memory-receipts-store.ts";
+import { PostgresFeatureStore } from "./dataplane/engine/pg-store.ts";
+import { PostgresToolReceiptStore } from "./dataplane/receipts-store.ts";
 import {
 	DERIVED_KEY_WINDOW_MS,
 	IN_FLIGHT_TIMEOUT_MS,
@@ -39,7 +43,6 @@ import {
 	type WriteRecord,
 } from "./memory-write.ts";
 import type {
-	Actor,
 	EdgeKind,
 	GovernanceQueueRow,
 	GraphEdge,
@@ -69,7 +72,23 @@ import { LoopConformance, PostgresConformanceDriver, type ConformanceOptions } f
 import { LoopTrain, PostgresTrainDriver, type LoopTrainOptions } from "./loop-train.ts";
 import { LoopCorpus, PostgresCorpusDriver } from "./loop-corpus.ts";
 import { bunPlanningHashStore, type PlanningHashStore } from "./planning-hash-store.ts";
+import { bunDocIndexStore, type DocIndexStore } from "./docs-index/store.ts";
 import { bunReflectStore, type ReflectStore } from "./corpus/reflect-store.ts";
+import { applicableMigrationSteps, migrationStatements, type MigrationOptIns } from "./index-migrations.ts";
+import {
+	isoOrNull,
+	leaseSnapshot,
+	optional,
+	timestamp,
+	toContextCandidate,
+	toLinearNodeMatch,
+	toMemoryEntry,
+	toNode,
+	toQueueRow,
+	toSkillRow,
+	instantOf,
+	type LinearNodeMatch,
+} from "./index-row-mappers.ts";
 import {
 	DEFAULT_LEASE_TTL_SECONDS,
 	decideClaim,
@@ -81,7 +100,6 @@ import {
 	type ClaimDecision,
 	type HeartbeatDecision,
 	type LeaseHolder,
-	type LeaseSnapshot,
 	type LeaseView,
 	type ReleaseDecision,
 } from "./lease.ts";
@@ -344,1360 +362,6 @@ export interface GraphBindResult {
 	conflict: boolean;
 }
 
-/** A node row joined to its graph's repo, branch and status, for `graph_find`. */
-export type LinearNodeMatch = GraphNode & { repo: string | null; branch: string | null; graph_status: string | null };
-
-/**
- * One boot DDL step. `down` and `phase` are the expand-then-contract convention:
- * `down` is operator-run documentation only (the statements that undo what `sql`
- * created) and is NEVER executed at boot; `phase` says whether the step expands
- * the schema (additive, safe under the previous release) or contracts it (removes
- * what a release ago stopped using). Every step from {@link FIRST_REVERSIBLE_VERSION}
- * on declares both; `index-store.migrate-contract.test.ts` enforces it.
- * `optIn` names the opt-in a step is gated behind (see {@link MigrationOptIn}); absent is always run.
- */
-export interface MigrationStep {
-	version: number;
-	name: string;
-	sql: string;
-	down?: string;
-	phase?: "expand" | "contract";
-	optIn?: MigrationOptIn;
-	/**
-	 * `false`: `migrate()` runs the step outside any transaction, one statement at a time, and ledgers it after the last one. For
-	 * DDL Postgres refuses inside a transaction block, such as `create index concurrently`. Absent is transactional.
-	 */
-	transactional?: false;
-	/**
-	 * The index a non-transactional step builds concurrently. Before the step runs, `migrate()` drops that index only when it is
-	 * INVALID (the leftover of a failed concurrent build), so the step's own guard passes and the build runs again. A valid index is
-	 * never dropped. Absent: no recovery. The step SQL is unchanged, so its digest is unchanged.
-	 */
-	recoverInvalidIndex?: string;
-}
-
-/** The first version that must declare `down` and `phase`. Steps 1..32 predate the convention and are frozen as they are. */
-export const FIRST_REVERSIBLE_VERSION = 33;
-
-/**
- * A migration that runs only when its named opt-in is on. While the opt-in is off, `migrate()` neither runs
- * nor ledgers the step, so turning the opt-in on later applies it on the next boot.
- */
-export type MigrationOptIn = "steering-audit" | "steering-sessions" | "memory-receipts";
-
-/** Which opt-in migrations run. A missing key is off. */
-export type MigrationOptIns = Readonly<Partial<Record<MigrationOptIn, boolean>>>;
-
-const MIGRATION_OPT_INS_OFF: MigrationOptIns = { "steering-audit": false, "steering-sessions": false, "memory-receipts": false };
-
-/**
- * Boot DDL in application order. Versions are contiguous and never renumbered:
- * a database stamps a version only after that statement commits. `tuneGraphNodes`
- * is not a step — it stays opt-in inside `migrate` and is not ledgered.
- */
-export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
-	{
-		version: 1,
-		name: "graph_index",
-		sql: `
-			create table if not exists graph_index (
-				graph_id          text primary key,
-				notion_task_page  text,
-				repo              text,
-				branch            text,
-				surface           text,
-				status            text,
-				pr_url            text,
-				created           timestamptz default now(),
-				updated           timestamptz default now()
-			)`,
-	},
-	{
-		version: 2,
-		name: "graph_nodes",
-		sql: `
-			create table if not exists graph_nodes (
-				graph_id          text not null references graph_index(graph_id) on delete cascade,
-				node_id           text not null,
-				linear_issue_id   text,
-				linear_identifier text,
-				notion_page       text,
-				state             text,
-				claimed_by        text,
-				claimed_at        timestamptz,
-				claim_session     text,
-				primary key (graph_id, node_id)
-			)`,
-	},
-	// Leases were added after the table shipped, so the columns are added rather
-	// than declared: `create table if not exists` is a no-op against the Phase 0
-	// table and would leave a live index without them.
-	{ version: 3, name: "graph_nodes_lease_id", sql: `alter table graph_nodes add column if not exists lease_id text` },
-	{ version: 4, name: "graph_nodes_lease_expires_at", sql: `alter table graph_nodes add column if not exists lease_expires_at timestamptz` },
-	{ version: 5, name: "graph_nodes_lease_heartbeat_at", sql: `alter table graph_nodes add column if not exists lease_heartbeat_at timestamptz` },
-	{ version: 6, name: "graph_nodes_lease_epoch", sql: `alter table graph_nodes add column if not exists lease_epoch bigint not null default 0` },
-	{
-		version: 7,
-		name: "graph_edges",
-		sql: `
-			create table if not exists graph_edges (
-				graph_id  text not null,
-				from_node text not null,
-				to_node   text not null,
-				kind      text not null,
-				primary key (graph_id, from_node, to_node, kind)
-			)`,
-	},
-	{
-		version: 8,
-		name: "graph_steps",
-		sql: `
-			create table if not exists graph_steps (
-				graph_id            text not null,
-				node_id             text not null,
-				step                int  not null,
-				linear_sub_issue_id text,
-				notion_page         text,
-				state               text,
-				primary key (graph_id, node_id, step)
-			)`,
-	},
-	// A swarm run's correlation_id bound to exactly one Graph ID. The primary key is
-	// what makes two runs racing one correlation_id resolve to a winner and a reader;
-	// no foreign key to graph_index, because a run binds before it registers its nodes.
-	{
-		version: 9,
-		name: "graph_bindings",
-		sql: `
-			create table if not exists graph_bindings (
-				correlation_id text primary key,
-				graph_id       text not null,
-				bound_by       text,
-				created        timestamptz not null default now()
-			)`,
-	},
-	{
-		version: 10,
-		name: "memory_entries",
-		sql: `
-			create table if not exists memory_entries (
-				id           text primary key,
-				scope        text not null,
-				kind         text not null,
-				body         text not null,
-				source_event text,
-				writer       text not null,
-				trust        text not null default 'agent-claimed',
-				ttl          text not null default 'permanent',
-				created      timestamptz not null default now()
-			)`,
-	},
-	// Governance columns, added rather than declared: `memory_entries` predates the
-	// gate and is live, so every one of these has to be safe on a table that
-	// already holds rows. The defaults are what an ungoverned Phase 0 entry
-	// honestly was — one version, written by an agent, superseding nothing.
-	{
-		version: 11,
-		name: "memory_entries_governance_columns",
-		sql: `
-			alter table memory_entries
-				add column if not exists subject         text,
-				add column if not exists actor           text not null default 'agent',
-				add column if not exists session_id      text,
-				add column if not exists graph_id        text,
-				add column if not exists repo            text,
-				add column if not exists conflict_key    text,
-				add column if not exists version         int not null default 1,
-				add column if not exists supersedes      text,
-				add column if not exists superseded_by   text,
-				add column if not exists entry_hash      text,
-				add column if not exists reverify_after  timestamptz,
-				add column if not exists idempotency_key text`,
-	},
-	// The idempotency ledger. One row per key ever spent; `claimed` is what makes
-	// an abandoned in-flight claim recoverable and a derived key expire.
-	{
-		version: 12,
-		name: "memory_writes",
-		sql: `
-			create table if not exists memory_writes (
-				idempotency_key text primary key,
-				explicit        boolean not null default false,
-				outcome         text not null,
-				entry_id        text,
-				entry_hash      text not null,
-				request_hash    text,
-				holder          text,
-				claimed         timestamptz not null default now()
-			)`,
-	},
-	// Insurance for anyone who ran an earlier build of this migration, where the claim
-	// had no fencing token.
-	{ version: 13, name: "memory_writes_holder", sql: `alter table memory_writes add column if not exists holder text` },
-	{ version: 14, name: "memory_writes_request_hash", sql: `alter table memory_writes add column if not exists request_hash text` },
-	// Parked writes. Both tables hold the *redacted* body: a quarantined secret is
-	// quarantined so a reviewer can see what was attempted, never so the substrate
-	// can keep the credential.
-	{
-		version: 15,
-		name: "memory_quarantine",
-		sql: `
-			create table if not exists memory_quarantine (
-				id           text primary key,
-				scope        text not null,
-				kind         text not null,
-				body         text not null,
-				subject      text,
-				writer       text not null,
-				source_event text,
-				session_id   text,
-				graph_id     text,
-				repo         text,
-				entry_hash   text not null,
-				reason       text not null,
-				detail       text not null,
-				created      timestamptz not null default now()
-			)`,
-	},
-	{
-		version: 16,
-		name: "memory_reviews",
-		sql: `
-			create table if not exists memory_reviews (
-				id              text primary key,
-				scope           text not null,
-				kind            text not null,
-				body            text not null,
-				subject         text,
-				writer          text not null,
-				source_event    text,
-				session_id      text,
-				graph_id        text,
-				repo            text,
-				ttl             text not null default 'permanent',
-				entry_hash      text not null,
-				reason          text not null,
-				state           text not null default 'pending',
-				entry_id        text,
-				decided         timestamptz,
-				decided_by      text,
-				created         timestamptz not null default now()
-			)`,
-	},
-	// Skills governance (uplift-5 S5a). The registry of which merged skill pull request an
-	// operator approved, declined or retired. A row is never deleted; see skills/registry.ts.
-	{
-		version: 17,
-		name: "skills_registry",
-		sql: `
-			create table if not exists skills_registry (
-				repo            text not null,
-				name            text not null,
-				pr_number       integer not null,
-				content_sha256  text not null default '',
-				state           text not null check (state in ('proposed', 'approved', 'declined', 'retired')),
-				proposed_by     text,
-				pr_url          text,
-				branch          text,
-				merge_sha       text,
-				decided_by      text,
-				decided_at      timestamptz,
-				reason          text,
-				created         timestamptz not null default now(),
-				updated         timestamptz not null default now(),
-				primary key (repo, name, pr_number)
-			)`,
-	},
-	{ version: 18, name: "skills_registry_state_idx", sql: `create index if not exists skills_registry_state_idx on skills_registry (repo, state, name)` },
-	{ version: 19, name: "graph_index_repo_idx", sql: `create index if not exists graph_index_repo_idx on graph_index (repo)` },
-	{ version: 20, name: "graph_nodes_claimed_idx", sql: `create index if not exists graph_nodes_claimed_idx on graph_nodes (claimed_by)` },
-	{ version: 21, name: "graph_nodes_lease_idx", sql: `create index if not exists graph_nodes_lease_idx on graph_nodes (lease_expires_at)` },
-	{ version: 22, name: "graph_edges_graph_idx", sql: `create index if not exists graph_edges_graph_idx on graph_edges (graph_id)` },
-	{ version: 23, name: "graph_bindings_graph_idx", sql: `create index if not exists graph_bindings_graph_idx on graph_bindings (graph_id)` },
-	{ version: 24, name: "memory_scope_idx", sql: `create index if not exists memory_scope_idx on memory_entries (scope)` },
-	// Seek directly to a scoped page boundary in its output order, including history.
-	{
-		version: 25,
-		name: "memory_scope_created_id_idx",
-		sql: `
-			create index if not exists memory_scope_created_id_idx
-			on memory_entries (scope, created desc, id desc)`,
-	},
-	{ version: 26, name: "memory_fts_idx", sql: `create index if not exists memory_fts_idx on memory_entries using gin (to_tsvector('english', body))` },
-	// The identity the lww and versioned strategies resolve against: one standing
-	// entry per conflict key, enforced rather than merely selected for.
-	{
-		version: 27,
-		name: "memory_standing_idx",
-		sql: `
-			create unique index if not exists memory_standing_idx on memory_entries (conflict_key)
-			where conflict_key is not null and superseded_by is null`,
-	},
-	{ version: 28, name: "memory_reverify_idx", sql: `create index if not exists memory_reverify_idx on memory_entries (reverify_after)` },
-	// What makes parking idempotent: a retried write finds its own parked row
-	// instead of adding another for a reviewer to wade through.
-	{ version: 29, name: "memory_quarantine_hash_idx", sql: `create unique index if not exists memory_quarantine_hash_idx on memory_quarantine (entry_hash)` },
-	// One *pending* proposal per content, and nothing said about the decided ones.
-	//
-	// It used to be unique on `(entry_hash, state)`, which also forbade a second
-	// approved row — and that is a rule nobody wanted. Content approved once can be
-	// proposed again (the derived key for an unreviewed write is spent on a refusal,
-	// so re-asking is allowed by design), and approving that second proposal moves it
-	// to `approved` beside the first. Under the old index that UPDATE raised a
-	// duplicate key *after* the entry had already committed: the gate's catch held
-	// the claim, the caller was told the write failed, and the entry was sitting in
-	// the index all along. Uniqueness over the pending rows is what parking actually
-	// needs; the decided rows are an audit trail and may repeat.
-	{
-		version: 30,
-		name: "memory_reviews_pending_idx",
-		sql: `
-			create unique index if not exists memory_reviews_pending_idx on memory_reviews (entry_hash)
-			where state = 'pending'`,
-	},
-	// The index behind the agent-scope read rule, which matches `repo` on every `agent:` row. The column is
-	// migration 11's and legacy rows keep NULL, so they match no caller. Nothing is backfilled.
-	{ version: 31, name: "memory_entries_repo_idx", sql: `create index if not exists memory_entries_repo_idx on memory_entries (repo)` },
-	// The skill's version, monotonic per (repo, name): the proposal that created the row took max + 1
-	// (`upsertProposedSkill`). Legacy rows read as 0 — "recorded before versions existed".
-	{
-		version: 32,
-		name: "skills_registry_version",
-		sql: `alter table skills_registry add column if not exists version integer not null default 0`,
-	},
-	// Steering audit (phase 53, SOTA-09): the append-only record of every queued and acknowledged directive.
-	// Created only under the opt-in SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE: while it is off, migrate() skips this
-	// step and does not ledger it. The unique key makes a same-payload repeat a no-op and a different payload under
-	// a saved key a conflict. Rows are never updated or deleted by the application.
-	// Append-only is enforced by the application only; a DB-level REVOKE or trigger is an operator decision, and this
-	// step adds neither.
-	// OPERATORS: rehearse this step on a restored dump before applying it to production. It is additive and
-	// idempotent; it creates one new table and touches no existing row.
-	{
-		version: 33,
-		name: "planning_steering_audit",
-		optIn: "steering-audit",
-		phase: "expand",
-		down: `drop table if exists planning_steering_audit`,
-		sql: `
-			create table if not exists planning_steering_audit (
-				id                         bigint generated by default as identity primary key,
-				directive_id               text not null,
-				transition                 text not null check (transition in ('queued', 'acknowledged')),
-				outcome                    text check (outcome in ('applied', 'declined')),
-				confirmed                  boolean,
-				author_principal           text,
-				author_kind                text check (author_kind in ('human', 'agent')),
-				target_session_id          text not null,
-				body_redacted              text,
-				action                     text check (action in ('pause', 'redirect', 'annotate')),
-				priority                   text check (priority in ('low', 'normal', 'high')),
-				plan_phase                 text,
-				plan_plan                  text,
-				conflicts_with_active_plan boolean,
-				directive_created_at_ms    bigint,
-				payload_sha256             text not null,
-				recorded_at                timestamptz not null,
-				constraint planning_steering_audit_directive_transition_key unique (directive_id, transition),
-				constraint planning_steering_audit_shape check (
-					(transition = 'queued' and outcome is null and confirmed is null
-						and author_principal is not null and author_kind is not null and body_redacted is not null
-						and action is not null and priority is not null and conflicts_with_active_plan is not null
-						and directive_created_at_ms is not null and ((plan_phase is null) = (plan_plan is null)))
-					or (transition = 'acknowledged' and outcome is not null and confirmed is not null
-						and author_principal is null and author_kind is null and body_redacted is null
-						and action is null and priority is null and plan_phase is null and plan_plan is null
-						and conflicts_with_active_plan is null and directive_created_at_ms is null)
-				)
-			)`,
-	},
-	// Steering audit reason (phase 58, live steering): why a system closed a directive. A queued directive nobody
-	// acknowledged in time is closed by an acknowledged row with outcome 'declined' and reason 'timeout'; a human
-	// acknowledgement leaves it NULL. Same opt-in as step 33: with SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE off this
-	// step is skipped and not ledgered, and the table it alters does not exist.
-	// Additive and idempotent: one nullable column added `if not exists`, with its check inline so it is added only with
-	// the column. No existing row is touched, and existing rows keep their payload hash because a NULL reason is left
-	// out of the hash. The shape check of step 33 is left as it is: it does not mention the column.
-	// OPERATORS: rehearse on a restored dump before production, like step 33.
-	{
-		version: 34,
-		name: "planning_steering_audit_reason",
-		optIn: "steering-audit",
-		phase: "expand",
-		down: `alter table planning_steering_audit drop column if exists reason`,
-		sql: `
-			alter table planning_steering_audit
-				add column if not exists reason text
-				constraint planning_steering_audit_reason_check check (
-					reason is null or (transition = 'acknowledged' and outcome = 'declined' and reason = 'timeout')
-				)`,
-	},
-	// Corpus manifest (v1.7 phase 63): one row per documentation file the bulk ingest has seen, keyed by (repo, path).
-	// `manifest_seq` is an identity column, so the table owns its sequence and `down` drops both; a write that changes a
-	// row takes the next value (`nextval(pg_get_serial_sequence(...))`), which makes the maximum a version that only grows.
-	// `signals` is reserved for phase 66 (ranking); nothing writes it yet. Always run (no opt-in): the ingest routes stay
-	// closed while SUBSTRATE_CORPUS is off, so an empty table costs nothing.
-	// Additive and idempotent: one new table and three indexes, no existing row touched. An older release never names
-	// the table. OPERATORS: rehearse on a restored dump before production, like steps 33 and 34.
-	{
-		version: 35,
-		name: "corpus_documents",
-		phase: "expand",
-		down: `drop table if exists corpus_documents`,
-		sql: `
-			create table if not exists corpus_documents (
-				repo              text not null,
-				path              text not null,
-				kind              text not null,
-				tier              smallint not null check (tier between 1 and 3),
-				sha256            text not null,
-				bytes             integer not null,
-				source            text not null,
-				commit_sha        text,
-				state             text not null default 'active' check (state in ('active', 'tombstoned')),
-				docs_document_id  text,
-				signals           jsonb not null default '{}',
-				manifest_seq      bigint generated by default as identity,
-				ingested_at       timestamptz,
-				tombstoned_at     timestamptz,
-				created_at        timestamptz not null default now(),
-				updated_at        timestamptz not null default now(),
-				primary key (repo, path)
-			);
-			create index if not exists corpus_documents_repo_state_idx on corpus_documents (repo, state);
-			create index if not exists corpus_documents_sha256_idx on corpus_documents (sha256);
-			create index if not exists corpus_documents_docs_document_id_idx on corpus_documents (docs_document_id)`,
-	},
-	// Phase 68 (FLEET-02): the worktree registry, one row per (host, path) as the latest report left it. Additive: a new table and
-	// its index, nothing existing is touched, and an older release never names either. The table holds what reporters sent
-	// (paths, branches, heads, counts), not content. `is_primary` is the report's `primary`, which is a reserved word in SQL.
-	// It is not in the index archive's closed table list: the registry is rebuilt by the next report from each host, so an
-	// archive of it would only restore stale paths.
-	{
-		version: 36,
-		name: "worktrees",
-		phase: "expand",
-		down: `drop table if exists worktrees`,
-		sql: `
-			create table if not exists worktrees (
-				host text not null,
-				path text not null,
-				repo text not null,
-				branch text,
-				head text not null,
-				base text,
-				dirty boolean not null default false,
-				ahead integer,
-				behind integer,
-				last_commit_at timestamptz,
-				size_bytes bigint,
-				locked boolean not null default false,
-				is_primary boolean not null default false,
-				pr_state text not null default 'unknown',
-				session_id text,
-				graph_id text,
-				first_seen_at timestamptz not null,
-				last_seen_at timestamptz not null,
-				reported_at timestamptz not null,
-				primary key (host, path)
-			);
-			create index if not exists worktrees_repo_seen_idx on worktrees (repo, last_seen_at)`,
-	},
-	// Steering sessions (phase 67, live steering GA): the durable copy of the live steering session registry, so a
-	// session's state, steering text and planning hash survive a restart. Created only under the opt-in
-	// SUBSTRATE_STEERING_SESSIONS_TABLE: while it is off, migrate() skips this step and does not ledger it.
-	// The application upserts one row per (surface, session_id) and drops rows past the TTL when it loads them at boot.
-	// Additive and idempotent: one new table and its index, nothing existing is touched.
-	// OPERATORS: rehearse this step on a restored dump before applying it to production.
-	{
-		version: 37,
-		name: "steering_sessions",
-		optIn: "steering-sessions",
-		phase: "expand",
-		down: `drop table if exists steering_sessions`,
-		sql: `
-			create table if not exists steering_sessions (
-				surface        text not null,
-				session_id     text not null,
-				repo_id        text not null,
-				state          text not null check (state in ('ACTIVE', 'CONTEXT_REFRESH', 'PAUSED', 'RESUMED')),
-				steering       text,
-				planning_hash  text,
-				updated_at     timestamptz not null,
-				primary key (surface, session_id)
-			);
-			create index if not exists steering_sessions_repo_updated_idx on steering_sessions (repo_id, updated_at)`,
-	},
-	// Corpus reflect (v1.7 phase 66): what the docs RAG learns from use. `superseded_by` is the explicit marker of a document
-	// that a newer one replaces (a repo-relative path of the same repository, null when there is none). `corpus_retrievals`
-	// is one bounded, redacted row per `docs_search` while SUBSTRATE_DOCS_TELEMETRY is on (a query hash, a capped redacted
-	// text, at most ten returned document keys with scores, no snippet); a bounded sweep deletes rows past the retention.
-	// `corpus_feedback` is one verdict per (document, session), an upsert. Always run (no opt-in): both tables stay empty
-	// while the flags and the corpus are off, and an older release never names them.
-	// `degraded` marks a search the plane could not answer: it is not a gap in the corpus, so the gap report leaves it out.
-	// `rerank` is set only while SUBSTRATE_DOCS_RERANK=shadow: the order the re-rank would have answered and how many positions moved.
-	// Additive and idempotent: one nullable column, two tables and three indexes, no existing row touched.
-	// Numbered 38: step 37 is steering_sessions (live steering), so this branch's step follows it.
-	// OPERATORS: rehearse on a restored dump before production, like steps 33 to 36.
-	{
-		version: 38,
-		name: "corpus_reflect",
-		phase: "expand",
-		down: `drop table if exists corpus_feedback; drop table if exists corpus_retrievals; alter table corpus_documents drop column if exists superseded_by`,
-		sql: `
-			alter table corpus_documents add column if not exists superseded_by text;
-			create table if not exists corpus_retrievals (
-				id              bigint generated by default as identity primary key,
-				at              timestamptz not null default now(),
-				surface         text not null,
-				query_hash      text not null,
-				query_text      text,
-				backend         text not null,
-				returned        jsonb not null,
-				top_score       real,
-				returned_count  integer not null,
-				degraded        boolean not null default false,
-				rerank          jsonb
-			);
-			create index if not exists corpus_retrievals_at_idx on corpus_retrievals (at);
-			create index if not exists corpus_retrievals_query_hash_idx on corpus_retrievals (query_hash);
-			create table if not exists corpus_feedback (
-				document_key  text not null,
-				session_id    text not null,
-				verdict       text not null check (verdict in ('helpful', 'unhelpful', 'stale', 'wrong', 'duplicate')),
-				surface       text not null,
-				at            timestamptz not null default now(),
-				primary key (document_key, session_id)
-			);
-			create index if not exists corpus_feedback_document_idx on corpus_feedback (document_key)`,
-	},
-	// v1.7 phase 65 (doc watch): the planning refresh's per-page content hashes, so a restart ingests only the pages that
-	// changed. One row per docs-plane destination and `.planning/` path. `destination` is a hash of the configured docs URL,
-	// never the URL. A cutover to another plane misses the old rows and ingests. Written while
-	// `SUBSTRATE_PLANNING_HASH_STORE` is on (the default; `off` skips the writes). An empty table costs nothing, so the step always runs, like
-	// step 35). It takes version 39, after step 38 `corpus_reflect`.
-	// Additive and idempotent: one new table, no existing row touched. An older release never names it. OPERATORS: rehearse on a
-	// restored dump before production, like steps 33 to 35.
-	{
-		version: 39,
-		name: "planning_page_hashes",
-		phase: "expand",
-		down: `drop table if exists planning_page_hashes`,
-		sql: `
-			create table if not exists planning_page_hashes (
-				destination text not null,
-				path        text not null,
-				sha256      text not null,
-				updated_at  timestamptz not null default now(),
-				primary key (destination, path)
-			)`,
-	},
-	// Worktree overlap in the brief (phase 68, FLEET-06): the paths each worktree last reported touching, so `memory_brief`
-	// can name another session's worktree that edits the same files. Additive: two nullable-or-defaulted columns on the
-	// registry table (step 36), runs with the registry and is not opt-in. NULL means the last report carried no list (an
-	// older reporter, or a listing that failed), never "touches nothing".
-	// OPERATORS: rehearse this step on a restored dump before applying it to production. It rewrites no row.
-	{
-		version: 40,
-		name: "worktrees_changed_files",
-		phase: "expand",
-		down: `alter table worktrees drop column if exists changed_files; alter table worktrees drop column if exists files_truncated`,
-		sql: `
-			alter table worktrees add column if not exists changed_files jsonb;
-			alter table worktrees add column if not exists files_truncated boolean not null default false`,
-	},
-	// candidates() filters lower(repo) and orders by last_seen_at. worktrees_repo_seen_idx is (repo, last_seen_at) and cannot
-	// serve lower(repo). This index is its own step: step 40's contract is the two columns only.
-	// OPERATORS: rehearse this step on a restored dump before applying it to production.
-	{
-		version: 41,
-		name: "worktrees_repo_lower_seen_idx",
-		phase: "expand",
-		down: `drop index if exists worktrees_repo_lower_seen_idx`,
-		sql: `
-			create index if not exists worktrees_repo_lower_seen_idx on worktrees (lower(repo), last_seen_at desc)`,
-	},
-	// Security authority, not restart cache: retain terminal identities permanently. Native PostgreSQL backups must
-	// include this table. Documentary down destroys non-reuse evidence and is never an automatic rollback action.
-	{
-		version: 42,
-		name: "live_session_bindings",
-		phase: "expand",
-		down: `drop table if exists live_session_bindings`,
-		sql: `
-			create table if not exists live_session_bindings (
-				session_id text primary key,
-				owner_surface text not null,
-				repo_id text not null,
-				binding_proof_hash text not null,
-				issued_at timestamptz not null,
-				last_seen_at timestamptz not null,
-				expires_at timestamptz not null,
-				updated_at timestamptz not null,
-				closed_at timestamptz,
-				close_reason text,
-				state text not null,
-				steering text,
-				planning_hash text
-			);
-			create index if not exists live_session_bindings_owner_repo_id_idx
-				on live_session_bindings (owner_surface, repo_id, session_id) where closed_at is null;
-			create index if not exists live_session_bindings_repo_id_idx
-				on live_session_bindings (repo_id, session_id) where closed_at is null`,
-	},
-	// Cross-repository operations (phase 74): one row per operation key, and one row per repository step of it. The steps are
-	// written before each git effect (`applying`, `compensating`) and after its outcome, so a crash leaves the state the retry
-	// reads. Additive: two new tables; nothing existing is touched and an older release never names them. Always on, like step
-	// 36: an empty table costs nothing. Not in the archive's closed table list: an operation is re-run, not restored.
-	// OPERATORS: rehearse on a restored dump before production, like step 36.
-	{
-		version: 43,
-		name: "cross_repo_operations",
-		phase: "expand",
-		down: `drop table if exists cross_repo_steps; drop table if exists cross_repo_operations`,
-		sql: `
-			create table if not exists cross_repo_operations (
-				op_key       text primary key,
-				fingerprint  text not null,
-				branch       text not null,
-				status       text not null check (status in ('running', 'done', 'rolled-back', 'needs-attention')),
-				created_at   timestamptz not null,
-				updated_at   timestamptz not null
-			);
-			create table if not exists cross_repo_steps (
-				op_key      text not null references cross_repo_operations (op_key),
-				idx         integer not null check (idx >= 0),
-				repo        text not null,
-				base_ref    text not null,
-				planned_sha text not null,
-				state       text not null check (state in ('pending', 'applying', 'applied', 'compensating', 'compensated', 'failed', 'parked')),
-				detail      text,
-				updated_at  timestamptz not null,
-				primary key (op_key, idx)
-			)`,
-	},
-	// Steering delivery order and durable command keys (phase 77, L77-01 to L77-04). Every queued row takes the directive's
-	// delivery sequence, so the order a restart restores is the order the inbox gave, and the sequence never ties across a
-	// restart. A keyed command stores its caller surface, key and request fingerprint on its row, so the unique key
-	// `(transition, surface, key)` is the durable index a replay is answered from after a restart. Null on every unkeyed row.
-	// Additive and idempotent: nullable columns and a partial unique index, no existing row touched. Rows written before this
-	// step keep a null sequence and no key. OPERATORS: rehearse on a restored dump before production, like steps 33 to 34.
-	{
-		version: 44,
-		name: "planning_steering_audit_delivery",
-		optIn: "steering-audit",
-		phase: "expand",
-		down: `drop index if exists planning_steering_audit_idempotency_key; alter table planning_steering_audit drop column if exists idempotency_fingerprint; alter table planning_steering_audit drop column if exists idempotency_key; alter table planning_steering_audit drop column if exists idempotency_surface; alter table planning_steering_audit drop column if exists delivery_sequence`,
-		sql: `
-			alter table planning_steering_audit
-				add column if not exists delivery_sequence bigint
-				constraint planning_steering_audit_delivery_sequence_check check (
-					delivery_sequence is null or (transition = 'queued' and delivery_sequence >= 1)
-				);
-			alter table planning_steering_audit add column if not exists idempotency_surface text;
-			alter table planning_steering_audit add column if not exists idempotency_key text;
-			alter table planning_steering_audit
-				add column if not exists idempotency_fingerprint text
-				constraint planning_steering_audit_idempotency_check check (
-					(idempotency_key is null) = (idempotency_surface is null)
-					and (idempotency_key is null) = (idempotency_fingerprint is null)
-				);
-			create unique index if not exists planning_steering_audit_idempotency_key
-				on planning_steering_audit (transition, idempotency_surface, idempotency_key)
-				where idempotency_key is not null`,
-	},
-	// Steering session movements (phase 77 replays, phase 67 restart hint): the committed result of the session-state step of
-	// each acknowledgement. One row per acknowledged directive, written once after the session port answers, and never updated.
-	// `session_status` is the reply's `session_state` status: `applied` is a movement the session committed (the one fact a
-	// `checkpoint_hint` rests on), `unchanged` and `refused` moved nothing. `checkpoint_hint` records whether the reply named a
-	// hint, so a restored listing and a replayed reply say what the first one said. Keyed on the directive, not the key, so it
-	// serves restart listings too. Opt-in with step 33: it is written only while the audit table is on.
-	// Additive and idempotent: one new table and its checks. An acknowledgement with no row (a crash between the audit row and
-	// this write) carries no session state and no hint after a restart, which fails safe. OPERATORS: rehearse on a restored dump
-	// before production, like steps 33 to 34.
-	{
-		version: 45,
-		name: "planning_steering_movements",
-		optIn: "steering-audit",
-		phase: "expand",
-		down: `drop table if exists planning_steering_movements`,
-		sql: `
-			create table if not exists planning_steering_movements (
-				directive_id     text primary key,
-				session_status   text not null check (session_status in ('unchanged', 'applied', 'refused')),
-				session_state    text check (session_state in ('ACTIVE', 'CONTEXT_REFRESH', 'PAUSED', 'RESUMED')),
-				refusal_reason   text,
-				checkpoint_hint  boolean not null,
-				recorded_at      timestamptz not null,
-				constraint planning_steering_movements_shape check (
-					(session_status = 'unchanged' and session_state is null and refusal_reason is null and not checkpoint_hint)
-					or (session_status = 'applied' and session_state is not null and refusal_reason is null)
-					or (session_status = 'refused' and session_state is not null and refusal_reason is not null and not checkpoint_hint)
-				)
-			)`,
-	},
-	// Corpus marker path (phase 66 closure): the explicit supersession marker of a document, a repo-relative path. It takes its
-	// own column because `superseded_by` (step 38) is also the citation field's name for a document key. The rename is an
-	// expand: a rename is not additive and the rollback contract forbids it, so the old column stays, unread and unwritten,
-	// until a later contract step drops it. No backfill: the manifest is rebuilt by the corpus scan, and a row whose marker
-	// differs from its stored value is rewritten on the next ingest. Always run (no opt-in), like step 35.
-	// OPERATORS: rehearse on a restored dump before production, like steps 35 to 38.
-	{
-		version: 46,
-		name: "corpus_documents_superseded_by_path",
-		phase: "expand",
-		down: `alter table corpus_documents drop column if exists superseded_by_path`,
-		sql: `alter table corpus_documents add column if not exists superseded_by_path text`,
-	},
-	// Forget time (v1.8 phase 78, the index-to-ledger direction of the cross-layer reconcile). A forget sets `superseded_by` to its
-	// marker and nothing else records when it happened, so an index forget could not be windowed against the ledger's `memory.forget`
-	// notes. `markMemoryForgotten` sets the column. A row forgotten before this step has no time, so it is in no window and the
-	// reconcile does not judge it. OPERATORS: rehearse this step on a restored dump before applying it to production.
-	{
-		version: 47,
-		name: "memory_entries_forgotten_at",
-		phase: "expand",
-		down: `alter table memory_entries drop column if exists forgotten_at`,
-		sql: `
-			alter table memory_entries add column if not exists forgotten_at timestamptz;
-			create index if not exists memory_forgotten_at_idx on memory_entries (forgotten_at) where forgotten_at is not null`,
-	},
-	// Forgotten-at index built without a table lock (v1.8 phase 78, after step 47). Step 47 builds the same index non-concurrently
-	// inside its transaction, which holds ACCESS EXCLUSIVE on `memory_entries` for the build. This step builds it CONCURRENTLY, outside
-	// any transaction (`transactional: false`), and is a no-op where a valid index already exists. A failed concurrent build leaves an
-	// INVALID index that `if not exists` would skip. `recoverInvalidIndex` names this index: `migrate()` drops an INVALID copy before the step
-	// runs, so the guard below passes in the normal case. The guard still raises if an INVALID index survives the drop, so nothing is skipped
-	// silently. A valid index is never dropped. The ledger row is written after the build succeeds, so a failure is retried on the next boot.
-	// Step 47 is unchanged: its text is digest-pinned.
-	// OPERATORS: a build that outlasts migrate's statement_timeout on a large table leaves an invalid index; the next boot drops it and builds
-	// again. Rehearse on a restored dump before production.
-	{
-		version: 48,
-		name: "memory_entries_forgotten_at_index_concurrent",
-		transactional: false,
-		recoverInvalidIndex: "memory_forgotten_at_idx",
-		phase: "expand",
-		down: `drop index if exists memory_forgotten_at_idx`,
-		sql: `
-			do $$
-			begin
-				if exists (
-					select 1
-					from pg_index
-					join pg_class on pg_class.oid = pg_index.indexrelid
-					where pg_class.relname = 'memory_forgotten_at_idx' and not pg_index.indisvalid
-				) then
-					raise exception 'memory_forgotten_at_idx is INVALID after a failed concurrent build; the migration is refused until an operator drops it: drop index concurrently if exists memory_forgotten_at_idx (see docs/runbooks/rollback-compat.md, forget time)';
-				end if;
-			end
-			$$;
-			create index concurrently if not exists memory_forgotten_at_idx on memory_entries (forgotten_at) where forgotten_at is not null`,
-	},
-	// Context matrix entries: one row per candidate decision, fact, warning or todo extracted from a planning source document.
-	// A row is written as `candidate` and moves to `accepted` or `superseded`; `superseded_by` names the entry that replaced it.
-	// `source_sha256` is the digest of the source file the row was extracted from. Additive: one new table and two indexes.
-	// Writes no rows and changes no existing row. Rollback (additive table, no data migration): DROP TABLE IF EXISTS context_matrix_entries.
-	// OPERATORS: rehearse on a restored dump before production, like the other expand steps.
-	{
-		version: 49,
-		name: "context_matrix_entries",
-		phase: "expand",
-		down: `drop table if exists context_matrix_entries`,
-		sql: `
-			create table if not exists context_matrix_entries (
-				entry_id         text primary key,
-				realm            text not null default 'default',
-				milestone        text not null,
-				phase            text not null,
-				source_path      text not null,
-				source_sha256    text not null,
-				entry_kind       text not null check (entry_kind in ('decision', 'fact', 'warning', 'todo')),
-				body_redacted    text not null,
-				status           text not null default 'candidate' check (status in ('candidate', 'accepted', 'superseded')),
-				superseded_by    text null,
-				created_at       timestamptz not null default now()
-			);
-			create index if not exists context_matrix_entries_realm_milestone_phase_idx
-				on context_matrix_entries (realm, milestone, phase);
-			create index if not exists context_matrix_entries_source_sha256_idx
-				on context_matrix_entries (source_sha256)`,
-	},
-	// F1 graph history: append-only per-graph event log, partitioned by occurred_at. The table is created plain here
-	// (the boot migrator only holds additive CREATE statements); converting it to a Timescale hypertable with a 30-day
-	// compression policy is an operator step once the plane confirms the TimescaleDB extension (see
-	// docs/data/f1-f7-model.md), so a plain Postgres rehearsal DB applies this step unchanged. No payload text is
-	// stored: only structural ids and the event kind. OPERATORS: rehearse on a restored dump before production, like
-	// the other expand steps.
-	{
-		version: 50,
-		name: "graph_history",
-		phase: "expand",
-		down: `drop table if exists graph_history`,
-		sql: `
-			create table if not exists graph_history (
-				graph_id    text not null,
-				node_id     text not null,
-				occurred_at timestamptz not null,
-				event_kind  text not null check (event_kind in ('register', 'claim', 'release', 'complete', 'heartbeat')),
-				seq         bigint not null default 0,
-				primary key (graph_id, occurred_at, node_id)
-			);
-			create index if not exists graph_history_occurred_at_idx on graph_history (occurred_at desc)`,
-	},
-	// F2 rollups, F3 downsampled buckets and F4 burn forecasts: small summary tables fed by refresh jobs. They never
-	// hold event payloads, only counts and aggregates, so nothing here is PII. Additive: three new tables and three
-	// indexes. OPERATORS: rehearse on a restored dump before production, like the other expand steps.
-	{
-		version: 51,
-		name: "rollup_telemetry_forecast",
-		phase: "expand",
-		down: `drop table if exists ledger_forecast_snapshots; drop table if exists telemetry_buckets; drop table if exists rollup_freshness`,
-		sql: `
-			create table if not exists rollup_freshness (
-				layer         text not null check (layer in ('ledger', 'index', 'cache')),
-				bucket_start  timestamptz not null,
-				row_count     bigint not null,
-				refreshed_at  timestamptz not null,
-				primary key (layer, bucket_start)
-			);
-			create table if not exists telemetry_buckets (
-				bucket_start  timestamptz not null,
-				metric        text not null,
-				sample_count  bigint not null,
-				sum_value     double precision not null,
-				min_value     double precision not null,
-				max_value     double precision not null,
-				avg_value     double precision not null,
-				primary key (bucket_start, metric)
-			);
-			create table if not exists ledger_forecast_snapshots (
-				id           text primary key,
-				window_days  integer not null check (window_days between 1 and 90),
-				computed_at  timestamptz not null,
-				burn_rate    double precision not null,
-				error_bound  double precision not null,
-				p95_ms       integer not null,
-				advisory     boolean not null default true
-			);
-			create index if not exists rollup_freshness_refreshed_at_idx on rollup_freshness (refreshed_at desc);
-			create index if not exists telemetry_buckets_metric_idx on telemetry_buckets (metric, bucket_start desc);
-			create index if not exists ledger_forecast_snapshots_computed_at_idx on ledger_forecast_snapshots (computed_at desc)`,
-	},
-	// F5 ordered event log, F6 causal recall items and F7 retrieval evaluations: append-only logs that the new read
-	// operations answer from. Structural ids, hashes and counters only; no transcripts or payload text. Additive: three
-	// new tables and three indexes. OPERATORS: rehearse on a restored dump before production, like the other expand
-	// steps.
-	{
-		version: 52,
-		name: "eventlog_causal_retrieval",
-		phase: "expand",
-		down: `drop table if exists retrieval_evals; drop table if exists causal_recall_items; drop table if exists ordered_event_log`,
-		sql: `
-			create table if not exists ordered_event_log (
-				event_id    text primary key,
-				kind        text not null,
-				surface     text not null,
-				graph_id    text not null,
-				seq         bigint not null default 0,
-				occurred_at timestamptz not null
-			);
-			create table if not exists causal_recall_items (
-				item_id     text primary key,
-				source      text not null,
-				chain_link  text not null,
-				bank        text not null,
-				graph_id    text not null,
-				created_at  timestamptz not null
-			);
-			create table if not exists retrieval_evals (
-				query_id     text primary key,
-				mode         text not null check (mode in ('naive', 'hybrid')),
-				recall_at_5  double precision not null,
-				cited        boolean not null,
-				latency_ms   integer not null,
-				evaluated_at timestamptz not null
-			);
-			create index if not exists ordered_event_log_graph_occurred_idx on ordered_event_log (graph_id, occurred_at);
-			create index if not exists causal_recall_items_graph_created_idx on causal_recall_items (graph_id, created_at);
-			create index if not exists retrieval_evals_mode_eval_idx on retrieval_evals (mode, evaluated_at desc)`,
-	},
-	// Phase 92 file provenance sidecar (v1.11 phase 92, U2): the two columns the
-	// (repo, path) row does not already carry. `sha256`, `manifest_seq` and
-	// `ingested_at` already store the checksum, the sequence and the ingested-at,
-	// so only `generated-at` (the header instant, as written) and the recall-inline
-	// `class` are new. Both are nullable: a row written before this step reads as
-	// legacy, never as verified. Writers: ingest stores verified/legacy at write;
-	// only a drift transition stores drifted. Additive and idempotent: two nullable
-	// columns, no existing row touched; an older release never names them.
-	// OPERATORS: rehearse on a restored dump before production, like steps 33 to 35.
-	{
-		version: 53,
-		name: "corpus_documents_provenance_sidecar",
-		phase: "expand",
-		down: `alter table corpus_documents drop column if exists prov_generated_at; alter table corpus_documents drop column if exists prov_class`,
-		sql: `
-			alter table corpus_documents add column if not exists prov_generated_at timestamptz;
-			alter table corpus_documents add column if not exists prov_class text constraint corpus_documents_prov_class_check check (prov_class is null or prov_class in ('verified', 'legacy', 'drifted'))`,
-	},
-	// FSM Program SB-1 (SPE-45202): the Loop Contract registry (F1). Four
-	// plain-Postgres tables in the index (ADR 0004: no hypertables, no
-	// Timescale policies) holding the contract artefacts every project pins
-	// against: versions, per-project FSM table pins, the guard catalogue and
-	// the state-mapping registry. The registry module is
-	// `loop-contract-registry.ts`; artefacts are immutable once written (a
-	// pin is replaced only by a re-pin of the same table, which is itself a
-	// registration). Additive and idempotent, like every expand step.
-	{
-		version: 54,
-		name: "contract_versions",
-		phase: "expand",
-		down: `drop table if exists contract_versions`,
-		sql: `
-			create table if not exists contract_versions (
-				contract_id text not null,
-				major       integer not null,
-				minor       integer not null,
-				status      text not null constraint contract_versions_status_check check (status in ('admitted', 'superseded')),
-				admitted_by text,
-				created_at  timestamptz not null default now(),
-				primary key (contract_id, major, minor)
-			);
-			create index if not exists contract_versions_contract_idx on contract_versions (contract_id, major desc, minor desc)`,
-	},
-	{
-		version: 55,
-		name: "contract_table_pins",
-		phase: "expand",
-		down: `drop table if exists contract_table_pins`,
-		sql: `
-			create table if not exists contract_table_pins (
-				project        text not null,
-				table_name     text not null,
-				contract_id    text not null,
-				table_version  text not null,
-				contract_major integer not null,
-				contract_minor integer not null,
-				digest         text not null,
-				pinned_at      timestamptz not null default now(),
-				primary key (project, table_name)
-			);
-			create index if not exists contract_table_pins_contract_idx on contract_table_pins (contract_id, contract_major)`,
-	},
-	{
-		version: 56,
-		name: "contract_guards",
-		phase: "expand",
-		down: `drop table if exists contract_guards`,
-		sql: `
-			create table if not exists contract_guards (
-				contract_id    text not null,
-				contract_major integer not null,
-				guard_name     text not null,
-				spec           jsonb not null,
-				digest         text not null,
-				created_at     timestamptz not null default now(),
-				primary key (contract_id, contract_major, guard_name)
-			)`,
-	},
-	{
-		version: 57,
-		name: "contract_mappings",
-		phase: "expand",
-		down: `drop table if exists contract_mappings`,
-		sql: `
-			create table if not exists contract_mappings (
-				contract_id    text not null,
-				contract_major integer not null,
-				from_project   text not null,
-				from_state     text not null,
-				to_project     text not null,
-				to_state       text not null,
-				notes          text,
-				created_at     timestamptz not null default now(),
-				primary key (contract_id, contract_major, from_project, from_state, to_project)
-			)`,
-	},
-	// FSM Program SB-4 (SPE-45222): the HTIL bus (F6). One plain-Postgres
-	// table in the index (ADR 0004: no hypertables, no Timescale policies)
-	// holding the shared question queue: one row per operator item, its
-	// askers as a jsonb array on the row, its lifecycle
-	// (open/answered/expired) and its SLA due instant. The bus module is
-	// `loop-htil-bus.ts`; the table is the queue's truth and the
-	// ask/answer/expire events are its routing mirror. Additive and
-	// idempotent, like every expand step.
-	{
-		version: 58,
-		name: "htil_questions",
-		phase: "expand",
-		down: `drop table if exists htil_questions`,
-		sql: `
-			create table if not exists htil_questions (
-				question_id    text not null,
-				fingerprint    text not null,
-				project        text not null,
-				graph_id       text not null,
-				node_id        text,
-				correlation_id text,
-				header         text not null,
-				question       text not null,
-				why            text,
-				options        jsonb not null default '[]',
-				default_answer text,
-				blocking       boolean not null default true,
-				severity       text not null constraint htil_questions_severity_check check (severity in ('critical', 'high', 'normal')),
-				status         text not null constraint htil_questions_status_check check (status in ('open', 'answered', 'expired')),
-				asked_at       timestamptz not null,
-				due_at         timestamptz not null,
-				askers         jsonb not null default '[]',
-				answer         text,
-				answered_by    text,
-				answered_at    timestamptz,
-				expired_at     timestamptz,
-				created_at     timestamptz not null default now(),
-				updated_at     timestamptz not null default now(),
-				primary key (question_id)
-			);
-			create index if not exists htil_questions_open_fingerprint_idx on htil_questions (fingerprint) where status = 'open';
-			create index if not exists htil_questions_status_due_idx on htil_questions (status, due_at)`,
-	},
-	// FSM Program SB-3 (SPE-45219): federated conformance, hosted (F3).
-	// The SB-1 registry gains corpus storage: one row per (contract,
-	// corpus version) holding the publisher's fixture artefact verbatim
-	// (its digest verified at registration under the publisher's rule).
-	// Plain Postgres (ADR 0004), additive and idempotent.
-	{
-		version: 59,
-		name: "contract_corpora",
-		phase: "expand",
-		down: `drop table if exists contract_corpora`,
-		sql: `
-			create table if not exists contract_corpora (
-				contract_id        text not null,
-				corpus_version     integer not null,
-				fsm_schema_version integer not null,
-				digest             text not null,
-				body               jsonb not null,
-				source             jsonb not null,
-				created_at         timestamptz not null default now(),
-				primary key (contract_id, corpus_version)
-			)`,
-	},
-	// FSM Program SB-3 (SPE-45219): the conformance module's own tables.
-	// Submissions are FSM tables offered by the four projects (in the
-	// contract dialect, digest-verified at intake); verdicts are the
-	// hosted runner's answers — one row per evaluation, the failing
-	// walks named in jsonb, mirrored as loop.conformance.* events in
-	// the ledger. Plain Postgres (ADR 0004), additive and idempotent.
-	{
-		version: 60,
-		name: "conformance_submissions_verdicts",
-		phase: "expand",
-		down: `drop table if exists conformance_verdicts; drop table if exists conformance_submissions`,
-		sql: `
-			create table if not exists conformance_submissions (
-				submission_id text not null,
-				project       text not null,
-				table_name    text not null,
-				contract_id   text not null,
-				table_version text not null,
-				table_digest  text not null,
-				table_body    jsonb not null,
-				notes         jsonb not null default '[]',
-				submitted_by  text,
-				created_at    timestamptz not null default now(),
-				primary key (submission_id)
-			);
-			create index if not exists conformance_submissions_project_idx on conformance_submissions (project, created_at);
-			create table if not exists conformance_verdicts (
-				verdict_id        text not null,
-				submission_id     text not null,
-				corpus_contract_id text not null,
-				corpus_version    integer not null,
-				corpus_digest     text not null,
-				outcome           text not null constraint conformance_verdicts_outcome_check check (outcome in ('pass', 'fail')),
-				walks_total       integer not null,
-				walks_passed      integer not null,
-				failing_walks     jsonb not null default '[]',
-				evaluated_at      timestamptz not null,
-				created_at        timestamptz not null default now(),
-				primary key (verdict_id)
-			);
-			create index if not exists conformance_verdicts_submission_idx on conformance_verdicts (submission_id, created_at);
-			create index if not exists conformance_verdicts_outcome_idx on conformance_verdicts (outcome, created_at)`,
-	},
-	// FSM Program SB-6 (SPE-45225): the Stack Release Train's tables.
-	// Closeouts are the four projects' milestone records in UT-8's
-	// declared format, taken in once and immutable (a re-shipped
-	// milestone is a new milestone name, never a rewritten closeout);
-	// runs are constructions over named closeout sets plus the hourly
-	// root, each carrying the joint root and the anchor record that
-	// would be submitted. Plain Postgres (ADR 0004), additive and
-	// idempotent.
-	{
-		version: 61,
-		name: "train_closeouts",
-		phase: "expand",
-		down: `drop table if exists train_closeouts`,
-		sql: `
-			create table if not exists train_closeouts (
-				project         text not null,
-				milestone       text not null,
-				tree_hash       text not null,
-				ci_verdict_hash text not null,
-				closeout_hash   text not null,
-				record          jsonb not null,
-				created_at      timestamptz not null default now(),
-				primary key (project, milestone)
-			);
-			create index if not exists train_closeouts_hash_idx on train_closeouts (closeout_hash)`,
-	},
-	{
-		version: 62,
-		name: "train_runs",
-		phase: "expand",
-		down: `drop table if exists train_runs`,
-		sql: `
-			create table if not exists train_runs (
-				run_id        text not null,
-				hourly_root   text not null,
-				joint_root    text not null,
-				leaves        jsonb not null,
-				anchor_record jsonb not null,
-				created_at    timestamptz not null default now(),
-				primary key (run_id)
-			);
-			create index if not exists train_runs_joint_root_idx on train_runs (joint_root, created_at)`,
-	},
-	// Muse Code Actions (programme design §7): the Session Lane's work-order
-	// queue. One plain-Postgres table in the index (ADR 0004: no
-	// hypertables, no Timescale policies) holding one row per work
-	// order: the order (engine, repo, ref, head, task, trigger,
-	// requester), its lifecycle (open/claimed/done/failed) and its
-	// claim and result. The queue module is `loop-actions-queue.ts`;
-	// the table is the queue's truth and the
-	// actions.work_order.* events are its routing mirror. Additive
-	// and idempotent, like every expand step.
-	{
-		version: 63,
-		name: "actions_work_orders",
-		phase: "expand",
-		down: `drop table if exists actions_work_orders`,
-		sql: `
-			create table if not exists actions_work_orders (
-				order_id         text not null,
-				engine           text not null constraint actions_work_orders_engine_check check (engine in ('spark', 'wonder', 'auto')),
-				repo             text not null,
-				ref_kind         text not null constraint actions_work_orders_ref_kind_check check (ref_kind in ('pull_request', 'issue')),
-				ref_number       integer not null,
-				head_sha         text,
-				task             text not null,
-				trigger_kind     text not null constraint actions_work_orders_trigger_kind_check check (trigger_kind in ('converge_stop', 'cycling', 'workflow_files', 'summons')),
-				trigger_evidence jsonb not null default '{}',
-				requester        text not null,
-				status           text not null constraint actions_work_orders_status_check check (status in ('open', 'claimed', 'done', 'failed')),
-				claimed_by       text,
-				claimed_at       timestamptz,
-				result           jsonb,
-				opened_at        timestamptz not null,
-				closed_at        timestamptz,
-				created_at       timestamptz not null default now(),
-				updated_at       timestamptz not null default now(),
-				primary key (order_id)
-			);
-			create index if not exists actions_work_orders_status_opened_idx on actions_work_orders (status, opened_at);
-			create index if not exists actions_work_orders_repo_ref_idx on actions_work_orders (repo, ref_kind, ref_number)`,
-	},
-	// KB Module Programme Wave 2 (extraction contract): the yield sidecar on
-	// the corpus manifest. A document the plane reports as processed can still
-	// carry an empty or degraded extraction (the LightRAG LLM bridge serves an
-	// empty extraction, sentinel-marked, when its own breaker is open, and the
-	// plane graphs it without complaint). These columns record the extraction
-	// audit's verdict per row: `yield_state` is null until audited, then
-	// 'verified' or 'quarantined'; `yield_reason` names why a quarantined row
-	// was held ('empty-extraction' or 'degraded-extraction'); `yield_audited_at`
-	// is when the audit last looked. Quarantine is a label, never a delete: the
-	// row and its plane document stay, visible in corpus status, and a later
-	// audit that finds real extraction clears the row back to 'verified'.
-	// Additive and idempotent: three nullable columns, no existing row touched;
-	// an older release never names them.
-	// OPERATORS: rehearse on a restored dump before production, like steps 33 to 35.
-	{
-		version: 64,
-		name: "corpus_documents_extraction_yield_sidecar",
-		phase: "expand",
-		down: `alter table corpus_documents drop column if exists yield_audited_at; alter table corpus_documents drop column if exists yield_reason; alter table corpus_documents drop column if exists yield_state`,
-		sql: `
-			alter table corpus_documents add column if not exists yield_state text constraint corpus_documents_yield_state_check check (yield_state is null or yield_state in ('verified', 'quarantined'));
-			alter table corpus_documents add column if not exists yield_reason text;
-			alter table corpus_documents add column if not exists yield_audited_at timestamptz`,
-	},
-	// Dataplane foundations (v117 phase 112, MF2 and MF3): the transactional
-	// outbox and the idempotent consumer kit. `fabric_outbox` holds an event
-	// enqueued inside its producer's transaction (`fabric-outbox.ts`) until a
-	// relay publishes it under its dedupe key and marks it published; rows are
-	// never deleted. `fabric_consumed` records which consumer has applied which
-	// dedupe key, and `fabric_dlq` holds one dead-letter row per message a
-	// consumer gave up on (`fabric-consumer.ts`). Additive and idempotent: three
-	// new tables and one partial index, no existing table or column touched.
-	// Nothing writes them until a producer is wired behind its own flag.
-	{
-		version: 65,
-		name: "fabric_outbox_consumer_kit",
-		phase: "expand",
-		down: `drop table if exists fabric_dlq; drop table if exists fabric_consumed; drop table if exists fabric_outbox`,
-		sql: `
-			create table if not exists fabric_outbox (
-				id           bigint generated always as identity primary key,
-				dedupe_key   text not null unique,
-				subject      text not null,
-				payload      jsonb not null,
-				created_at   timestamptz not null default now(),
-				published_at timestamptz,
-				attempts     integer not null default 0,
-				last_error   text
-			);
-			create index if not exists fabric_outbox_pending_idx on fabric_outbox (id) where published_at is null;
-			create table if not exists fabric_consumed (
-				consumer    text not null,
-				dedupe_key  text not null,
-				consumed_at timestamptz not null,
-				primary key (consumer, dedupe_key)
-			);
-			create table if not exists fabric_dlq (
-				consumer   text not null,
-				dedupe_key text not null,
-				attempts   integer not null,
-				error      text not null,
-				failed_at  timestamptz not null,
-				primary key (consumer, dedupe_key)
-			)`,
-	},
-	// MF21 memory receipts (v1.17 phase 115, SUBSTRATE_MEMORY_RECEIPTS): one row per accepted memory write, keyed by
-	// (bank, dedupe_key). The writer (`memory-receipts.ts`, `recordAcceptedReceipt`) inserts with ON CONFLICT DO NOTHING, so
-	// a repeated write under one key records one receipt. No row is ever updated or deleted here; `anchor_period` is filled by
-	// the anchor writer once the covering hour is published. Opt-in (`memory-receipts`): the table exists only where the flag
-	// is on, and a receipt store failure is fail-closed: `governMemoryWrite` answers denied (receipt.failed) and removes the
-	// entry the write inserted, so a denied write never leaves a receipt-less entry standing. Additive and idempotent: one new
-	// table, no existing row touched.
-	// OPERATORS: rehearse on a restored dump before production, like the other expand steps.
-	{
-		version: 66,
-		name: "memory_receipts",
-		optIn: "memory-receipts",
-		phase: "expand",
-		down: `drop table if exists memory_receipts`,
-		sql: `
-			create table if not exists memory_receipts (
-				bank           text not null,
-				dedupe_key     text not null,
-				event_hash     text not null check (event_hash ~ '^[0-9a-f]{64}$'),
-				anchor_period  text,
-				recorded_at    timestamptz not null default now(),
-				primary key (bank, dedupe_key)
-			)`,
-	},
-	// phase-113a:begin
-	// v117 phase 113 (MF6): recall utility feedback. `recall_issued` holds one row per recall id the fan-out answered, with the writer it
-	// answered; `recall_feedback` holds one verdict per (recall_id, item_key). Both are additive: two new tables with primary keys, and no
-	// existing table or column is touched. Nothing writes them until SUBSTRATE_RECALL_FEEDBACK is on.
-	{
-		version: 67,
-		name: "recall_feedback_and_issued",
-		phase: "expand",
-		down: `drop table if exists recall_feedback; drop table if exists recall_issued`,
-		sql: `
-			create table if not exists recall_issued (
-				recall_id    text primary key,
-				created_at   timestamptz not null,
-				caller_scope text not null
-			);
-			create table if not exists recall_feedback (
-				recall_id  text not null,
-				item_key   text not null,
-				source     text not null,
-				intent     text not null,
-				outcome    text not null constraint recall_feedback_outcome_check check (outcome in ('used', 'ignored', 'helpful', 'contradicted')),
-				created_at timestamptz not null,
-				primary key (recall_id, item_key)
-			)`,
-	},
-	// v117 phase 113 (MF8): the durable copy of the recall source bandit's arms. The live masses are in Dragonfly; each reward upserts its
-	// arm here, never lowering it, and a cold start restores from it. Additive: one new table with a primary key. Nothing writes it until
-	// SUBSTRATE_RECALL_BANDIT is shadow or enforce. Alpha and beta are fractional (a graded F20 reward adds a fraction), hence double precision.
-	{
-		version: 68,
-		name: "recall_bandit_snapshot",
-		phase: "expand",
-		down: `drop table if exists recall_bandit_snapshot`,
-		sql: `
-			create table if not exists recall_bandit_snapshot (
-				intent     text not null,
-				source     text not null,
-				alpha      double precision not null check (alpha >= 1),
-				beta       double precision not null check (beta >= 1),
-				updated_at timestamptz not null,
-				primary key (intent, source)
-			)`,
-	},
-	// phase-113a:end
-	// phase-116c:begin
-	// v117 phase 116 (MF26): the utility-driven recall decay's per-kind state. One row per memory kind (`memory_entries.kind`), rewritten from
-	// `recall_feedback` joined to `memory_entries` on the entry id. Additive: one new table with a primary key, and no existing table or column
-	// is touched. Nothing reads or writes it until SUBSTRATE_RECALL_DECAY is on. The index is plain Postgres (ADR 0004), so the aggregate is a
-	// table, not a continuous aggregate.
-	{
-		version: 69,
-		name: "recall_decay_state",
-		phase: "expand",
-		down: `drop table if exists recall_decay_state`,
-		sql: `
-			create table if not exists recall_decay_state (
-				memory_class text primary key,
-				half_life_s  double precision not null check (half_life_s > 0),
-				utility_sum  double precision not null check (utility_sum >= 0),
-				sample_count double precision not null check (sample_count >= 0),
-				refreshed_at timestamptz not null
-			)`,
-	},
-	// phase-116c:end
- ];
-
-/**
- * Drops the index `name` only when it is INVALID. A valid index is left alone. The name is an identifier from a migration step, and it
- * is checked to be a plain identifier before it is spliced into the statement.
- */
-async function dropInvalidIndex(sql: SQL, name: string): Promise<void> {
-	if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`index name is not a plain identifier: ${name}`);
-	const invalid = await sql`
-		select 1 from pg_index
-		join pg_class on pg_class.oid = pg_index.indexrelid
-		where pg_class.relname = ${name} and not pg_index.indisvalid`;
-	if (invalid.length > 0) await sql.unsafe(`drop index concurrently if exists ${name}`);
-}
-
-/** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */
-export function applicableMigrationSteps(optIns: MigrationOptIns): ReadonlyArray<(typeof MIGRATION_STEPS)[number]> {
-	return MIGRATION_STEPS.filter((step) => step.optIn === undefined || optIns[step.optIn]);
-}
-
-/**
- * The statements of a step's `sql`, split on `;` outside `'…'` literals and `$tag$…$tag$` bodies, so a `do $$ … $$` block stays
- * whole. Each is trimmed and empty ones are dropped. A non-transactional step is sent one statement at a time with this: a
- * multi-statement simple query runs as one implicit transaction, and `create index concurrently` refuses to run inside one.
- */
-export function migrationStatements(sql: string): string[] {
-	const statements: string[] = [];
-	let current = "";
-	for (const token of sql.match(/\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$|'(?:[^']|'')*'|[\s\S]/g) ?? []) {
-		if (token === ";") {
-			statements.push(current);
-			current = "";
-		} else current += token;
-	}
-	statements.push(current);
-	return statements.map((statement) => statement.trim()).filter((statement) => statement.length > 0);
-}
-
 /**
  * Not ledgered. Step 39 creates `planning_page_hashes` with primary key `(destination, path)`. A database that applied
  * an earlier path-only key still has that key, and `ON CONFLICT (destination, path)` does not catch it. Drop that old
@@ -1730,6 +394,40 @@ export const PLANNING_HASH_TABLE_REPAIR = `
 	);
 	create unique index if not exists planning_page_hashes_destination_path_idx on planning_page_hashes (destination, path);
 `;
+
+const MIGRATION_OPT_INS_OFF: MigrationOptIns = { "steering-audit": false, "steering-sessions": false, "memory-receipts": false, "doc-index": false, "tool-receipts": false, dataplane: false };
+
+
+/** `memory_banks.readers` travels as a JSON array both ways (`array_to_json` out, `jsonb_array_elements_text` in). */
+function parseReaders(value: unknown): string[] {
+	const parsed: unknown = typeof value === "string" ? JSON.parse(value) : value;
+	return Array.isArray(parsed) ? parsed.map(String) : [];
+}
+
+function toMemoryBank(row: Record<string, unknown>): MemoryBank {
+	return {
+		bank: String(row.bank),
+		kind: row.kind as BankKind,
+		repo: row.repo === null ? null : String(row.repo),
+		mission: row.mission === null ? null : String(row.mission),
+		readers: parseReaders(row.readers),
+		created_by: String(row.created_by),
+		created_at: new Date(row.created_at as string | Date).toISOString(),
+	};
+}
+
+/**
+ * Drops the index `name` only when it is INVALID. A valid index is left alone. The name is an identifier from a migration step, and it
+ * is checked to be a plain identifier before it is spliced into the statement.
+ */
+async function dropInvalidIndex(sql: SQL, name: string): Promise<void> {
+	if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`index name is not a plain identifier: ${name}`);
+	const invalid = await sql`
+		select 1 from pg_index
+		join pg_class on pg_class.oid = pg_index.indexrelid
+		where pg_class.relname = ${name} and not pg_index.indisvalid`;
+	if (invalid.length > 0) await sql.unsafe(`drop index concurrently if exists ${name}`);
+}
 
 /** One `graph_nodes` row's lease columns, as the reconcile reads them. A free node has a null `claimed_by`. */
 export interface ReconcileNodeHold {
@@ -1833,6 +531,20 @@ export class IndexStore implements MemoryStore {
 				return { status: "repeated", row: this.feedbackRow(existing) };
 			}),
 		);
+	}
+
+	/** Every stored verdict on the given recall ids, for counterfactual replay (NF21). Read-only; no ids sends no query. */
+	feedbackForRecalls(ids: readonly string[]): Promise<RecallFeedbackRow[]> {
+		if (ids.length === 0) return Promise.resolve([]);
+		return this.plane("recall.feedback.read", async () => {
+			const out: RecallFeedbackRow[] = [];
+			// Batched, so a long replay stays under the driver's parameter limit.
+			for (let from = 0; from < ids.length; from += 1000) {
+				const rows = (await this.sql`select recall_id, item_key, source, intent, outcome, created_at from recall_feedback where recall_id in ${this.sql(ids.slice(from, from + 1000))}`) as Array<FeedbackRecord>;
+				for (const record of rows) out.push(this.feedbackRow(record));
+			}
+			return out;
+		});
 	}
 
 	/** A `recall_feedback` row as the store hands it back. `created_at` is a Date from the driver, or text. */
@@ -1997,10 +709,47 @@ export class IndexStore implements MemoryStore {
 		return new PostgresMemoryReceiptStore(this.sql);
 	}
 
+	/** The tool-call receipt store over this store's pool; the table is created by step 74 when its opt-in is on. */
+	toolReceiptStore(): PostgresToolReceiptStore {
+		return new PostgresToolReceiptStore(this.sql);
+	}
+
+	/** The data plane feature engine's store over this store's pool; the tables are created by step 75 when its opt-in is on. */
+	featureStore(): PostgresFeatureStore {
+		return new PostgresFeatureStore(this.sql);
+	}
+
+	/** This store's pool, for data plane feature guards that read other subsystems' tables. */
+	featureSql(): SQL {
+		return this.sql;
+	}
+
 	/** Whether the `memory_receipts` table exists (step 66). A catalog read: it creates nothing and changes nothing. */
 	async memoryReceiptsTablePresent(): Promise<boolean> {
 		const rows = (await this.sql`select to_regclass('memory_receipts') is not null as present`) as Array<{ present: boolean }>;
 		return rows[0]?.present === true;
+	}
+
+	/** The newest `limit` memory write receipts, each with whether the ledger write under its key names the same hash. Read only after {@link memoryReceiptsTablePresent}. */
+	async recentMemoryReceipts(limit: number): Promise<RecentMemoryReceipt[]> {
+		const rows = (await this.sql`
+			select r.bank, r.event_hash, r.anchor_period, r.recorded_at, w.entry_id, w.entry_hash
+			from memory_receipts r left join memory_writes w on w.idempotency_key = r.dedupe_key
+			order by r.recorded_at desc, r.bank, r.dedupe_key
+			limit ${limit}`) as Array<{ bank: string; event_hash: string; anchor_period: string | null; recorded_at: Date | string; entry_id: string | null; entry_hash: string | null }>;
+		return rows.map((row) => ({
+			bank: row.bank,
+			recorded_at: new Date(row.recorded_at).toISOString(),
+			anchor_period: row.anchor_period,
+			entry_id: row.entry_id,
+			hash_matches: row.entry_hash === null ? null : row.entry_hash === row.event_hash,
+		}));
+	}
+
+	/** The keys of the newest `limit` cross-repository operations. Reading one, with its grant check, stays with the operation store. */
+	async recentCrossRepoKeys(limit: number): Promise<string[]> {
+		const rows = (await this.sql`select op_key from cross_repo_operations order by updated_at desc, op_key limit ${limit}`) as Array<{ op_key: string }>;
+		return rows.map((row) => row.op_key);
 	}
 
 	/** Mandatory durable security authority over this pool; historical restart-cache rows cannot grant access. */
@@ -2013,14 +762,14 @@ export class IndexStore implements MemoryStore {
 	 * builds the adapter; no statement runs until a report or a listing is served, and the table is created by step 36.
 	 */
 	worktreeRegistry(): WorktreeRegistryStore {
-		return new PgWorktreeRegistry(this.sql, (op, fn) => this.plane(op, fn));
+		return new PgWorktreeRegistry(this.sql, (op, fn) => this.plane(op, fn), this.migrationOptIns.dataplane);
 	}
 
 	/**
 	 * The live-session registry over this store's pool (phase 83, E1): a read-only view joining `graph_nodes` leases, `live_session_bindings` and the `worktrees` registry. It only builds the adapter; no statement runs until a snapshot is served. No new table.
 	 */
 	sessionRegistry(): SessionRegistryStore {
-		return new PgSessionRegistry(this.sql, (op, fn) => this.plane(op, fn));
+		return new PgSessionRegistry(this.sql, (op, fn) => this.plane(op, fn), this.migrationOptIns.dataplane);
 	}
 
 	/**
@@ -2030,6 +779,11 @@ export class IndexStore implements MemoryStore {
 	planningHashStore(destination: string): PlanningHashStore {
 		const sql = this.sql;
 		return bunPlanningHashStore((strings, ...values) => sql(strings, ...values), destination);
+	}
+
+	/** The document index over this store's pool (ADR 0029). It only builds the store; its tables exist after migration step 70. */
+	docIndexStore(): DocIndexStore {
+		return bunDocIndexStore(this.sql);
 	}
 
 	/**
@@ -2156,7 +910,7 @@ export class IndexStore implements MemoryStore {
 				notion_task_page = coalesce(excluded.notion_task_page, graph_index.notion_task_page),
 				repo             = coalesce(excluded.repo,             graph_index.repo),
 				branch           = coalesce(excluded.branch,           graph_index.branch),
-				surface          = coalesce(excluded.surface,          graph_index.surface),
+				surface          = coalesce(graph_index.surface,          excluded.surface),
 				status           = coalesce(excluded.status,           graph_index.status),
 				pr_url           = coalesce(excluded.pr_url,           graph_index.pr_url),
 				updated          = now()`;
@@ -2228,6 +982,20 @@ export class IndexStore implements MemoryStore {
 		const view = await this.getGraph(plan.graph_id);
 		if (!view) throw new Error(`graph ${plan.graph_id} vanished after register`);
 		return { ...view, removed };
+	}
+
+	/** When any graph was last written; null while there is none. */
+	async graphsUpdatedAt(): Promise<Date | string | null> {
+		const rows = (await this.sql`select max(updated) as at from graph_index`) as Array<{ at: Date | string | null }>;
+		return rows[0]?.at ?? null;
+	}
+
+	/** `feature:key` of up to `limit` data plane records whose data holds `text`, those of feature `except` aside. */
+	async featureRecordsNaming(text: string, except: string, limit: number): Promise<string[]> {
+		const rows = (await this.sql`
+			select feature, record_key from dataplane_records
+			where feature <> ${except} and data::text like ${`%${text}%`} limit ${limit}`) as Array<{ feature: string; record_key: string }>;
+		return rows.map((row) => `${row.feature}:${row.record_key}`);
 	}
 
 	/** J1: the graphs touched since `sinceMs`, newest first (graph id and repository only); a read of `graph_index`, no migration. */
@@ -2680,6 +1448,31 @@ export class IndexStore implements MemoryStore {
 			node: fresh,
 			decision: { ok: false, reason: "stale-lease", holder: leaseView(leaseSnapshot(fresh)).holder, observed_epoch: fresh.lease_epoch },
 		};
+	}
+
+	/**
+	 * Take a lease away (CF-STEERING-17): the hold is cleared and `lease_epoch` moves on, so the old holder's fenced
+	 * writes are refused at once, not only after the next claim. Null when nobody holds the node.
+	 */
+	async revokeNode(graphId: string, nodeId: string): Promise<{ node: GraphNode } | null> {
+		return this.plane("lease.release", async () => {
+			const rows = await this.leaseWrite(
+				async (sql) => (await sql`
+				update graph_nodes set
+					claimed_by = null, claimed_at = null, claim_session = null,
+					lease_id = null, lease_expires_at = null, lease_heartbeat_at = null,
+					lease_epoch = lease_epoch + 1
+				where graph_id = ${graphId} and node_id = ${nodeId} and claimed_by is not null
+				returning *`) as GraphNode[],
+				(row) => ({
+					dedupeKey: `lease:${graphId}:${nodeId}:${row.lease_epoch}:revoke`,
+					subject: "fabric.lease.release",
+					payload: { graph_id: graphId, node_id: nodeId, epoch: row.lease_epoch, holder: null },
+				}),
+			);
+			const updated = rows[0];
+			return updated ? { node: toNode(updated) } : null;
+		});
 	}
 
 	/**
@@ -3314,14 +2107,14 @@ export class IndexStore implements MemoryStore {
 		}
 		return this.plane("memory.vector-sync.read", async () => {
 			const rows = (await this.sql`
-				select * from memory_entries
+				select *, to_char(created at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_cursor from memory_entries
 				where superseded_by is null
 				  and (created, id) > (${afterCreated}::timestamptz, ${afterId})
 				order by created asc, id asc
 				limit ${limit}`) as Array<Record<string, unknown>>;
 			const entries = rows.map((row) => toMemoryEntry(row));
 			const last = entries.at(-1);
-			return { entries, nextCursor: last === undefined ? null : `${new Date(last.created).toISOString()}|${last.id}` };
+			return { entries, nextCursor: last === undefined ? null : `${String(rows.at(-1)?.created_cursor)}|${last.id}` };
 		});
 	}
 
@@ -3404,6 +2197,53 @@ export class IndexStore implements MemoryStore {
 		});
 	}
 	// phase-F15:end
+
+	/**
+	 * The entries of `scopes` strictly after `(after.at, after.id)`, oldest first by `(created, id)`: the order a digest
+	 * watermark pages in (CF-INSIGHTS-10). Superseded entries and the excluded writer's are left out.
+	 */
+	async memoryDigestEntriesAfter(
+		filter: { scope: string; kinds: readonly string[]; subjectPrefix: string | null; excludeWriter: string },
+		after: { at: string; id: string },
+		limit: number,
+	): Promise<MemoryEntry[]> {
+		if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error("memoryDigestEntriesAfter: limit must be an integer from 1 to 1000");
+		const prefix = filter.subjectPrefix === null ? null : `${filter.subjectPrefix.replace(/[\\%_]/g, "\\$&")}%`;
+		return this.plane("memory.digest.after", async () => {
+			const rows = (await this.sql`
+				select * from memory_entries
+				where scope = ${filter.scope}
+				  and superseded_by is null
+				  and writer <> ${filter.excludeWriter}
+				  and (date_trunc('milliseconds', created), id) > (${after.at}::timestamptz, ${after.id})
+				  ${filter.kinds.length === 0 ? this.sql`` : this.sql`and kind in ${this.sql([...filter.kinds])}`}
+				  ${prefix === null ? this.sql`` : this.sql`and lower(coalesce(subject, '')) like ${prefix}`}
+				order by date_trunc('milliseconds', created) asc, id asc
+				limit ${limit}`) as Array<Record<string, unknown>>;
+			return rows.map((row) => toMemoryEntry(row));
+		});
+	}
+
+	/** Memory entries created in `[fromIso, toIso)`: the index layer's rows of one rollup bucket (CF-INSIGHTS-12). */
+	async memoryRowsBetween(fromIso: string, toIso: string): Promise<number> {
+		return this.plane("memory.rows-between", async () => {
+			const rows = (await this.sql`select count(*)::int as n from memory_entries where created >= ${fromIso}::timestamptz and created < ${toIso}::timestamptz`) as Array<Record<string, unknown>>;
+			return Number(rows[0]?.n ?? 0);
+		});
+	}
+
+	/** Writes one bucket of the v51 `rollup_freshness` summary. False on a database that has not applied it. */
+	async writeRollupFreshness(layer: "ledger" | "index" | "cache", bucketStart: string, rowCount: number, refreshedAt: string): Promise<boolean> {
+		return this.plane("index.rollup-freshness-write", async () => {
+			const guard = (await this.sql`select to_regclass('rollup_freshness') is null as absent`) as Array<Record<string, unknown>>;
+			if (guard[0]?.absent === true) return false;
+			await this.sql`
+				insert into rollup_freshness (layer, bucket_start, row_count, refreshed_at)
+				values (${layer}, ${bucketStart}::timestamptz, ${rowCount}, ${refreshedAt}::timestamptz)
+				on conflict (layer, bucket_start) do update set row_count = excluded.row_count, refreshed_at = excluded.refreshed_at`;
+			return true;
+		});
+	}
 
 	/**
 	 * C12: every memory entry in id order, bounded. The capsule export reads
@@ -3619,6 +2459,103 @@ export class IndexStore implements MemoryStore {
 				truncated: rows.length > limit,
 			};
 		});
+	}
+
+	// ── Distributed memory banks and their edges (HINDSIGHT_BANK_TOPOLOGY); no separator encodes `readers` ──
+
+	async readMemoryBanks(banks: readonly string[]): Promise<MemoryBank[]> {
+		if (banks.length === 0) return [];
+		const rows = (await this.sql`
+			select bank, kind, repo, mission, array_to_json(readers)::text as readers, created_by, created_at
+			from memory_banks where bank in ${this.sql([...banks])}`) as Array<Record<string, unknown>>;
+		return rows.map(toMemoryBank); // An empty `readers` arrives as `[]`: nobody reads the bank over an edge.
+	}
+
+	async writeMemoryBankLink(write: MemoryBankLinkWrite): Promise<boolean> {
+		const { edge } = write;
+		return this.sql.begin(async (tx: SQL) => {
+			// Links out of one bank take turns, so the count below holds until commit: under READ COMMITTED the statement after
+			// the lock sees what the previous holder wrote. Taken before any row lock, so it cannot close a deadlock cycle.
+			await tx`select pg_advisory_xact_lock(hashtextextended(${`memory-bank-edges:${edge.from_bank}`}::text, 0))`;
+			const [held] = (await tx`
+				select count(*)::int as edges, coalesce(bool_or(to_bank = ${edge.to_bank} and kind = ${edge.kind}), false) as present
+				from memory_bank_edges where from_bank = ${edge.from_bank}`) as Array<{ edges: number; present: boolean }>;
+			if (held !== undefined && !held.present && held.edges >= MAX_EDGES_PER_BANK) return false;
+			// Every transaction takes bank rows in name order, so two opposite links cannot deadlock.
+			for (const bank of [...write.create].sort((a, b) => a.bank.localeCompare(b.bank))) {
+				await tx`
+					insert into memory_banks (bank, kind, repo, mission, readers, created_by)
+					values (${bank.bank}, ${bank.kind}, ${bank.repo}, ${bank.mission}, array(select jsonb_array_elements_text(${JSON.stringify(bank.readers)}::text::jsonb)), ${bank.created_by})
+					on conflict (bank) do nothing`;
+			}
+			// Each column is set from the row as it is when locked, never from an earlier read.
+			for (const patch of [...write.updates].sort((a, b) => a.bank.localeCompare(b.bank))) {
+				const readers = patch.readers === undefined ? null : JSON.stringify(patch.readers);
+				await tx`
+					update memory_banks set
+						readers = case when ${readers}::text is null then readers else array(select jsonb_array_elements_text(${readers}::text::jsonb)) end,
+						mission = coalesce(${patch.mission ?? null}::text, mission)
+					where bank = ${patch.bank}`;
+			}
+			await tx`
+				insert into memory_bank_edges (from_bank, to_bank, kind, weight, evidence_ref, created_by, by_operator)
+				values (${edge.from_bank}, ${edge.to_bank}, ${edge.kind}, ${edge.weight}, ${edge.evidence_ref}, ${edge.created_by}, ${edge.by_operator})
+				on conflict (from_bank, to_bank, kind) do update
+				set weight = excluded.weight, evidence_ref = excluded.evidence_ref, created_by = excluded.created_by, by_operator = excluded.by_operator`;
+			return true;
+		});
+	}
+
+	async listMemoryBanks(reader: string | null, limit: number, after = ""): Promise<MemoryBank[]> {
+		const rows = (await this.sql`
+			select bank, kind, repo, mission, array_to_json(readers)::text as readers, created_by, created_at
+			from memory_banks
+			where bank > ${after} and (${reader}::text is null or created_by = ${reader}::text or ${reader}::text = any(readers) or '*' = any(readers))
+			order by bank limit ${limit}`) as Array<Record<string, unknown>>;
+		return rows.map(toMemoryBank);
+	}
+
+	async listMemoryBankEdges(among: readonly string[] | null, limit: number): Promise<MemoryBankEdge[]> {
+		if (among !== null && among.length === 0) return [];
+		const within = among === null ? this.sql`` : this.sql`where from_bank in ${this.sql([...among])} and to_bank in ${this.sql([...among])}`;
+		const rows = (await this.sql`
+			select from_bank, to_bank, kind, weight::float8 as weight, evidence_ref, created_by, by_operator, created_at
+			from memory_bank_edges ${within} order by from_bank, to_bank, kind limit ${limit}`) as Array<Record<string, unknown>>;
+		return rows.map((row) => ({
+			from_bank: String(row.from_bank),
+			to_bank: String(row.to_bank),
+			kind: row.kind as BankEdgeKind,
+			weight: Number(row.weight),
+			evidence_ref: row.evidence_ref === null ? null : String(row.evidence_ref),
+			created_by: String(row.created_by),
+			by_operator: row.by_operator === true,
+			created_at: new Date(row.created_at as string | Date).toISOString(),
+		}));
+	}
+
+	/**
+	 * The outgoing edges of `from` whose registered target bank lists `reader`, heaviest first, at most
+	 * {@link MAX_EDGES_PER_BANK} per bank of `from`. No bank is linked past that, so the limit hides no edge a link wrote;
+	 * it bounds the read should rows arrive another way.
+	 */
+	async memoryBankNeighbours(from: readonly string[], reader: string): Promise<BankNeighbourRow[]> {
+		if (from.length === 0) return [];
+		const rows = (await this.sql`
+			select e.from_bank, e.to_bank, e.kind, e.weight::float8 as weight, e.by_operator, b.kind as bank_kind, b.repo, array_to_json(b.readers)::text as readers
+			from memory_bank_edges e join memory_banks b on b.bank = e.to_bank
+			where e.from_bank in ${this.sql([...from])} and (${reader}::text = any(b.readers) or '*' = any(b.readers))
+			order by e.weight desc, e.to_bank
+			limit ${MAX_EDGES_PER_BANK * from.length}`) as Array<Record<string, unknown>>;
+		return rows.map((row) => ({
+			from_bank: String(row.from_bank),
+			to_bank: String(row.to_bank),
+			kind: row.kind as BankEdgeKind,
+			weight: Number(row.weight),
+			bank_kind: row.bank_kind as BankKind,
+			repo: row.repo === null ? null : String(row.repo),
+			readers: parseReaders(row.readers),
+			by_operator: row.by_operator === true,
+		}));
 	}
 
 	/**
@@ -4562,7 +3499,7 @@ export const MAX_ARCHIVE_PAGE_ROWS = 5000;
 const RESTORE_BATCH_ROWS = 200;
 
 /** The Postgres type a column type is cast to when a restore binds it. `jsonb` binds as `text::jsonb`: the archive holds a jsonb value's canonical text form, and a straight `::jsonb` bind makes Bun JSON-encode the string parameter, double-encoding it; `text::jsonb` lets Postgres parse the text instead, so the value round-trips. */
-const PG_TYPE: Record<ColumnType, string> = { text: "text", int: "int", smallint: "smallint", bigint: "bigint", bool: "boolean", timestamptz: "timestamptz", jsonb: "text::jsonb" };
+const PG_TYPE: Record<ColumnType, string> = { text: "text", int: "int", smallint: "smallint", bigint: "bigint", bool: "boolean", float8: "float8", timestamptz: "timestamptz", jsonb: "text::jsonb", "text[]": "text::text[]" };
 
 /** One REPEATABLE READ READ ONLY view of the archived tables: every read through it sees the same instant. */
 export interface IndexSnapshotReader {
@@ -4591,7 +3528,7 @@ function exportSelectList(spec: ArchiveTableSpec): string {
 		.map((column) => {
 			const quoted = `"${column.name}"`;
 			if (column.type === "timestamptz") return `to_char(${quoted} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as ${quoted}`;
-			if (column.type === "bigint" || column.type === "jsonb") return `${quoted}::text as ${quoted}`;
+			if (column.type === "bigint" || column.type === "jsonb" || column.type === "text[]") return `${quoted}::text as ${quoted}`;
 			return quoted;
 		})
 		.join(", ");
@@ -4654,138 +3591,6 @@ function archiveAccess(sql: SQL): IndexRestoreTx {
 	};
 }
 
-/** Postgres hands back `Date`; every surface that reports a lease wants ISO. */
-function isoOrNull(value: unknown): string | null {
-	if (value === null || value === undefined) return null;
-	if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
-	return String(value);
-}
-
-/**
- * A node row as the rest of the substrate types it.
- *
- * Two driver quirks are corrected here rather than at each reader. Postgres
- * hands back a BIGINT as a *string*, so `lease_epoch` would arrive as `"1"` —
- * which serialises into the MCP reply beside a numeric `lease.epoch` and reads
- * as two different values for one thing. And timestamps arrive as `Date`, which
- * every caller either has to normalise or accidentally compares as an object.
- */
-function toNode(row: GraphNode): GraphNode {
-	return {
-		...row,
-		claimed_at: isoOrNull(row.claimed_at),
-		lease_expires_at: isoOrNull(row.lease_expires_at),
-		lease_heartbeat_at: isoOrNull(row.lease_heartbeat_at),
-		lease_epoch: Number(row.lease_epoch ?? 0),
-	};
-}
-/**
- * A `findNodesByLinear` row as `graph_find` types it: the node columns
- * through `toNode` (Postgres hands `lease_epoch` back as a string, which
- * would otherwise serialise beside the numeric `lease.epoch` as a second
- * value for the same thing), with the joined graph columns carried across.
- * Exported for the mapping test: the SQL itself needs a live Postgres.
- */
-export function toLinearNodeMatch(row: LinearNodeMatch): LinearNodeMatch {
-	const { repo, branch, graph_status } = row;
-	return { ...toNode(row), repo, branch, graph_status };
-}
-/**
- * Phase 92 file provenance, as recall carries it inline with the hit: no second
- * lookup. Field names are the spec's (`checksum`, `seq`, `generated-at`,
- * `ingested-at`, `class`). Values are ids/counts/checksums/enums/ISO instants
- * only, so the redaction allowlist holds by construction: no content, subjects,
- * bodies or full paths ever ride the sidecar.
- */
-export type FileProvenanceClass = "verified" | "legacy" | "drifted";
-export interface FileProvenance {
-	checksum: string | null;
-	seq: number | null;
-	"generated-at": string | null;
-	"ingested-at": string | null;
-	class: FileProvenanceClass;
-}
-
-/** Whether a stored value is a recall-inline provenance class (type guard: narrows the stored `prov_class`). */
-function isFileProvenanceClass(value: unknown): value is FileProvenanceClass {
-	return value === "verified" || value === "legacy" || value === "drifted";
-}
-
-/** A `timestamptz` column as an ISO instant, or null for no value or an unparseable one. */
-function instantOf(value: unknown): string | null {
-	const at = value instanceof Date ? value : typeof value === "string" && value.length > 0 ? new Date(value) : null;
-	return at === null || Number.isNaN(at.getTime()) ? null : at.toISOString();
-}
-
-/**
- * A `corpus_documents` row's provenance sidecar, for the recall line that cites
- * the file. `checksum`, `seq` and `ingested-at` reuse the row's `sha256`,
- * `manifest_seq` and `ingested_at` (falling back to `updated_at`, like the
- * manifest mapping does); `generated-at` and `class` read the step-53 columns.
- * Exported for the mapping test: the SQL itself needs a live Postgres.
- */
-export function toFileProvenance(row: Record<string, unknown>): FileProvenance {
-	const checksum = typeof row.sha256 === "string" && row.sha256.length > 0 ? row.sha256 : null;
-	const rawSeq = row.manifest_seq;
-	const seqNumber = rawSeq === null || rawSeq === undefined || rawSeq === "" ? NaN : Number(rawSeq);
-	return {
-		checksum,
-		seq: Number.isFinite(seqNumber) && seqNumber >= 0 ? Math.trunc(seqNumber) : null,
-		"generated-at": instantOf(row.prov_generated_at),
-		"ingested-at": instantOf(row.ingested_at) ?? instantOf(row.updated_at),
-		// A row written before step 53, or holding a class outside the closed list,
-		// reads as legacy: the reader never upgrades a file to verified on its own,
-		// and a partial sidecar is a legacy file, not a confident one.
-		class: isFileProvenanceClass(row.prov_class) ? row.prov_class : "legacy",
-	};
-}
-
-
-/** The lease columns of a node row, in the shape `lease.ts` reasons about. */
-export function leaseSnapshot(node: GraphNode): LeaseSnapshot {
-	return {
-		lease_id: node.lease_id ?? null,
-		surface: node.claimed_by ?? null,
-		session_id: node.claim_session ?? null,
-		claimed_at: node.claimed_at ?? null,
-		heartbeat_at: node.lease_heartbeat_at ?? null,
-		expires_at: node.lease_expires_at ?? null,
-		// A row written before the column existed reads as NULL through the driver.
-		epoch: Number(node.lease_epoch ?? 0),
-	};
-}
-
-/** Absent, null and the empty string all mean "not set" on the way out of Postgres. */
-function optional(value: unknown): string | undefined {
-	if (value === null || value === undefined) return undefined;
-	const text = value instanceof Date ? value.toISOString() : String(value);
-	return text.length > 0 ? text : undefined;
-}
-
-function timestamp(value: unknown): string {
-	return value instanceof Date ? value.toISOString() : String(value);
-}
-
-function toQueueRow(row: Record<string, unknown>): GovernanceQueueRow {
-	const subject = optional(row.subject);
-	const ttl = optional(row.ttl);
-	const detail = optional(row.detail);
-	return {
-		id: String(row.id),
-		scope: String(row.scope),
-		kind: row.kind as MemoryEntry["kind"],
-		writer: String(row.writer),
-		reason: String(row.reason),
-		created: timestamp(row.created),
-		text: String(row.body),
-		...(subject ? { subject } : {}),
-		// Review rows only: the quarantine table holds no retention, because a
-		// quarantined write never got as far as being kept for anything.
-		...(ttl ? { ttl } : {}),
-		...(detail ? { detail } : {}),
-	};
-}
-
 /**
  * The text `decideSkill` hashes into its per-(repo, name) advisory lock key:
  * `pg_advisory_xact_lock(hashtextextended(<this>::text, 0))`. Exported so the live test holds the very same
@@ -4801,78 +3606,4 @@ export function skillDecisionLockKey(repo: string, name: string): string {
  */
 export function indexMigrateLockKey(): string {
 	return "substrate.index.migrate";
-}
-
-function toSkillRow(row: Record<string, unknown>): SkillRegistryRow {
-	const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
-	const time = (value: unknown): string | null => (value === null || value === undefined ? null : timestamp(value));
-	return {
-		repo: String(row.repo),
-		name: String(row.name),
-		pr_number: Number(row.pr_number),
-		// '' is a value here (a pull request not proposed through the substrate), not "unset".
-		content_sha256: String(row.content_sha256),
-		state: String(row.state) as SkillState,
-		proposed_by: text(row.proposed_by),
-		pr_url: text(row.pr_url),
-		branch: text(row.branch),
-		merge_sha: text(row.merge_sha),
-		decided_by: text(row.decided_by),
-		decided_at: time(row.decided_at),
-		reason: text(row.reason),
-		version: Number(row.version),
-		created: timestamp(row.created),
-		updated: timestamp(row.updated),
-	};
-}
-
-function toContextCandidate(row: Record<string, unknown>): CandidateEntry {
-	return {
-		entryId: String(row.entry_id),
-		realm: String(row.realm),
-		milestone: String(row.milestone),
-		phase: String(row.phase),
-		sourcePath: String(row.source_path),
-		sourceSha256: String(row.source_sha256),
-		entryKind: row.entry_kind as CandidateEntry["entryKind"],
-		bodyRedacted: String(row.body_redacted),
-	};
-}
-
-export function toMemoryEntry(row: Record<string, unknown>, now = Date.now()): MemoryEntry {
-	const reverifyAfter = optional(row.reverify_after);
-	const subject = optional(row.subject);
-	const sourceEvent = optional(row.source_event);
-	const sessionId = optional(row.session_id);
-	const graphId = optional(row.graph_id);
-	const repo = optional(row.repo);
-	const supersedes = optional(row.supersedes);
-	const supersededBy = optional(row.superseded_by);
-	const idempotencyKey = optional(row.idempotency_key);
-	return {
-		id: String(row.id),
-		scope: String(row.scope),
-		kind: row.kind as MemoryEntry["kind"],
-		text: String(row.body),
-		...(subject === undefined ? {} : { subject }),
-		...(sourceEvent === undefined ? {} : { source_event: sourceEvent }),
-		...(sessionId === undefined ? {} : { session_id: sessionId }),
-		...(graphId === undefined ? {} : { graph_id: graphId }),
-		...(repo === undefined ? {} : { repo }),
-		writer: String(row.writer),
-		actor: (row.actor === "human" ? "human" : "agent") as Actor,
-		trust: row.trust as MemoryEntry["trust"],
-		ttl: String(row.ttl),
-		created: timestamp(row.created),
-		// `version` predates the gate on rows written in Phase 0, where the column
-		// default backfilled it to 1 — which is what those entries honestly were.
-		version: Number(row.version ?? 1),
-		...(supersedes === undefined ? {} : { supersedes }),
-		...(supersededBy === undefined ? {} : { superseded_by: supersededBy }),
-		entry_hash: String(row.entry_hash ?? ""),
-		...(reverifyAfter ? { reverify_after: reverifyAfter } : {}),
-		// Derived, not stored: an entry decays where it sits, without a sweeper job.
-		needs_reverification: needsReverification(reverifyAfter, now),
-		...(idempotencyKey === undefined ? {} : { idempotency_key: idempotencyKey }),
-	};
 }

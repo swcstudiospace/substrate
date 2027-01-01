@@ -111,6 +111,7 @@ function fakeVm(actor: Actor, order: string[]): VmHandle {
 			readHistory: async () => ({ events: [] }),
 			cancelPrompt: async () => ({ status: "cancelled" }),
 			unload: async () => undefined,
+			delete: async () => undefined,
 		},
 		respondPermission: async () => ({ status: "not_pending" as const }),
 	};

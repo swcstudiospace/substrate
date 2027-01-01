@@ -78,20 +78,27 @@ function pidAlive(pid: number): boolean {
 	}
 }
 
+function isLockContent(value: unknown): value is LockContent {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"pid" in value &&
+		Number.isSafeInteger(value.pid) &&
+		"token" in value &&
+		typeof value.token === "string" &&
+		"host" in value &&
+		typeof value.host === "string" &&
+		"startedAt" in value &&
+		typeof value.startedAt === "string" &&
+		"procStart" in value &&
+		(value.procStart === null || typeof value.procStart === "string")
+	);
+}
+
 function parseLock(text: string): LockContent | null {
 	try {
-		const value = JSON.parse(text) as Partial<LockContent> | null;
-		if (
-			value !== null &&
-			typeof value === "object" &&
-			Number.isSafeInteger(value.pid) &&
-			typeof value.token === "string" &&
-			typeof value.host === "string" &&
-			typeof value.startedAt === "string" &&
-			(value.procStart === null || typeof value.procStart === "string")
-		) {
-			return value as LockContent;
-		}
+		const value: unknown = JSON.parse(text);
+		if (isLockContent(value)) return value;
 	} catch {
 		// Unparseable content is reported by the caller as an unbreakable lock.
 	}

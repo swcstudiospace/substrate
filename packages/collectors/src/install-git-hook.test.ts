@@ -27,7 +27,7 @@ function emptyRepo(): string {
 
 function run(...args: string[]): { code: number; out: string } {
 	const result = Bun.spawnSync(["bun", "--no-env-file", INSTALLER, ...args], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" } });
-	return { code: result.exitCode, out: result.stdout.toString() };
+	return { code: result.exitCode ?? -1, out: result.stdout.toString() };
 }
 
 describe("install-git-hook", () => {
@@ -63,6 +63,19 @@ describe("install-git-hook", () => {
 
 		expect(run("--check", repo).out).toContain("not installed");
 		expect(existsSync(join(repo, ".git", "hooks", "post-commit"))).toBe(false);
+	});
+
+	test("git unavailable is reported as unknown, not as not-a-repo or not installed, and skips the corpus hooks", () => {
+		const repo = emptyRepo();
+		const bin = mkdtempSync(join(tmpdir(), "install-hook-nogit-"));
+		const result = Bun.spawnSync([process.execPath, "--no-env-file", INSTALLER, "--corpus", "--check", repo], { env: { PATH: bin, HOME: process.env.HOME ?? "" } });
+		const out = result.stdout.toString();
+
+		expect(result.exitCode).toBe(1);
+		expect(out).toContain("git state unknown");
+		expect(out).not.toContain("not a git repository");
+		expect(out).not.toContain("not installed");
+		expect(out).not.toContain("post-merge unknown");
 	});
 });
 

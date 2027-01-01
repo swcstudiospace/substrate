@@ -101,6 +101,8 @@ export interface RetentionPlan {
 	steps: RetentionStep[];
 	/** True only when verification passed and every expiring day is verified. */
 	setTtlProposed: boolean;
+	/** The expiring days the plan was built for, so a dry run can tell a proposed day from one it does not cover. Absent on hand-built plans. */
+	expiringDays?: readonly string[];
 	verification: ArchiveVerification;
 	blockedReason: string | null;
 }
@@ -158,7 +160,7 @@ export function planRetention(input: RetentionPlanInput): RetentionPlan {
 			detail: "Restart happens in an owner window with operator approval. This lane does not restart anything and touches no live unit.",
 		},
 	];
-	return { ttl: LEDGER_TTL, steps, setTtlProposed, verification, blockedReason };
+	return { ttl: LEDGER_TTL, steps, setTtlProposed, verification, blockedReason, expiringDays: [...input.expiringDays] };
 }
 
 // ── Sweep applied under guard (6.2) ─────────────────────────────────────────

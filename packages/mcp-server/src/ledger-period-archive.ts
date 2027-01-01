@@ -58,6 +58,11 @@ export interface PeriodArchivePorts {
 	liveHead?: ((period: string) => Promise<string | null>) | undefined;
 	/** Every UTC day that holds live events. Required by the TTL window; an absent port or a rejection refuses. */
 	livePeriods?: (() => Promise<readonly string[]>) | undefined;
+	/**
+	 * Whether a retention lock still holds the period's manifest and events blob in the bucket (XFD-18). Present for an R2 bucket: the TTL
+	 * then also needs a lock, and a rejection refuses. Absent for any other bucket, where the gate is what it was before.
+	 */
+	retentionLocked?: ((manifest: ArchiveManifest) => Promise<boolean>) | undefined;
 	/** Called after a period verifies successfully, with the period and the verification time (ISO-8601). Optional. */
 	onVerified?: ((period: string, verifiedAt: string) => void) | undefined;
 }
@@ -146,6 +151,8 @@ export const PERIOD_ARCHIVE_REFUSALS = [
 	"read_refused",
 	"live_unavailable",
 	"live_mismatch",
+	"retention_unlocked",
+	"retention_unreadable",
 ] as const;
 
 export type PeriodArchiveRefusalCode = (typeof PERIOD_ARCHIVE_REFUSALS)[number];
@@ -215,11 +222,17 @@ function firstHashMismatch(events: readonly SubstrateEvent[]): SubstrateEvent | 
 }
 
 /**
- * The first event that breaks the hash chain in archive order, or null when the chain holds. An archive is in
- * `(ts, id)` order, so each event must follow its predecessor in that order and, within its session, its `prev`
- * must name the prior event's hash. The first event of a session may reach outside the archive, so its `prev`
- * is unchecked. A prefix deletion inside a session is therefore not caught here alone; the TTL path's live
- * full-set anchor (liveHeadRefusal) is the external check that catches it before expiry.
+ * The first event that breaks the computed hash chain in archive order, or null when the chain holds. The
+ * estate's ledger chain is computed, not stored: Greptime events mostly carry `prev = null`, and
+ * `wh_v_ledger_chain` (planes/databend.ts) derives each event's expected prev as the hash of the previous
+ * event in its session in `(ts, event_id)` order. This check therefore recomputes that chain over the
+ * archive's `(ts, id)` order and treats a stored `prev` as advisory evidence against it: an absent `prev`
+ * is not a break, but a present one that disagrees with the computed prev is (owner ruling D7,
+ * 2026-12-29: verify against the computed chain; stored prevs are not backfilled). The first event of a session
+ * in the archive may reach outside the archive, so its `prev` is unchecked; the `(ts, id)` order itself is
+ * still checked exactly. What this cannot catch is a rewrite of events whose stored prevs are absent,
+ * re-sealed with recomputed hashes and a fresh manifest; the TTL path's live full-set anchor
+ * (liveHeadRefusal) is the external check that catches it before expiry.
  */
 function firstChainMismatch(events: readonly SubstrateEvent[]): SubstrateEvent | null {
 	const lastBySession = new Map<string | null, SubstrateEvent>();
@@ -227,7 +240,7 @@ function firstChainMismatch(events: readonly SubstrateEvent[]): SubstrateEvent |
 		const prior = events[index - 1];
 		if (prior !== undefined && byTsThenId(prior, event) >= 0) return event;
 		const priorInSession = lastBySession.get(event.session_id);
-		if (priorInSession !== undefined && event.prev !== priorInSession.hash) return event;
+		if (priorInSession !== undefined && event.prev !== null && event.prev !== priorInSession.hash) return event;
 		lastBySession.set(event.session_id, event);
 	}
 	return null;
@@ -446,9 +459,20 @@ async function liveHeadRefusal(ports: PeriodArchivePorts, period: string, manife
 	return null;
 }
 
+/** Why the bucket's retention lock does not cover `manifest`'s period, or null when it does or no lock is required. */
+async function retentionRefusal(ports: PeriodArchivePorts, manifest: ArchiveManifest): Promise<PeriodArchiveRefusalCode | null> {
+	if (ports.retentionLocked === undefined) return null;
+	try {
+		return (await ports.retentionLocked(manifest)) ? null : "retention_unlocked";
+	} catch {
+		return "retention_unreadable";
+	}
+}
+
 /**
  * The TTL window gate. Every UTC day whose start is before `now - ttlMs` is a period the TTL would expire
- * (its oldest rows may be past the cutoff), so each must verify against its manifest and its live head.
+ * (its oldest rows may be past the cutoff), so each must verify against its manifest and its live head, and
+ * in an R2 bucket hold a retention lock.
  * One failing period refuses the whole step, and the refusal names the period ids and codes, never event
  * content. Returns the expiring periods on success; the caller runs the ALTER only after this passes.
  */
@@ -474,7 +498,8 @@ export async function verifyTtlWindow(ports: PeriodArchivePorts, ttlMs: number, 
 	const failures: Array<{ period: string; code: PeriodArchiveRefusalCode }> = [];
 	for (const period of expiring) {
 		const verified = await verifyPeriod(ports, period, { liveHead: true });
-		if (!verified.ok) failures.push({ period, code: verified.refusal.code });
+		const code = verified.ok ? await retentionRefusal(ports, verified.value.manifest) : verified.refusal.code;
+		if (code !== null) failures.push({ period, code });
 	}
 	const first = failures[0];
 	if (first !== undefined) {

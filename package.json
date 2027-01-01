@@ -17,16 +17,20 @@
     "packages/evidence",
     "packages/worktree-snapshot",
     "packages/fleet",
-    "packages/corpus"
+    "packages/corpus",
+    "packages/continuum-kernel"
   ],
   "scripts": {
     "test": "bun test",
-    "test:py": "python3 -m pytest packages/miner/tests packages/dispatcher/tests",
+    "test:py": "python3 -m pytest packages/miner/tests packages/dispatcher/tests infra/vps/embed-standby",
     "test-stack": "bun scripts/test-stack.ts",
     "mcp": "bun packages/mcp-server/src/index.ts",
     "substrate": "bun packages/cli/src/index.ts",
+    "catalogue:waves": "bun scripts/catalogue-waves.ts",
     "ledger:coverage": "bun packages/cli/src/index.ts ledger coverage",
     "ledger:verify-archive": "bun packages/cli/src/index.ts ledger verify-archive",
+    "smoke:superset": "bun scripts/superset-smoke.ts",
+    "dashboards:diff": "bun scripts/superset-dashboards.ts --dry-run",
     "smoke:greptime": "bun scripts/greptime-smoke.ts",
     "smoke:chaos": "bun scripts/chaos-smoke.ts",
     "smoke:grok": "bun scripts/grok-connector-smoke.ts",
@@ -39,18 +43,25 @@
     "smoke:dispatcher": "bun scripts/dispatcher-smoke.ts",
     "smoke:host": "bun scripts/host-smoke.ts",
     "check:phase-close": "bun scripts/phase-close-check.ts",
+    "hindsight:bank-tree": "bun packages/mcp-server/src/hindsight-bank-tree-run.ts",
+    "check:resources": "bun packages/mcp-server/src/cross-resource-run.ts",
+    "check:dedupe-keys": "bun scripts/dedupe-key-scan.ts",
     "verify": "bun scripts/verify.ts",
     "audit:verify": "bun scripts/audit-verify.ts",
     "parity:check": "bun scripts/parity-check.ts",
     "parity:gate": "bun scripts/parity-gate.ts",
-    "probe:lightrag": "bun scripts/lightrag-probe.ts",
     "probe:anda": "bun scripts/anda-probe.ts",
     "setup:anda": "bun scripts/anda-setup.ts",
     "reconcile": "bun scripts/reconcile.ts",
+    "residency:inventory": "bun scripts/residency-inventory.ts",
+    "expiry:dry-run": "bun scripts/expiry-dry-run.ts",
     "databend:sync": "bun scripts/databend-sync.ts",
     "doctor:runtime": "bun scripts/doctor-runtime.ts",
     "advisor:promote": "bun scripts/promote-advisor.ts",
     "config:reference": "bun scripts/config-reference.ts",
+    "anda:space-plan": "bun scripts/anda-space-plan.ts",
+    "eval:golden-recall": "bun scripts/golden-recall-eval.ts",
+    "memory:space-drift": "bun scripts/memory-space-drift.ts",
     "deploy:preflight": "bun scripts/deploy-preflight.ts",
     "rehearsal": "bun scripts/rehearsal.ts",
     "gate:boot": "bun scripts/release-gate.ts",
@@ -62,11 +73,19 @@
     "lint": "biome lint ."
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.3",
-    "@types/bun": "1.4.2",
+    "@biomejs/biome": "2.6.12",
+    "@types/bun": "1.5.0",
     "typescript": "5.9.3"
   },
   "engines": {
     "bun": ">=1.4.0"
+  },
+  "overrides": {
+    "basic-ftp": "6.2.6",
+    "drizzle-orm": "0.45.4",
+    "esbuild": "0.28.1",
+    "glob": "14.0.6",
+    "minimatch": "11.0.8",
+    "uuid": "11.1.1"
   }
 }

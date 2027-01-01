@@ -9,6 +9,7 @@
  *
  * Pure: the settings, the comparison rules and the throttle test without a service.
  */
+import { envFlag } from "./env-flag.ts";
 import { seqReport } from "./event-seq.ts";
 
 export const DRILL_NAMES = ["event-outbox", "loop-snapshot", "consumer-positions", "seq-continuity"] as const;
@@ -26,7 +27,7 @@ export interface DrillSettings {
 export function drillsFromEnv(env: Record<string, string | undefined> = process.env): DrillSettings {
 	const raw = Number(env.SUBSTRATE_DRILLS_INTERVAL_S?.trim());
 	const intervalS = Number.isFinite(raw) && raw > 0 ? Math.min(86_400, Math.max(60, Math.floor(raw))) : DRILL_INTERVAL_DEFAULT_S;
-	return { enabled: (env.SUBSTRATE_DRILLS?.trim().toLowerCase() ?? "") === "on", intervalS };
+	return { enabled: envFlag(env.SUBSTRATE_DRILLS), intervalS };
 }
 
 export interface Divergence {

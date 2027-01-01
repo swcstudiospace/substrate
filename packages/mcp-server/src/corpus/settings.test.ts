@@ -7,10 +7,11 @@ describe("loadCorpusSettings", () => {
 		expect(loadConfig({}).corpus.enabled).toBe(false);
 	});
 
-	test("only the word on, in any case, opens the corpus: 1, true and yes do not", () => {
+	test("only an on spelling, in any case, opens the corpus", () => {
 		expect(loadCorpusSettings({ SUBSTRATE_CORPUS: "on" }).enabled).toBe(true);
+		expect(loadCorpusSettings({ SUBSTRATE_CORPUS: "true" }).enabled).toBe(true);
 		expect(loadCorpusSettings({ SUBSTRATE_CORPUS: " ON " }).enabled).toBe(true);
-		for (const value of ["1", "true", "yes", "off", "", "onn"]) expect({ value, enabled: loadCorpusSettings({ SUBSTRATE_CORPUS: value }).enabled }).toEqual({ value, enabled: false });
+		for (const value of ["0", "false", "off", "", "onn"]) expect({ value, enabled: loadCorpusSettings({ SUBSTRATE_CORPUS: value }).enabled }).toEqual({ value, enabled: false });
 	});
 
 	test("a value out of range is clamped into it, so a typo can neither stop the ingest nor widen it past the plane's limits", () => {
@@ -41,6 +42,7 @@ describe("the doc watch settings (v1.7 phase 65)", () => {
 		expect(loadConfig({}).planningHashStore).toBe(true);
 		expect(loadConfig({ SUBSTRATE_PLANNING_HASH_STORE: "" }).planningHashStore).toBe(true);
 		expect(loadConfig({ SUBSTRATE_PLANNING_HASH_STORE: " On " }).planningHashStore).toBe(true);
-		for (const value of ["1", "true", "yes", "off"]) expect({ value, on: loadConfig({ SUBSTRATE_PLANNING_HASH_STORE: value }).planningHashStore }).toEqual({ value, on: false });
+		expect(loadConfig({ SUBSTRATE_PLANNING_HASH_STORE: "true" }).planningHashStore).toBe(true);
+		for (const value of ["0", "false", "off", "onn"]) expect({ value, on: loadConfig({ SUBSTRATE_PLANNING_HASH_STORE: value }).planningHashStore }).toEqual({ value, on: false });
 	});
 });

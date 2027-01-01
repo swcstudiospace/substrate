@@ -1,0 +1,6 @@
+# Host paths for the zk proof job: this host runs bun from the administrator profile, not /root. The `.example` suffix
+# keeps it out of every `*.conf` reader. Copy it to /etc/systemd/system/substrate-zk.service.d/20-host-paths.conf,
+# check the path, then `systemctl daemon-reload`.
+[Service]
+ExecStart=
+ExecStart=/data/administrator/.local/share/reflex/bun/bin/bun packages/mcp-server/src/zk-proof-run.ts

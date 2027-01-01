@@ -13,6 +13,8 @@
  * is where `memory_search` merges.
  */
 import { UNTRUSTED_MEMORY_NOTICE, type DerivedMemoryHit, type RecallReply } from "./memory-recall.ts";
+import type { RecallRoute } from "./dataplane-router.ts";
+import type { RecallPlaneProvenance } from "./anda/recall-compose.ts";
 import type { MemoryEntry } from "./types.ts";
 import { visibleToCaller, type MemoryCaller } from "./memory-policy.ts";
 
@@ -23,6 +25,10 @@ export interface MergedMemoryResults {
 	degraded: boolean;
 	notice: string;
 	reason?: string;
+	/** XFD-65: derived stores the recall router did not ask, with why. Absent while the router is off or skipped none. */
+	skipped_stores?: RecallRoute["skipped"];
+	/** XFD-77: for a served hit that several recall planes returned, each plane that contributed, keyed by the served hit's id. */
+	recall_provenance?: { id: string; sources: RecallPlaneProvenance[] }[];
 }
 
 /**

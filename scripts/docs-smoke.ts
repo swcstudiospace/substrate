@@ -66,6 +66,7 @@ import {
 	withNameLock,
 } from "./rehearsal.ts";
 import { procStartSeconds } from "../packages/worktree-snapshot/src/proc-stat.ts";
+import { isRecord } from "../packages/corpus/src/guards.ts";
 interface FixtureCounts {
 	requests: number;
 	retrievals: number;
@@ -550,7 +551,7 @@ interface TwinIdentity {
 	startSeconds?: unknown;
 	checkout?: unknown;
 	mcpPort?: unknown;
-	standinFixture?: { enabled?: unknown; endpoint?: unknown; pid?: unknown; startSeconds?: unknown; cwd?: unknown; script?: unknown };
+	standinFixture?: { enabled?: unknown; endpoint?: unknown; pid?: unknown; startSeconds?: unknown; cwd?: unknown; script?: unknown } | undefined;
 }
 
 /** Process start epoch from /proc: btime plus stat field 22 over the tick rate. */
@@ -632,13 +633,14 @@ function readLocalProc(pid: number): LocalProc | null {
 function loadContext(name: string, runDir: string, scriptCheckout: string): SmokeContext {
 	const stateRaw = readText(join(runDir, "state.json"));
 	if (stateRaw === null) throw new SmokeRefused(`no state.json for instance ${name}: run rehearsal up first`);
-	let state: TwinIdentity | null = null;
+	let parsedState: unknown;
 	try {
-		state = JSON.parse(stateRaw) as TwinIdentity;
+		parsedState = JSON.parse(stateRaw);
 	} catch {
 		throw new SmokeRefused(`state.json for ${name} is unverifiable`);
 	}
-	if (!state || typeof state !== "object") throw new SmokeRefused(`state.json for ${name} is unverifiable`);
+	if (!isRecord(parsedState)) throw new SmokeRefused(`state.json for ${name} is unverifiable`);
+	const state: TwinIdentity = { ...parsedState, standinFixture: isRecord(parsedState.standinFixture) ? parsedState.standinFixture : undefined };
 	const envRaw = readText(join(runDir, "consumer.env"));
 	if (envRaw === null) throw new SmokeRefused(`no consumer.env for instance ${name}: run rehearsal up first`);
 	const record = parseShellExports(envRaw);

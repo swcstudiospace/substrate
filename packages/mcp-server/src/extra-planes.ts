@@ -7,9 +7,10 @@
 import type { Publish } from "./fabric-outbox.ts";
 import { type EmbeddingSyncDeps, type SyncReport, runEmbeddingSync } from "./embedding-sync.ts";
 import { redpandaPublisher } from "./cdc-relay.ts";
+import type { LagSources } from "./fabric/lag.ts";
 import type { PlaneResourceName } from "./fabric/status.ts";
 import { type ClickHousePlane, startClickHousePlane } from "./planes/clickhouse.ts";
-import type { PlaneMode, PlaneSnapshot } from "./planes/plane-kit.ts";
+import type { PlaneCallObserver, PlaneMode, PlaneSnapshot } from "./planes/plane-kit.ts";
 import type { ExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { type QdrantPlane, startQdrantPlane } from "./planes/qdrant.ts";
 import { type RedpandaPlane, startRedpandaPlane } from "./planes/redpanda.ts";
@@ -45,6 +46,8 @@ export interface VectorSyncRuntime {
 export class ExtraPlanes {
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private running = false;
+	/** When a sync round last found nothing left to embed (XFD-32); null until one has. */
+	private vectorFreshAtMs: number | null = null;
 
 	private constructor(
 		readonly qdrant: QdrantPlane | null,
@@ -56,10 +59,10 @@ export class ExtraPlanes {
 	) {}
 
 	/** Starts every plane that is not off and probes it once. Off planes are never constructed. */
-	static async start(settings: ExtraPlaneSettings, options: { fetchImpl?: typeof fetch | undefined; analytics?: AnalyticsSettings | undefined; onDriftAlert?: ((state: DriftState) => void) | undefined } = {}): Promise<ExtraPlanes> {
-		const qdrant = await startQdrantPlane({ mode: settings.qdrant.mode, url: settings.qdrant.url ?? undefined, apiKey: settings.qdrant.apiKey, fetchImpl: options.fetchImpl });
-		const redpanda = await startRedpandaPlane({ mode: settings.redpanda.mode, proxyUrl: settings.redpanda.proxyUrl ?? undefined, fetchImpl: options.fetchImpl });
-		const clickhouse = await startClickHousePlane({ mode: settings.clickhouse.mode, url: settings.clickhouse.url ?? undefined, user: settings.clickhouse.user, password: settings.clickhouse.password, fetchImpl: options.fetchImpl });
+	static async start(settings: ExtraPlaneSettings, options: { fetchImpl?: typeof fetch | undefined; observe?: PlaneCallObserver | undefined; analytics?: AnalyticsSettings | undefined; onDriftAlert?: ((state: DriftState) => void) | undefined } = {}): Promise<ExtraPlanes> {
+		const qdrant = await startQdrantPlane({ observe: options.observe, mode: settings.qdrant.mode, url: settings.qdrant.url ?? undefined, apiKey: settings.qdrant.apiKey, fetchImpl: options.fetchImpl });
+		const redpanda = await startRedpandaPlane({ observe: options.observe, mode: settings.redpanda.mode, proxyUrl: settings.redpanda.proxyUrl ?? undefined, fetchImpl: options.fetchImpl });
+		const clickhouse = await startClickHousePlane({ observe: options.observe, mode: settings.clickhouse.mode, url: settings.clickhouse.url ?? undefined, user: settings.clickhouse.user, password: settings.clickhouse.password, fetchImpl: options.fetchImpl });
 		await Promise.all([qdrant?.probe(), redpanda?.probe(), clickhouse?.probe()]);
 		const analytics = new Analytics(options.analytics ?? ANALYTICS_OFF, redpanda, clickhouse, options.onDriftAlert);
 		analytics.startSink();
@@ -73,6 +76,20 @@ export class ExtraPlanes {
 		if (this.redpanda !== null) out.redpanda = this.redpanda.snapshot();
 		if (this.clickhouse !== null) out.clickhouse = this.clickhouse.snapshot();
 		return out;
+	}
+
+	/**
+	 * One lag reader per plane that is up (XFD-32). `outboxFreshAt` is the relay backlog's reading: Redpanda is fed by the relay, so
+	 * that is its freshness while `SUBSTRATE_CDC_RELAY` is on. Under `shadow` the relay marks a row published although the
+	 * Redpanda publish failed, so after a failed call the backlog proves nothing and the plane has said nothing.
+	 */
+	lagSources(outboxFreshAt: () => Promise<number | null>): LagSources {
+		const { redpanda } = this;
+		return {
+			...(redpanda === null ? {} : { redpanda: async () => (this.settings.cdcRelay && (this.settings.redpanda.mode === "enforce" || redpanda.snapshot().lastCall !== "failed") ? outboxFreshAt() : null) }),
+			...(this.qdrant === null ? {} : { qdrant: async () => this.vectorFreshAtMs }),
+			...(this.clickhouse === null ? {} : { clickhouse: async () => this.analytics.sinkFreshAtMs }),
+		};
 	}
 
 	/** Adds the Redpanda sink behind `primary` when `SUBSTRATE_CDC_RELAY` is on and the plane is up; otherwise returns `primary` untouched. */
@@ -101,6 +118,7 @@ export class ExtraPlanes {
 				return last;
 			}
 			runtime.onReport?.(last);
+			if (last.status === "caught-up") this.vectorFreshAtMs = Date.now();
 			if (last.status !== "synced") break;
 		}
 		return last;

@@ -74,7 +74,7 @@ check_port() {
       ok "port ${port} (${name}) free"
     fi
   else
-    warn "cannot probe ports (no ss/lsof); assuming 5432,4000-4003,6379,8080,8888,9621 free"
+    warn "cannot probe ports (no ss/lsof); assuming 5432,4000-4003,6379,8080,8888 free"
   fi
 }
 check_port timescale 5432
@@ -85,7 +85,6 @@ check_port greptime-pg 4003
 check_port dragonfly 6379
 check_port tei 8080
 check_port hindsight 8888
-check_port lightrag 9621
 
 # --- 4. disk / memory ---------------------------------------------------------
 if command -v df >/dev/null 2>&1; then
@@ -94,7 +93,7 @@ if command -v df >/dev/null 2>&1; then
     if [ "$FREE_KB" -ge 5242880 ]; then
       ok "disk free $(($FREE_KB/1024/1024)) GiB (>= 5 GiB)"
     else
-      warn "disk free $(($FREE_KB/1024)) MiB (< 5 GiB recommended for all six services)"
+      warn "disk free $(($FREE_KB/1024)) MiB (< 5 GiB recommended for all five services)"
     fi
   else
     warn "could not determine free disk space"
@@ -107,7 +106,7 @@ if [ -r /proc/meminfo ]; then
   if [ "$MEM_KB" -ge 4194304 ]; then
     ok "memory $((MEM_KB/1024/1024)) GiB (>= 4 GiB)"
   else
-    warn "memory $((MEM_KB/1024)) MiB (< 4 GiB recommended for all six services)"
+    warn "memory $((MEM_KB/1024)) MiB (< 4 GiB recommended for all five services)"
   fi
 else
   warn "could not determine memory (non-Linux); ensure >= 4 GiB RAM"

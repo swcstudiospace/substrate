@@ -164,6 +164,9 @@ summary is `muse called <tool>`. Actor is `agent`. The budget is 1.5
 seconds in total: the stdin read, git and the POST share it. A 4xx appends a refused line under `stateDir`. Stdout stays empty
 and the process exits 0.
 
+With `SUBSTRATE_CAPTURE_TOOLS` on while projecting, the hooks report a
+`tool.receipt` per call instead of this event ([tool-capture.md](tool-capture.md)).
+
 The projector validates, installs or updates with user scope, then approves.
 `--bundle-only` writes and validates without installing. `--check` compares
 the installed hook, redactor and config and requires `trusted_enabled`. It
@@ -199,6 +202,12 @@ surface `grok-build`. It is older than the Phase 17 source table. The kinds
 it emits are `tool.call`, `prompt`, `note` and `warning`, under the same
 mapping rules in [`docs/event-vocabulary.md`](event-vocabulary.md). Offsets
 live in `grok-offsets.json`. `GROK_SESSIONS_DIR` overrides the log root.
+
+## claude-mem
+
+`packages/collectors/src/claude-mem.ts` forwards the observations and session summaries in a local
+claude-mem database into governed memory through `POST /memory`. It writes no events. Setup, mapping rules and limits
+are in [`docs/claude-mem.md`](claude-mem.md).
 
 ## Git hook
 

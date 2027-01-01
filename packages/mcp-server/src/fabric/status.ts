@@ -17,9 +17,14 @@
  * ok otherwise. A reading nobody has taken yet is not a breach, so a corpus that has not ingested or been evaluated is ok.
  */
 import { sloBreaches } from "@substrate/corpus";
+import type { RegistryView } from "./subjects.ts";
+import type { CloudStoreName } from "../dataplane-router.ts";
 import type { EndpointClass } from "../db-endpoints.ts";
 import type { BridgeBudgetSnapshot } from "../bridge-budget.ts";
+import { hasAnchorGap } from "../loop-anchor-economics.ts";
 import type { NatsMode, NatsSnapshot } from "../planes/nats.ts";
+import { R2_BUDGET_WARN, R2_FREE_CLASS_A, R2_FREE_CLASS_B, type R2Usage } from "../r2.ts";
+import { residencyView } from "./governance.ts";
 import type { PlaneBreakerState, PlaneMode, PlaneSnapshot } from "../planes/plane-kit.ts";
 import {
 	DB_PLANES,
@@ -64,7 +69,7 @@ export function proxyRow(facts: FabricFacts): FabricResourceStatus {
 		};
 	}
 	const direct = classes.includes("direct");
-	const endpointClass: EndpointClass = direct ? "direct" : classes.includes("proxy") ? "proxy" : "loopback";
+	const endpointClass: EndpointClass = direct ? "direct" : classes.includes("cloud-tls") ? "cloud-tls" : classes.includes("proxy") ? "proxy" : "loopback";
 	return {
 		resource: "tailscale-proxy",
 		endpointClass,
@@ -108,7 +113,7 @@ export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 	];
 	const counts: FabricStatus["counts"] = { ok: 0, degraded: 0, unavailable: 0, unconfigured: 0 };
 	for (const row of resources) counts[row.state] += 1;
-	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(facts.planes !== undefined && facts.planes.length > 0 ? { planes: facts.planes } : {}), ...(facts.recallEnhance !== undefined ? { recallEnhance: facts.recallEnhance } : {}), ...(facts.cognition !== undefined ? { cognition: facts.cognition } : {}), ...(facts.analytics !== undefined ? { analytics: facts.analytics } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}) };
+	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(Array.isArray(facts.planes) && facts.planes.length > 0 ? { planes: facts.planes } : {}), ...(facts.cloud !== undefined && facts.cloud.length > 0 ? { cloud: facts.cloud } : {}), ...(facts.recallEnhance !== undefined ? { recallEnhance: facts.recallEnhance } : {}), ...(facts.cognition !== undefined ? { cognition: facts.cognition } : {}), ...(facts.analytics !== undefined ? { analytics: facts.analytics } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}), ...(Array.isArray(facts.showback) ? { showback: facts.showback } : {}), ...(facts.storeEndpoints !== undefined ? { residency: residencyView(facts) } : {}), ...(facts.r2 !== undefined ? { r2: facts.r2 } : {}), ...(facts.anchor !== undefined ? { anchor: anchorRow(facts.anchor, at) } : {}) , ...(facts.lag !== undefined ? { lag: facts.lag } : {}) };
 }
 
 /** The embedding service's row: its class is `TEI_URL`'s, and a configured one carries the model, its source, the dimension and the latency the client saw. */
@@ -196,6 +201,53 @@ export function planeRow(resource: PlaneResourceName, snapshot: PlaneSnapshot | 
 	return { resource, state: planeState(snap), mode: snap.mode, breaker: snap.breaker, source: `${resource}.probe`, checkedAt };
 }
 
+/** Why a hosted store is not serving (XFD-28). Closed, so no error text, host or credential can reach a row. */
+export type CloudReason = "not-probed" | "breaker-open" | "timeout" | "error";
+
+/** What a hosted plane's row reads: the shared plane counters, its endpoint class and why the last call failed. */
+export interface CloudSnapshot extends PlaneSnapshot {
+	endpointClass: EndpointClass;
+	lastFailure: CloudReason | null;
+}
+
+/** A hosted store's row (v1.19 phase 131). `reason` is null only while the state is `ok`. */
+export interface CloudStatusRow {
+	resource: CloudStoreName;
+	endpointClass: EndpointClass;
+	state: "unknown" | "ok" | "degraded";
+	mode: PlaneMode;
+	reason: CloudReason | null;
+	source: `${CloudStoreName}.probe`;
+	checkedAt: string;
+}
+
+/** `unknown` until a probe answered; any fault is `degraded`, never `unavailable`, because the local store is serving. Pure. */
+export function cloudState(snapshot: CloudSnapshot): CloudStatusRow["state"] {
+	const state = planeState(snapshot);
+	return state === "unknown" || state === "ok" ? state : "degraded";
+}
+
+export function cloudRow(resource: CloudStoreName, snapshot: CloudSnapshot, checkedAt: string): CloudStatusRow {
+	const state = cloudState(snapshot);
+	const reason = state === "ok" ? null : state === "unknown" ? "not-probed" : snapshot.breaker === "open" ? "breaker-open" : (snapshot.lastFailure ?? "error");
+	return { resource, endpointClass: snapshot.endpointClass, state, mode: snapshot.mode, reason, source: `${resource}.probe`, checkedAt };
+}
+
+/**
+ * The row for a hosted Dragonfly, which is the cache itself (`DRAGONFLY_URL`) and so has no plane of its own.
+ * Its probe is the cache gate's: a null breaker means no command has run through the gate yet, so the row reads
+ * unknown/not-probed rather than ok on the cache's `connected` flag alone (F-2). Pure.
+ */
+export function cloudCacheRow(cache: { mode: "off" | "on" | "degraded"; connected: boolean }, breaker: PlaneBreakerState | null, checkedAt: string): CloudStatusRow {
+	const failed = cache.mode !== "off" && (cache.mode === "degraded" || (breaker !== null && breaker !== "closed"));
+	const probed = breaker !== null;
+	return cloudRow(
+		"dragonfly-cloud",
+		{ mode: cache.mode === "off" ? "off" : "enforce", probe: failed ? "failed" : probed && cache.connected ? "ok" : null, lastCall: failed ? "failed" : null, breaker: breaker ?? "closed", succeeded: probed && !failed ? 1 : 0, failed: failed ? 1 : 0, skipped: 0, endpointClass: "cloud-tls", lastFailure: failed ? "error" : null },
+		checkedAt,
+	);
+}
+
 /** The NATS row's state: `unknown` until a probe has answered, so the row is never `ok` on a guess. */
 export type NatsRowState = "unknown" | FabricState;
 
@@ -207,6 +259,8 @@ export interface NatsStatusRow {
 	breaker: NatsSnapshot["breaker"];
 	source: "nats.probe";
 	checkedAt: string;
+	/** XFD-10: where the subject registry comes from; present only when a snapshot file is configured. */
+	registry?: Pick<RegistryView, "source" | "version" | "fallback">;
 }
 
 /**
@@ -224,8 +278,14 @@ export function natsState(snapshot: NatsSnapshot): NatsRowState {
 }
 
 /** The NATS row for a plane snapshot. Pure. */
-export function natsRow(snapshot: NatsSnapshot, checkedAt: string): NatsStatusRow {
-	return { resource: "nats", state: natsState(snapshot), mode: snapshot.mode, breaker: snapshot.breaker, source: "nats.probe", checkedAt };
+export function natsRow(snapshot: NatsSnapshot, checkedAt: string, registry: RegistryView | null = null): NatsStatusRow {
+	const state = natsState(snapshot);
+	const row: NatsStatusRow = { resource: "nats", state, mode: snapshot.mode, breaker: snapshot.breaker, source: "nats.probe", checkedAt };
+	if (registry === null) return row;
+	// A snapshot that is stale or unreachable leaves the static registry in force; the row says so rather than reading ok
+	// (the cache's view is degraded on every fallback, a stale snapshot included).
+	// That applies also when the NATS state is unknown (off or not yet probed) with a configured registry file: a consumer alerting on `state` alone must see degraded, not unknown hiding the stale snapshot in the nested field. Already-degraded/unavailable rows keep their (worse or equal) state.
+	return { ...row, state: registry.status === "degraded" && (state === "ok" || state === "unknown") ? "degraded" : state, registry: { source: registry.source, version: registry.version, fallback: registry.fallback } };
 }
 
 /**
@@ -282,6 +342,44 @@ export function archiveRow(input: { read: ArchiveRead | "failed" | null }, check
 	const ageMs = Date.parse(checkedAt) - Date.parse(input.read.verifiedAt);
 	if (!Number.isFinite(ageMs)) return unknown;
 	return { ...base, state: "ok", lastVerifiedPeriod: input.read.period, ageS: Math.max(0, Math.round(ageMs / 1000)) };
+}
+/** The R2 operation row (XFD-19). Counts and limits only: no bucket, account, endpoint or key. */
+export interface R2StatusRow {
+	resource: "r2";
+	/** `degraded` once either class reached {@link R2_BUDGET_WARN} of the free monthly allowance. Report only: nothing is throttled. */
+	state: "ok" | "degraded" | "unconfigured";
+	classA: number;
+	classB: number;
+	classALimit: number;
+	classBLimit: number;
+	since: string | null;
+	source: "r2.counters";
+	checkedAt: string;
+}
+/** The R2 row: unconfigured with no R2 endpoint, else judged by the larger share of the two allowances. Pure. */
+export function r2Row(usage: R2Usage | null, checkedAt: string): R2StatusRow {
+	const { classA, classB, since } = usage ?? { classA: 0, classB: 0, since: null };
+	const share = Math.max(classA / R2_FREE_CLASS_A, classB / R2_FREE_CLASS_B);
+	return { resource: "r2", state: usage === null ? "unconfigured" : share >= R2_BUDGET_WARN ? "degraded" : "ok", classA, classB, classALimit: R2_FREE_CLASS_A, classBLimit: R2_FREE_CLASS_B, since, source: "r2.counters", checkedAt };
+}
+/** The devnet anchor row (XFD-67). Counts only: no root, signature or endpoint. */
+export interface AnchorStatusRow {
+	resource: "anchor";
+	state: NatsRowState;
+	/** Whole hours from the newest anchored hour to the current one; 1 is the steady state; null when nothing was ever anchored. */
+	gapHours: number | null;
+	/** The gathered newest anchored hour, when the coverage read supplied it; the gap dedupe key is derived from it. */
+	newestAnchoredHour?: string | null;
+	/** Eligible hours with events and no anchor, inside the coverage lookback. */
+	uncoveredHours: number;
+	more: boolean;
+	source: "anchors";
+	checkedAt: string;
+}
+/** The anchor row: unknown when no hour was ever anchored, degraded when the newest anchor is more than two hours old, else ok. Pure. */
+export function anchorRow(reading: { lagHours: number | null; uncovered: number; more: boolean; newestAnchoredHour?: string | null }, checkedAt: string): AnchorStatusRow {
+	const state = reading.lagHours === null ? "unknown" : hasAnchorGap(reading.lagHours) ? "degraded" : "ok";
+	return { resource: "anchor", state, gapHours: reading.lagHours, ...(reading.newestAnchoredHour !== undefined ? { newestAnchoredHour: reading.newestAnchoredHour } : {}), uncoveredHours: reading.uncovered, more: reading.more, source: "anchors", checkedAt };
 }
 export function outboxRow(input: { enabled: boolean; read: OutboxRead | null }, checkedAt: string): OutboxStatusRow {
 	const base = { resource: "outbox", source: "fabric_outbox", checkedAt } as const;

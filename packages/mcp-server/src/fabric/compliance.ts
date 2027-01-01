@@ -65,7 +65,7 @@ function endpointsPrivateCheck(facts: FabricFacts): FabricCheck {
 	if (direct.length > 0) {
 		return { id, status: "FAIL", evidence: `direct endpoint(s) under policy ${facts.endpointPolicy}: ${direct.join(", ")}` };
 	}
-	return { id, status: "PASS", evidence: `${planes.length} configured endpoint(s), all loopback or proxy` };
+	return { id, status: "PASS", evidence: `${planes.length} configured endpoint(s), all loopback${planes.some((plane) => facts.endpoints[plane] === "cloud-tls") ? ", cloud-tls" : ""} or proxy` };
 }
 
 /**
@@ -290,8 +290,8 @@ function databendEndpointCheck(facts: FabricFacts): FabricCheck {
 	const id = "databend-endpoint-private";
 	const endpointClass = facts.databend.endpointClass;
 	if (endpointClass === null) return { id, status: "NOT_APPLICABLE", evidence: "Databend is not configured" };
-	if (endpointClass === "direct") {
-		return { id, status: "FAIL", evidence: `direct endpoint under policy ${facts.endpointPolicy}: databend is neither loopback nor in the proxy allow list` };
+	if (endpointClass === "direct" || endpointClass === "cloud-tls") {
+		return { id, status: "FAIL", evidence: `${endpointClass} endpoint under policy ${facts.endpointPolicy}: databend is neither loopback nor in the proxy allow list` };
 	}
 	return { id, status: "PASS", evidence: `databend endpoint is ${endpointClass}` };
 }

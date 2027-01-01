@@ -2,8 +2,15 @@
 
 Every event source v1.3 adds maps onto the existing 12 `EVENT_KINDS` and onto
 `SURFACES` — which gains the reviewed `zcode` agent surface (after
-`rivet-agentos`) and exactly one reviewed system surface, `substrate`, for
-host jobs — instead of inventing kinds. This document is the reviewed mapping;
+`rivet-agentos`), the `duet` agent surface (Claude Duet, see
+[duet-surface.md](duet-surface.md)), the reviewed system surface `corpus`
+for the corpus pipeline (see [corpus-surface.md](corpus-surface.md)) and
+exactly one reviewed system surface, `substrate`, for host jobs, and the
+reviewed `muse-agent` agent surface for Muse's F2 agent-authored steering
+(see [muse-agent-surface.md](muse-agent-surface.md)) and the reserved
+`anonymous` surface of an untokened live-steering caller
+([ADR 0036](adr/0036-anonymous-live-steering.md)) — instead
+of inventing kinds. This document is the reviewed mapping;
 `packages/mcp-server/src/event-sources.ts` encodes the same mapping as the
 typed `EVENT_SOURCES` table, and `event-sources.test.ts` asserts the two name
 the same sources, kinds and actions, so they cannot drift. Later phases
@@ -15,15 +22,22 @@ These apply to every source:
 
 - **Closed vocabulary, both enums.** No kind is added; the only surfaces added since v1.2
   are `zcode` (reviewed agent surface after `rivet-agentos`, v1.10 phase 87),
-  `substrate` (host jobs, operator decision 2026-10-08) and the 15 reviewed swarm
+  `duet` (reviewed agent surface after the swarm block),
+  `corpus` (reviewed system surface for the corpus pipeline, owner ruling
+  2026-12-25), `substrate` (host jobs, operator decision 2026-10-08),
+  `muse-agent` (reviewed agent surface for Muse's F2 agent authorship, owner
+  commission 2026-12-29), `anonymous` (an agent with no token, admitted to live
+  steering only; it has no token and is never an operator, ADR 0036), the guest
+  seats `guest-01` … `guest-16` after it (see [guest-tenants.md](guest-tenants.md))
+  and the 15 reviewed swarm
   surfaces `swarm-a16-cloud` … `swarm-a30-custody` (`REVIEWED_SURFACE_ADDITIONS` in
   `scripts/phase-close-check.ts`). `normalizeEvent`
   keeps refusing anything else. A source with no fitting surface is not
   emitted under a wrong one: it is dropped and counted by its emitter.
 - **Host jobs emit as `substrate`.** The hourly anchor, the skills sync, the
-  dispatcher and any other non-agent host job emit under surface `substrate`,
+  dispatcher, the session provider and any other non-agent host job emit under surface `substrate`,
   with `payload.runtime` naming the job (`anchor`, `skills-sync`,
-  `dispatcher`, …). A `substrate` token is bound to its surface exactly like a
+  `dispatcher`, `session-provider`, …). A `substrate` token is bound to its surface exactly like a
   swarm token. `attributedSurface` refuses it naming any other surface.
 - **`payload.action` is the discriminator** for events a component records
   about itself, following the existing use (`action: "expired"` on the reap
@@ -41,7 +55,10 @@ These apply to every source:
   `session.rollback.refused`, `session.rollback.forget_batch`, `memory.forget` and `docs.corpus.root` by their action alone, and the event carries no proof of its writer, so both
   doors refuse them with a `reserved-action` error (nothing written) unless the caller is an operator emitting as its own surface; the server's own emits do not
   pass those doors (`RESERVED_NOTE_ACTIONS` in `packages/mcp-server/src/reserved-actions.ts` is the one list). `docs.canary` is the one host-job action in it: the docs canary's
-  report feeds the recall gauge and the `corpus` fabric row, so only the `substrate` token acting as itself may write it, and an operator's token is refused too.
+  report feeds the recall gauge and the `corpus` fabric row, so only the `substrate` token acting as itself may write it, and an operator's token is refused too. The data plane's own `court.ruled`, `loops.checkpoint.segment` and `loops.dependency.notice` notes are reserved the same way.
+- **`consistency.finding`** (v1.19 phase 132) is a `warning` from the operator-run consistency checks and the daily cross-layer reconcile, stored
+  only with `SUBSTRATE_CONSISTENCY_EVENTS=on`. Its payload names `check`, `plane`, `code`, `count` and at most 20 `ids` or `hashes`, never text. No reader
+  treats it as authoritative, so it is not reserved. See [cross-resource-consistency.md](runbooks/cross-resource-consistency.md#events).
 - **`payload.runtime` names a non-agent producer** acting for an agent or for
   the host (`herdr`, `agentos`, `anchor`, `dispatcher`, `skills-sync`,
   `doctor` — the runtime doctor, uplift-3 N1, one `warning` per drift class
@@ -187,6 +204,10 @@ These apply to every source:
 | `railway.monitor` | 45 | — | — | — | — | — | no |
 | `railway.scale_suggest` | 45 | — | — | — | — | — | no |
 | `railway.cost` | 45 | — | — | — | — | — | no |
+| `session-provider.dispatched` | 129 | `note` | `substrate` | `dispatch` | `session-provider` | — | no |
+| `session-provider.claimed` | 129 | `note` | `substrate` | `claim` | `session-provider` | — | no |
+| `session-provider.completed` | 129 | `note` | `substrate` | `complete` | `session-provider` | — | no |
+| `session-provider.failed` | 129 | `warning` | `substrate` | `fail, cancel` | `session-provider` | — | no |
 
 <!-- event-sources:end -->
 
@@ -515,6 +536,26 @@ only the bus's own server-side emits write them (through the `htil_ask`
 `htil_questions` table in the index (migration step 58) is the queue's
 truth; these events are its routing mirror. The read surface is the
 `htil_queue` MCP tool.
+
+## Delta rooms (v1.20, behind `SUBSTRATE_DELTA_ROOMS`)
+
+All four are reserved (`RESERVED_NOTE_ACTIONS`): only the service writes them for an agent. See [delta-rooms.md](delta-rooms.md).
+
+- `room.post` (kind `note`): a message accepted for sending, under the sender's surface. Payload: `action`, `to`, and the redacted `text`, or `withheld` for a task whose `graph:<id>` scope is registered.
+- `room.post_failed` (kind `note`): that message was not delivered. Payload: `action`, `to`, `reason`.
+- `room.wake` (kind `note`): notices queued for a post's recipients. Payload: `action`, `to`, `sessions`, `directive_ids` and, when some were not queued, `refused`.
+- `room.message` (kind `note`): one message a read took from a thread, once, on the chain `room-msg:<thread id>`. Payload: `action`, `graph_id`, `thread_id`, `message_id`, `from`, `to`, `sent_at`. Nothing of the text.
+- `room.watch` (kind `note`): a thread the watch bridge holds, on the chain `room-watch`. Payload: `action`, `graph_id`, `thread_id`, `to` (a surface, or null for the room).
+- `room.watched` (kind `note`): a message the watch bridge has noticed, or had in its baseline, on the chain `room-watch:<thread id>`. Payload: `action`, `thread_id`, `message_id` (null once the baseline is complete).
+
+## Huddles (v1.20, behind `SUBSTRATE_HUDDLE`)
+
+All four are reserved. They are service notes on the chain `huddle:<graph_id>` and hold no words. See [delta-rooms.md](delta-rooms.md#huddles).
+
+- `huddle.opened` (kind `note`): `huddle_id`, `graph_id`, `opened_by`, `participants`, `opened_at`, `deadline_at`, `max_turns`, `room_thread` (the room's Delta thread id; absent when Delta could not say).
+- `huddle.turn` (kind `note`): `huddle_id`, `turn`, `by`.
+- `huddle.held` (kind `note`): `huddle_id`, `reason` (`deadline` or `turn-limit`).
+- `huddle.closed` (kind `note`): `huddle_id`, `closed_by`, `closed_at`.
 
 ## Agent message receipts (Substrate 40 F11, SPE-51524)
 

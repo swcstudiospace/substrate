@@ -16,7 +16,7 @@ name: CI
 # them on PATH first) in RUNNER_TEMP, on 127.0.0.1 and a port picked free per job, so parallel jobs
 # on one runner never clash. It exports SUBSTRATE_TEST_PG_URL.
 #
-# The third job, `boot-gate`, is report-only and opt-in twice over: it needs CI_ENABLED and its own
+# The `boot-gate` job is report-only and opt-in twice over: it needs CI_ENABLED and its own
 # repository variable BOOT_GATE. Its rehearsal harness starts Docker containers, so keep
 # BOOT_GATE unset until the harness has a native-process store backend.
 on:
@@ -35,14 +35,67 @@ permissions:
   contents: read
 
 jobs:
+  python-quality:
+    name: Python lint and types
+    if: vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (pinned release, checksum-verified)
+        uses: ./.github/actions/install-uv
+
+      - name: Ruff
+        run: uvx ruff@0.17.8 check packages/miner packages/dispatcher infra/vps/embed-standby
+
+      # Targets and strictness come from the root pyproject.toml.
+      - name: Mypy
+        run: uvx --with httpx==0.28.1 --with pytest mypy@1.18.2
+
+  secret-scan:
+    name: Secret scan (new commits)
+    # Scans only the commits a pull request or push brings in, with the rules in .gitleaks.toml.
+    if: vars.CI_ENABLED == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks (pinned release, checksum-verified)
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 180 -o "$RUNNER_TEMP/gitleaks.tar.gz" "$url"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar xz -C "$RUNNER_TEMP" -f "$RUNNER_TEMP/gitleaks.tar.gz" gitleaks
+
+      - name: Scan the new commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          # A push with no usable "before" (new branch, rewritten history) scans everything reachable from the head.
+          range="$HEAD_SHA"
+          if git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then range="$BASE_SHA..$HEAD_SHA"; fi
+          "$RUNNER_TEMP/gitleaks" git --redact --log-opts="$range" .
+
   verify:
     name: Typecheck, lint, tests and repo locks
     if: vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - name: Check out the repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # `bun run check:phase-close` diffs the vocabulary against a baseline commit, so
           # it needs history, not a one-commit clone.
@@ -55,12 +108,12 @@ jobs:
         uses: ./.github/actions/scratch-postgres
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.0"
 
       - name: Cache Bun's package cache
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
@@ -71,6 +124,9 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Typecheck
+        # The program outgrew Node's default 4 GB heap; `scripts/verify.ts` sets the same limit.
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: bunx tsc --noEmit
 
       - name: Lint (Biome)
@@ -79,11 +135,18 @@ jobs:
       - name: Tests
         run: bun test
 
+      # Its own lockfile and runner: the tests need SpacetimeDB's in-memory test host, which `bun test` cannot load.
+      - name: SpacetimeDB control-plane module (install, typecheck, reducer and access tests)
+        run: bun run --cwd infra/spacetime-control-plane verify
+
+      - name: SpacetimeDB live board module (install, typecheck, reducer tests)
+        run: bun run --cwd infra/spacetime-live-board verify
+
       - name: Install uv (pinned release, checksum-verified)
         uses: ./.github/actions/install-uv
 
-      - name: Python suites (miner, dispatcher)
-        run: uv run --no-project --with httpx==0.28.1 --with pytest==9.1.1 python -m pytest packages/miner/tests packages/dispatcher/tests
+      - name: Python suites (miner, dispatcher, embed standby bridge)
+        run: uv run --no-project --with httpx==0.28.1 --with pytest==9.1.1 python -m pytest packages/miner/tests packages/dispatcher/tests infra/vps/embed-standby
 
       - name: Repo locks (event vocabulary, store lock, audit policy)
         run: bun run check:phase-close
@@ -99,16 +162,16 @@ jobs:
     # Advisories appear without any change here, so this never gates a pull request. It runs
     # on main, on demand and weekly; a red run is the signal to upgrade.
     if: vars.CI_ENABLED == 'true' && github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - name: Check out the repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.0"
 
@@ -128,8 +191,37 @@ jobs:
     # does not run on the weekly schedule. No `services:` block: the harness owns its own stores.
     if: vars.CI_ENABLED == 'true' && vars.BOOT_GATE == 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     continue-on-error: true
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.0"
+
+      - name: Install dependencies (the harness refuses a checkout without node_modules)
+        run: bun install --frozen-lockfile
+
+      - name: Boot the commit against scratch stores and prove it
+        run: bun run gate:boot
+
+  live-stores:
+    name: Continuum SQL and subjects on live stores
+    # The unit suites run the continuum ledger and flow against fakes, so this job runs the same SQL and subjects against a
+    # throwaway Databend (the digest production pins) and NATS with JetStream. Both are removed when the job ends.
+    if: vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    env:
+      SUBSTRATE_TEST_DATABEND_URL: http://127.0.0.1:38000
+      SUBSTRATE_TEST_DATABEND_USER: ci
+      SUBSTRATE_TEST_DATABEND_PASSWORD: ci-scratch
+      SUBSTRATE_TEST_NATS_URL: nats://127.0.0.1:34222
     steps:
       - name: Check out the repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -141,8 +233,27 @@ jobs:
         with:
           bun-version: "1.4.0"
 
-      - name: Install dependencies (the harness refuses a checkout without node_modules)
+      - name: Install dependencies (lockfile must be current)
         run: bun install --frozen-lockfile
 
-      - name: Boot the commit against scratch stores and prove it
-        run: bun run gate:boot
+      - name: Start a scratch Databend and NATS
+        run: |
+          docker run -d --name ci-databend-$GITHUB_RUN_ID -p 127.0.0.1:38000:8000 \
+            -e QUERY_DEFAULT_USER="$SUBSTRATE_TEST_DATABEND_USER" -e QUERY_DEFAULT_PASSWORD="$SUBSTRATE_TEST_DATABEND_PASSWORD" \
+            datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8
+          docker run -d --name ci-nats-$GITHUB_RUN_ID -p 127.0.0.1:34222:4222 \
+            nats@sha256:e4bf19f15fd3218814a4e3c9e0064e1334bd8aa20d5984b9f1a0afd084f8cc00 -js
+          for _ in $(seq 1 60); do
+            curl -fsS -u "$SUBSTRATE_TEST_DATABEND_USER:$SUBSTRATE_TEST_DATABEND_PASSWORD" -H 'content-type: application/json' \
+              -d '{"sql":"SELECT 1"}' "$SUBSTRATE_TEST_DATABEND_URL/v1/query/" | grep -q '"state":"Succeeded"' && exit 0
+            sleep 2
+          done
+          docker logs ci-databend-$GITHUB_RUN_ID
+          exit 1
+
+      - name: Continuum live tests
+        run: bun test packages/mcp-server/src/gpc/live.test.ts
+
+      - name: Remove the scratch stores
+        if: always()
+        run: docker rm -f -v ci-databend-$GITHUB_RUN_ID ci-nats-$GITHUB_RUN_ID

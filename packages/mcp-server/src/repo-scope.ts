@@ -225,6 +225,22 @@ export function locateRepoPath(scope: RepoScope, path: string): { repo: string; 
 	return best;
 }
 
+/**
+ * Whether `surface` is granted every registered repository: the first gate of the corpus status (FR-22), run before the manifest
+ * is read. Passing it is not enough on its own; the status is still refused when it counts a repository outside the grant, since
+ * the manifest can hold repositories the registry does not name. Anonymous callers hold no grants. Scoping off grants everything.
+ * A named surface with no grants entry is not granted, even when the registry is empty; a surface with a grants entry is granted
+ * every repository of an empty registry.
+ */
+export function isGrantedAllRepos(scope: RepoScope, surface: Surface | null): boolean {
+	if (!scope.enforced) return true;
+	if (surface === null) return false;
+	const grants = scope.grants.get(surface);
+	if (grants === undefined) return false;
+	for (const repo of scope.registry.keys()) if (!grants.has(repo)) return false;
+	return true;
+}
+
 /** Whether `surface` holds a grant for the canonical `repo`. Anonymous callers hold none. Scoping off grants everything. */
 export function isGranted(scope: RepoScope, surface: Surface | null, repo: string): boolean {
 	if (!scope.enforced) return true;

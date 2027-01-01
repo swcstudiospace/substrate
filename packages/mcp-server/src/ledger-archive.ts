@@ -40,11 +40,11 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { HOUR_MS, hourIso, hourStart, merkleRootHex } from "@substrate/ledger";
 import { z } from "zod";
-import { eventHash } from "./event.ts";
+import { hashRecord } from "./event.ts";
 import { redact } from "./redact.ts";
 import type { AnchorCoverage, ExportCursor, ExportPage, ExportWindowQuery } from "./greptime.ts";
 import { ARCHIVE_NOTE_PREFIX, INGEST_LAG_MS } from "./greptime.ts";
-import { rowToEvent } from "./service.ts";
+import { rowToEvent } from "./service/event-query.ts";
 import type { EventInput, SubstrateEvent } from "./types.ts";
 
 const DAY_MS = 24 * HOUR_MS;
@@ -666,9 +666,9 @@ export function verifyArchive(dir: string, day: string): VerifyReport {
 			return;
 		}
 		const { hash, ...rest } = line.data;
-		// The line was written from a `SubstrateEvent` and `eventHash` canonicalises
+		// The line was written from a `SubstrateEvent` and the hash canonicalises
 		// keys, so the parsed object minus `hash` is the shape that was hashed.
-		const recomputed = eventHash(rest as unknown as Omit<SubstrateEvent, "hash">);
+		const recomputed = hashRecord(rest);
 		if (recomputed !== hash) mismatches.push({ kind: "hash", event: line.data.id, detail: `hash ${hash} does not match contents (${recomputed})` });
 		if (hashes.has(line.data.id)) mismatches.push({ kind: "chain", event: line.data.id, detail: "event id appears twice" });
 		hashes.set(line.data.id, hash);
@@ -835,9 +835,18 @@ export interface PendingNote {
 	firstAttemptAt: string;
 }
 
+/** A marker's note was written from an `EventInput`; only the three fields every event has are checked, and the object is kept as read. */
+function isMarkerNote(value: unknown): value is EventInput {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+	return "surface" in value && typeof value.surface === "string" && "kind" in value && typeof value.kind === "string" && "summary" in value && typeof value.summary === "string";
+}
+
+/** The `note` field of a pending-note marker, shared by the ledger and index archives. */
+export const MarkerNoteSchema = z.custom<EventInput>(isMarkerNote);
+
 const PendingNoteSchema = z.object({
 	day: z.string(),
-	note: z.looseObject({ surface: z.string(), kind: z.string(), summary: z.string() }),
+	note: MarkerNoteSchema,
 	attempts: z.number(),
 	lastError: z.string().nullable(),
 	firstAttemptAt: z.string(),
@@ -931,8 +940,7 @@ export function readPendingNote(dir: string, day: string): PendingNote | null {
 	if (!existsSync(path)) return null;
 	try {
 		const parsed = PendingNoteSchema.safeParse(JSON.parse(readFileSync(path, "utf8")));
-		// The marker was written from an `EventInput`; the schema checks the three fields every event has.
-		return parsed.success ? { ...parsed.data, note: parsed.data.note as unknown as EventInput } : null;
+		return parsed.success ? parsed.data : null;
 	} catch {
 		return null;
 	}
@@ -982,6 +990,7 @@ export class LedgerUsageError extends Error {}
 
 export type LedgerCommand =
 	| { command: "coverage"; json: boolean }
+	| { command: "hour-leaves"; hour: string }
 	| { command: "archive"; until?: string | undefined; out?: string | undefined; pageSize?: number | undefined; json: boolean }
 	| { command: "verify-archive"; dir: string; day?: string | undefined; json: boolean }
 	| { command: "export-period"; day: string; json: boolean }
@@ -989,6 +998,7 @@ export type LedgerCommand =
 
 export const LEDGER_USAGE =
 	"usage: ledger-run.ts coverage [--json]\n" +
+	"       ledger-run.ts hour-leaves <YYYY-MM-DDTHH:00:00Z>\n" +
 	"       ledger-run.ts archive [--until YYYY-MM-DD] [--out DIR] [--page-size N] [--json]\n" +
 	"       ledger-run.ts verify-archive <dir> [--day YYYY-MM-DD] [--json]\n" +
 	"       ledger-run.ts export-period <YYYY-MM-DD> [--json]\n" +
@@ -996,6 +1006,7 @@ export const LEDGER_USAGE =
 	"  --until defaults to yesterday (UTC); --out to SUBSTRATE_LEDGER_ARCHIVE_DIR.\n" +
 	"  export-period and verify-period take one UTC day (a period); both need SUBSTRATE_LEDGER_ARCHIVE_BUCKET.\n" +
 	"  verify-period re-verifies the archive alone; the live comparison runs in the TTL gate, not here.\n" +
+	"  hour-leaves prints one hour's member event hashes and their RFC 6962 root as JSON: what its anchor commits to.\n" +
 	"  coverage exits 2 above SUBSTRATE_LEDGER_MAX_UNCOVERED_HOURS; verify-archive exits 2 on any mismatch.\n";
 
 /**
@@ -1045,6 +1056,16 @@ export function parseLedgerArgs(argv: readonly string[]): LedgerCommand {
 			known(["json"]);
 			if (positional.length > 0) throw new LedgerUsageError(`unexpected argument ${positional[0]}`);
 			return { command, json };
+		case "hour-leaves": {
+			known([]);
+			const hour = positional[0] ?? "";
+			const at = Date.parse(hour);
+			// Date.parse rolls 31 February into March, so the parsed hour must read back as given.
+			if (positional.length !== 1 || !/^\d{4}-\d{2}-\d{2}T\d{2}:00(:00(\.000)?)?Z$/.test(hour) || Number.isNaN(at) || !new Date(at).toISOString().startsWith(hour.slice(0, 13))) {
+				throw new LedgerUsageError("hour-leaves needs one UTC hour start (YYYY-MM-DDTHH:00:00Z)");
+			}
+			return { command, hour: new Date(at).toISOString() };
+		}
 		case "archive": {
 			known(["json", "until", "out", "page-size"]);
 			if (positional.length > 0) throw new LedgerUsageError(`unexpected argument ${positional[0]}`);

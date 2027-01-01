@@ -14,12 +14,21 @@ import type { GreptimeClient } from "./greptime.ts";
 import { loadCursor } from "./planes/doc-refresh.ts";
 import { Substrate } from "./service.ts";
 
-const ROW = { kind: "file.edit", ingested_at: 10, doc: "docs/runbook.md", repo: "substrate" };
+const ROW = { id: "evt-runbook", ts: 10, kind: "file.edit", ingested_at: 10, doc: "docs/runbook.md", repo: "substrate" };
 
 function greptimeReturning(rows: Array<Record<string, unknown>>): GreptimeClient {
+	// A stub ledger, not rows-for-any-statement: the poll reads `event_ingest`
+	// for its window and anti-join before it fetches `agent_events` rows.
+	const query = async (sql: string) => {
+		if (sql.includes('"event_ingest"')) {
+			if (sql.includes('"event_id" IN')) return [];
+			return rows.map((r) => ({ event_id: r["id"], ingested_at: r["ingested_at"], event_ts: r["ts"] }));
+		}
+		return rows;
+	};
 	return {
-		sql: async () => rows,
-		docRefreshQuery: () => async () => rows,
+		sql: query,
+		docRefreshQuery: () => query,
 	} as unknown as GreptimeClient;
 }
 

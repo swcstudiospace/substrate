@@ -26,6 +26,12 @@ hashes live in the index table `planning_page_hashes` when `SUBSTRATE_PLANNING_H
 re-ingests nothing unchanged. With the flag off (`SUBSTRATE_PLANNING_HASH_STORE` set to a value other than `on`), they are kept in memory only and every restart re-ingests every
 planning page. They are not in the corpus manifest (`corpus_documents`).
 
+One pass sends at most 192 pages. Each pending page goes through the ingest gates before it is batched: a page they refuse (a
+secret finding, a path outside the ingest roots, an oversize page) is set aside until its content changes, so it never holds
+back the pages behind it. A page the plane failed stays pending and goes behind the pages that failed less often. The pass log
+counts what was refused by reason, without naming pages or content. Both memories live in the process, so a restart gates and
+tries again.
+
 Only the sweep and the reconcile go to the network (they fetch the mirrors, below). A sync that a watch event or a hint
 starts reads the mirror as it is.
 
@@ -153,7 +159,7 @@ to the nearest bound. `<state>` is `$XDG_STATE_HOME/substrate` when `XDG_STATE_H
 | `SUBSTRATE_CORPUS_WATCH_MAX` | 2000 | 10 to 20000 | most directories watched; the rest are left to the sweep |
 | `SUBSTRATE_CORPUS_SWEEP_S` | 900 | 30 to 86400 | seconds between sweeps (`--sweep-s` overrides it and must be in range) |
 
-The roots are `--root` (repeatable), else `SUBSTRATE_CORPUS_ROOTS` (colon-separated), else `/root/src/repos`; the tier and
+The roots are `--root` (repeatable), else `SUBSTRATE_CORPUS_ROOTS` (colon-separated), else `~/src/repos` (the running user home); the tier and
 size limits are `--tier` and `--max-bytes`, as for `scan`. The hook and the watcher must see the same spool: set
 `SUBSTRATE_CORPUS_SPOOL` in both environments or in neither.
 

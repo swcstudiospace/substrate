@@ -1,0 +1,14 @@
+slice_name: Warehouse sync lag by table
+viz_type: table
+params:
+  viz_type: table
+  query_mode: raw
+  all_columns:
+    - table_name
+    - rows
+    - newest_ingested_at
+    - lag_hours
+  row_limit: 100
+uuid: "9bea9671-093a-51a6-b908-30388b6d182e"
+dataset_uuid: "82930d6c-3022-5fb5-be19-10f6ceacb015"
+version: "1.0.0"

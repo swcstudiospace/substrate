@@ -9,7 +9,8 @@
  * Wire: `POST {url}/v1/query/` with `{ sql }` and Basic auth (`DATABEND_USER`/`DATABEND_PASSWORD`, by env
  * name only; the password rides only in the Authorization header). A success answers
  * `{ state: "Succeeded", schema: [{ name, type }], data: [[...]], error: null }`; rows are rebuilt by
- * zipping `schema` names over `data` cells.
+ * zipping `schema` names over `data` cells. A page after the first that fails, is stateless, or is
+ * truncated throws instead of being returned as a partial result.
  *
  * Error classification is by HTTP status: 401/403 is `auth`, 5xx is `unavailable`, anything else non-2xx is
  * `bad-response`; a thrown fetch is `timeout` when it is an abort/timeout and `unavailable` otherwise, and an
@@ -37,15 +38,19 @@ export interface DatabendRow {
 }
 
 /** The warehouse tables of the ADR 0016 contract, in coverage-report order. */
-export const WH_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead", "wh_sync_dlq", "wh_anda_salience", "wh_anda_formation_queue", "wh_anda_fsm_transitions", "wh_anda_fsm_snapshots", "wh_anda_settlements", "wh_hindsight_bank_stats"] as const;
+export const WH_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead", "wh_sync_dlq", "wh_anda_salience", "wh_anda_formation_queue", "wh_anda_fsm_transitions", "wh_anda_fsm_snapshots", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_tool_call_receipts"] as const;
 
 /**
  * The warehouse views of the ADR 0016 contract, in coverage-report order. Views carry no
  * `ingested_at` of their own, so coverage counts rows only (newest stays null) and a view
  * that cannot be counted fails soft to 0 rather than failing the tables' reading.
  */
-export const WH_VIEWS = ["wh_v_memory_recent", "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources", "wh_v_anda_sessions", "wh_v_anda_decisions_daily", "wh_v_swarm_handoffs", "wh_v_sync_dlq_trend", "wh_v_graph_progress", "wh_v_resource_stale", "wh_v_corpus_lag", "wh_v_anchor_trend", "wh_v_handoff_formation", "wh_v_anda_settlement_lag", "wh_v_anda_nexus_trend", "wh_v_anda_recall_perf", "wh_v_contradictions", "wh_v_memory_clusters", "wh_v_memory_health"] as const;
+export const WH_VIEWS = ["wh_v_memory_recent", "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources", "wh_v_anda_sessions", "wh_v_anda_decisions_daily", "wh_v_swarm_handoffs", "wh_v_sync_dlq_trend", "wh_v_graph_progress", "wh_v_resource_stale", "wh_v_corpus_lag", "wh_v_anchor_trend", "wh_v_handoff_formation", "wh_v_anda_settlement_lag", "wh_v_anda_nexus_trend", "wh_v_anda_recall_perf", "wh_v_contradictions", "wh_v_memory_clusters", "wh_v_memory_health", "wh_v_tool_calls_daily"] as const;
 export type WhView = (typeof WH_VIEWS)[number];
+
+/** The chain check behind `wh_v_ledger_chain` (WH-1), over any relation with `session_id, ts, event_id, hash, prev`: one row per event whose `prev` is not its predecessor's hash. */
+export const ledgerChainSql = (source: string): string =>
+	`SELECT session_id, ts, event_id, hash, prev, expected_prev FROM (SELECT session_id, ts, event_id, hash, prev, coalesce(lag(hash) OVER (PARTITION BY session_id ORDER BY ts, event_id), '') AS expected_prev FROM ${source} WHERE hash <> '') AS chained WHERE prev <> expected_prev`;
 
 /** One search hit across the warehouse tables. Names and text only; never a URL or a credential. */
 export interface WarehouseHit {
@@ -66,6 +71,8 @@ export type WarehouseHitKind = (typeof WAREHOUSE_HIT_KINDS)[number];
 export interface WarehouseSearchOptions {
 	surface?: string;
 	kind?: WarehouseHitKind;
+	/** Caller deadline (F-6): aborts the in-flight statement when the plane deadline fires, instead of leaking it in the background. */
+	signal?: AbortSignal;
 }
 
 /** A runtime `kind` value clamped to the closed set: anything else (an untyped caller passing junk) is no filter, the way `clampSearchLimit` treats a bad limit. */
@@ -106,13 +113,13 @@ export interface DatabendClient {
 	/** Whether `DATABEND_URL` is set. When false every call answers `not-configured` and sends nothing. */
 	readonly configured: boolean;
 	/** One SQL read against the warehouse, parsed to rows by the wire schema names. */
-	query(sql: string, timeoutMs?: number): ReturnType<typeof queryWorker>;
+	query(sql: string, timeoutMs?: number, signal?: AbortSignal): ReturnType<typeof queryWorker>;
 	/** `SELECT version()`; on success the version and latency are cached for `snapshot()`. */
 	probe(timeoutMs?: number): ReturnType<typeof probeWorker>;
 	/** A text search over the memory, resource, doc and event tables; the limit is clamped to 1..50. */
 	search(text: string, limit?: number, opts?: WarehouseSearchOptions): SearchWorkerResult;
 	/** Per-table row counts and newest `ingested_at` over every warehouse table. */
-	coverage(): ReturnType<typeof coverageWorker>;
+	coverage(signal?: AbortSignal): ReturnType<typeof coverageWorker>;
 	snapshot(): DatabendSnapshot;
 }
 
@@ -135,7 +142,103 @@ export function databendOp(method: string, url: string): string;
 export function databendOp(inputOrMethod: string | URL | Request, url?: string): string {
 	const raw = url ?? (typeof inputOrMethod === "string" ? inputOrMethod : inputOrMethod instanceof URL ? inputOrMethod.toString() : inputOrMethod.url);
 	const path = raw.replace(/^[a-z]+:\/\/[^/]+/i, "").replace(/\?.*$/, "");
-	return path.endsWith("/v1/query/") || path.endsWith("/v1/query") ? "query" : "other";
+	return /(^|\/)v1\/query(\/|$)/.test(path) ? "query" : "other";
+}
+
+/**
+ * Databend answers a large or slow result in pages: the first answer can be `Running` with a `next_uri`, and each page
+ * after it carries more rows until `next_uri` points at this query's `/final`. Returns one body with every page's rows
+ * and the last page's schema and state; a later page that fails is thrown, never returned as a partial result. `get` fetches one page path with the query's own
+ * credentials and deadline.
+ */
+/** Bounds on one paged result, so an endless or cyclic page chain fails fast instead of growing without bound. */
+export const MAX_DATABEND_PAGES = 1_000;
+export const MAX_DATABEND_ROWS = 1_000_000;
+
+/**
+ * The `next_uri` resolved against a dummy origin: only an origin-relative path whose resolved pathname
+ * contains a `/v1/query/` segment is followed, so dot-segment traversal (which URL parsing resolves away)
+ * cannot smuggle the query's credentials outside the query API. Any configured base-url prefix before
+ * that segment (a prefixed proxy: config.url `…/databend`, next_uri `/databend/v1/query/…`) is stripped;
+ * callers re-add the configured prefix when they fetch `${config.url}${path}`, so both the prefixed and
+ * unprefixed spellings resolve to the one query-API path.
+ */
+function resolveDatabendNextUri(nextUri: string): string {
+	if (/^[a-z][a-z0-9+.-]*:/i.test(nextUri) || nextUri.startsWith("//") || nextUri.includes("\\")) throw new Error("databend: next_uri outside the query API");
+	let resolved: URL;
+	try {
+		resolved = new URL(nextUri, "http://databend.invalid");
+	} catch {
+		throw new Error("databend: next_uri outside the query API");
+	}
+	// Percent-encoded dot segments or separators (%2e, %2f, %5c, incl. double-encoded) must not
+	// slip past the prefix check only to be decoded downstream outside /v1/query/.
+	if (/%(2e|2f|5c)/i.test(resolved.pathname)) throw new Error("databend: next_uri outside the query API");
+	let decoded = resolved.pathname;
+	for (let round = 0; round < 3; round += 1) {
+		let nextDecoded: string;
+		try {
+			nextDecoded = decodeURIComponent(decoded);
+		} catch {
+			throw new Error("databend: next_uri outside the query API");
+		}
+		if (nextDecoded === decoded) break;
+		decoded = nextDecoded;
+	}
+	if (decoded.includes("\\") || decoded.split("/").some((segment) => segment === "." || segment === "..")) throw new Error("databend: next_uri outside the query API");
+	const decodedIndex = decoded.indexOf("/v1/query/");
+	const rawIndex = resolved.pathname.indexOf("/v1/query/");
+	if (decodedIndex === -1 || rawIndex === -1) throw new Error("databend: next_uri outside the query API");
+	return `${resolved.pathname.slice(rawIndex)}${resolved.search}`;
+}
+
+export async function followDatabendPages(first: unknown, get: (path: string) => Promise<unknown>): Promise<unknown> {
+	let page = asRecord(first);
+	if (page === null || !Array.isArray(page.data)) return first;
+	if ((page.error !== null && page.error !== undefined) || (page.state !== "Succeeded" && page.state !== "Running")) return first;
+	const data: unknown[] = [...page.data];
+	if (data.length > MAX_DATABEND_ROWS) throw new Error("databend: too many rows in paged result");
+	const seen = new Set<string>();
+	let pages = 0;
+	// Anchor pagination to the query id the first page declares for itself (`id`, else `query_id`), never
+	// to the id a next_uri spells: a first response whose next_uri names another query must fail before
+	// any page of that other query is fetched with this query's credentials. No declared id, no paging.
+	const declaredId = (record: { [key: string]: unknown }): string | null => {
+		const byId = typeof record.id === "string" && record.id !== "" ? record.id : null;
+		const byQueryId = typeof record.query_id === "string" && record.query_id !== "" ? record.query_id : null;
+		if (byId !== null && byQueryId !== null && byId !== byQueryId) throw new Error("databend: paged result incomplete");
+		return byId ?? byQueryId;
+	};
+	const queryId: string | null = declaredId(page);
+	while (typeof page.next_uri === "string" && page.next_uri !== "") {
+		// Only the query API's own pages are followed, so the credentials go nowhere else.
+		const path = resolveDatabendNextUri(page.next_uri);
+		const pathname = path.split("?")[0] ?? "";
+		// The terminal page is exactly /v1/query/<this query id>/final — not any path ending in /final.
+		const finalMatch = /^\/v1\/query\/([^/]+)\/final\/?$/.exec(pathname);
+		if (finalMatch !== null) {
+			if (queryId === null || finalMatch[1] !== queryId || page.state !== "Succeeded") throw new Error("databend: paged result incomplete");
+			break;
+		}
+		const idMatch = /^\/v1\/query\/([^/]+)(?:\/|$)/.exec(pathname);
+		if (idMatch === null || queryId === null || queryId !== idMatch[1]) throw new Error("databend: paged result incomplete");
+		if (seen.has(path)) throw new Error("databend: cyclic next_uri in paged result");
+		seen.add(path);
+		pages += 1;
+		if (pages > MAX_DATABEND_PAGES) throw new Error("databend: too many pages in paged result");
+		const next = asRecord(await get(path));
+		if (next === null || !Array.isArray(next.data) || (next.error !== null && next.error !== undefined) || (next.state !== "Succeeded" && next.state !== "Running")) throw new Error("databend: paged result incomplete");
+		const nextId = declaredId(next);
+		if (nextId !== null && nextId !== queryId) throw new Error("databend: paged result incomplete");
+		for (const row of next.data) data.push(row);
+		if (data.length > MAX_DATABEND_ROWS) throw new Error("databend: too many rows in paged result");
+		page = next;
+	}
+	// Only a terminal Succeeded page is accepted as complete: a still-Running page (with no
+	// next_uri), an errored page, or a stateless/other-state page fails instead of returning
+	// partial rows to a caller that does not re-validate.
+	if ((page.error !== null && page.error !== undefined) || page.state !== "Succeeded") throw new Error("databend: paged result incomplete");
+	return { ...page, data };
 }
 
 /** Escape one value for a single-quoted Databend string literal: backslash first, then quote, CR and LF. */
@@ -237,6 +340,18 @@ function isTimeout(cause: unknown): boolean {
 function classifyThrown(cause: unknown): DatabendReason {
 	if (errorName(cause) === "BreakerOpenError") return "breaker-open";
 	if (errorMessage(cause).includes("circuit open")) return "breaker-open";
+	// A later page's HTTP failure classifies like the initial POST's, not as a thrown fetch.
+	const pageHttp = /databend page (?:failed \()?http (\d{3})\)?/i.exec(errorMessage(cause));
+	if (pageHttp !== null) {
+		const status = Number(pageHttp[1]);
+		if (status === 401 || status === 403) return "auth";
+		if (status > 499) return "unavailable";
+		return "bad-response";
+	}
+	// Bun refuses a 3xx under `redirect: "error"` by throwing with this code: the server answered, wrongly.
+	if (cause instanceof Error && (cause as { code?: unknown }).code === "UnexpectedRedirect") return "bad-response";
+	// Pagination-shape failures raised by followDatabendPages are a bad response, not unavailability.
+	if (errorMessage(cause).startsWith("databend:")) return "bad-response";
 	if (isTimeout(cause)) return "timeout";
 	return "unavailable";
 }
@@ -328,42 +443,68 @@ interface DatabendState {
 
 type Sent = { ok: true; rows: DatabendRow[]; latencyMs: number } | { ok: false; reason: DatabendReason };
 
-async function sendQuery(state: DatabendState, sql: string, timeoutMs: number): Promise<Sent> {
+async function sendQuery(state: DatabendState, sql: string, timeoutMs: number, signal?: AbortSignal): Promise<Sent> {
 	const config = state.config;
 	if (config === null) return { ok: false, reason: "not-configured" };
+	// An already-aborted caller (or plane deadline) never sends a request: the abort listener below would never fire for it.
+	if (signal?.aborted) return { ok: false, reason: "timeout" };
 	const started = state.now();
+	const headers = { accept: "application/json", authorization: `Basic ${Buffer.from(`${config.user}:${config.password ?? ""}`).toString("base64")}` };
 	let response: Response;
+	// The caller's deadline aborts the in-flight request itself, not only the caller's race (F-6). The timer and
+	// listener stay armed until the body is read, so a response that stalls after its headers is still cut at timeoutMs.
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	const onAbort = (): void => controller.abort();
+	signal?.addEventListener("abort", onAbort, { once: true });
 	try {
-		response = await state.fetchImpl(`${config.url}/v1/query/`, {
-			method: "POST",
-			headers: {
-				accept: "application/json",
-				"content-type": "application/json",
-				authorization: `Basic ${Buffer.from(`${config.user}:${config.password ?? ""}`).toString("base64")}`,
-			},
-			body: JSON.stringify({ sql }),
-			signal: AbortSignal.timeout(timeoutMs),
-		});
-	} catch (cause) {
-		return { ok: false, reason: classifyThrown(cause) };
+		try {
+			response = await state.fetchImpl(`${config.url}/v1/query/`, {
+				method: "POST",
+				headers: {
+					accept: "application/json",
+					"content-type": "application/json",
+					authorization: `Basic ${Buffer.from(`${config.user}:${config.password ?? ""}`).toString("base64")}`,
+				},
+				body: JSON.stringify({ sql }),
+				signal: controller.signal,
+				// The endpoint was validated at boot; a redirect would send the query and credentials somewhere it was not.
+				redirect: "error",
+			});
+		} catch (cause) {
+			return { ok: false, reason: classifyThrown(cause) };
+		}
+		const latencyMs = Math.max(0, state.now() - started);
+		if (!response.ok) {
+			if (response.status === 401) return { ok: false, reason: "auth" };
+			if (response.status === 403) return { ok: false, reason: "auth" };
+			if (response.status > 499) return { ok: false, reason: "unavailable" };
+			return { ok: false, reason: "bad-response" };
+		}
+		let body: unknown;
+		try {
+			body = await response.json();
+		} catch {
+			if (controller.signal.aborted || signal?.aborted) return { ok: false, reason: "timeout" };
+			return { ok: false, reason: "bad-response" };
+		}
+		try {
+			body = await followDatabendPages(body, async (path) => {
+				const page = await state.fetchImpl(`${config.url}${path}`, { method: "GET", headers, signal: controller.signal, redirect: "error" });
+				if (!page.ok) throw new Error(`databend page http ${page.status}`);
+				return page.json();
+			});
+		} catch (cause) {
+			return { ok: false, reason: classifyThrown(cause) };
+		}
+		const rows = parseQueryRows(body);
+		if (rows === null) return { ok: false, reason: "bad-response" };
+		state.lastLatencyMs = latencyMs;
+		return { ok: true, rows, latencyMs };
+	} finally {
+		clearTimeout(timer);
+		signal?.removeEventListener("abort", onAbort);
 	}
-	const latencyMs = Math.max(0, state.now() - started);
-	if (!response.ok) {
-		if (response.status === 401) return { ok: false, reason: "auth" };
-		if (response.status === 403) return { ok: false, reason: "auth" };
-		if (response.status > 499) return { ok: false, reason: "unavailable" };
-		return { ok: false, reason: "bad-response" };
-	}
-	let body: unknown;
-	try {
-		body = await response.json();
-	} catch {
-		return { ok: false, reason: "bad-response" };
-	}
-	const rows = parseQueryRows(body);
-	if (rows === null) return { ok: false, reason: "bad-response" };
-	state.lastLatencyMs = latencyMs;
-	return { ok: true, rows, latencyMs };
 }
 
 function timeoutFor(state: DatabendState, timeoutMs: number | undefined): number {
@@ -372,8 +513,8 @@ function timeoutFor(state: DatabendState, timeoutMs: number | undefined): number
 	return 4000;
 }
 
-async function queryWorker(state: DatabendState, sql: string, timeoutMs?: number) {
-	const sent: Sent = await sendQuery(state, sql, timeoutFor(state, timeoutMs));
+async function queryWorker(state: DatabendState, sql: string, timeoutMs?: number, signal?: AbortSignal) {
+	const sent: Sent = await sendQuery(state, sql, timeoutFor(state, timeoutMs), signal);
 	if (!sent.ok) return { ok: false, reason: sent.reason } as const;
 	return { ok: true as const, rows: sent.rows };
 }
@@ -396,7 +537,7 @@ async function probeWorker(state: DatabendState, timeoutMs?: number) {
 async function searchWorker(state: DatabendState, text: string, limit?: number, opts?: WarehouseSearchOptions) {
 	if (state.config === null) return { ok: false, reason: "not-configured" } as const;
 	if (text.trim() === "") return { ok: true as const, hits: [] as WarehouseHit[] };
-	const sent: Sent = await sendQuery(state, buildSearchSql(text, limit, state.database, opts), state.config.timeoutMs);
+	const sent: Sent = await sendQuery(state, buildSearchSql(text, limit, state.database, opts), state.config.timeoutMs, opts?.signal);
 	if (!sent.ok) return { ok: false, reason: sent.reason } as const;
 	const hits: WarehouseHit[] = sent.rows.map((row) => ({
 		kind: textOf(row.kind),
@@ -410,9 +551,9 @@ async function searchWorker(state: DatabendState, text: string, limit?: number, 
 	return { ok: true as const, hits };
 }
 
-async function coverageWorker(state: DatabendState) {
+async function coverageWorker(state: DatabendState, signal?: AbortSignal) {
 	if (state.config === null) return { ok: false, reason: "not-configured" } as const;
-	const sent: Sent = await sendQuery(state, buildCoverageSql(state.database), state.config.timeoutMs);
+	const sent: Sent = await sendQuery(state, buildCoverageSql(state.database), state.config.timeoutMs, signal);
 	if (!sent.ok) return { ok: false, reason: sent.reason } as const;
 	const tables: WarehouseTableCoverage[] = sent.rows.map((row) => ({
 		table: textOf(row.table_name),
@@ -423,15 +564,17 @@ async function coverageWorker(state: DatabendState) {
 	// fails the tables' reading. Views carry no ingested_at, so newest stays null.
 	const views: WarehouseTableCoverage[] = [];
 	for (const view of WH_VIEWS) {
-		const viewSent: Sent = await sendQuery(state, buildViewCountSql(view, state.database), state.config.timeoutMs);
+		if (signal?.aborted) return { ok: false, reason: "timeout" } as const;
+		const viewSent: Sent = await sendQuery(state, buildViewCountSql(view, state.database), state.config.timeoutMs, signal);
 		const viewRow = viewSent.ok ? viewSent.rows[0] : undefined;
 		views.push({ table: view, rows: viewRow === undefined ? 0 : countOf(viewRow.rows), newestIngestedAt: null });
 	}
 	// The stale-docs and provenance-gap counts fail soft like the views: unreadable reads 0 and never fails coverage.
-	const staleSent: Sent = await sendQuery(state, buildDocsStaleSql(state.database), state.config.timeoutMs);
+	if (signal?.aborted) return { ok: false, reason: "timeout" } as const;
+	const staleSent: Sent = await sendQuery(state, buildDocsStaleSql(state.database), state.config.timeoutMs, signal);
 	const staleRow = staleSent.ok ? staleSent.rows[0] : undefined;
 	const docsStale = staleRow === undefined ? 0 : countOf(staleRow.rows);
-	const provenanceSent: Sent = await sendQuery(state, buildDocsProvenanceGapSql(state.database), state.config.timeoutMs);
+	const provenanceSent: Sent = await sendQuery(state, buildDocsProvenanceGapSql(state.database), state.config.timeoutMs, signal);
 	const provenanceRow = provenanceSent.ok ? provenanceSent.rows[0] : undefined;
 	const docsProvenanceMissing = provenanceRow === undefined ? 0 : countOf(provenanceRow.rows);
 	const totalRows = tables.reduce((sum, table) => sum + table.rows, 0);
@@ -452,10 +595,10 @@ export function createDatabendClient(config: DatabendConfig | null, deps: Databe
 	};
 	return {
 		configured: config !== null,
-		query: (sql, timeoutMs) => queryWorker(state, sql, timeoutMs),
+		query: (sql, timeoutMs, signal) => queryWorker(state, sql, timeoutMs, signal),
 		probe: (timeoutMs) => probeWorker(state, timeoutMs),
 		search: (text, limit, opts) => searchWorker(state, text, limit, opts),
-		coverage: () => coverageWorker(state),
+		coverage: (signal) => coverageWorker(state, signal),
 		snapshot: () => ({ version: state.lastVersion, database: state.database, latencyMs: state.lastLatencyMs }),
 	};
 }

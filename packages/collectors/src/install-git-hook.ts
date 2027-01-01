@@ -16,9 +16,9 @@
  * the repository), in the background with a hard timeout, and always exits 0. `substrate corpus hook install|uninstall|status`
  * uses the functions below; uninstalling removes only our block.
  */
-import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, type Stats, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { boundedGit } from "./git-context.ts";
 
 const MARKER = "Agent Substrate — git post-commit collector";
 const SOURCE = join(import.meta.dir, "git", "post-commit");
@@ -40,18 +40,30 @@ function writeHook(path: string): void {
 	chmodSync(path, 0o755);
 }
 
-function hooksDir(repo: string): string | null {
-	const result = spawnSync("git", ["-C", repo, "rev-parse", "--git-path", "hooks"], { encoding: "utf8" });
-	if (result.status !== 0) return null;
+type HooksDir = { kind: "ok"; dir: string } | { kind: "not-a-repo" } | { kind: "unknown"; reason: string };
+
+function hooksDir(repo: string): HooksDir {
+	const result = boundedGit(["-C", repo, "rev-parse", "--git-path", "hooks"]);
+	if (result.timedOut) {
+		process.stderr.write(`[install-git-hook] git timed out for ${repo}; not read as not-a-repo\n`);
+		return { kind: "unknown", reason: "git timed out" };
+	}
+	if (result.error !== undefined) {
+		process.stderr.write(`[install-git-hook] git unavailable (${result.error}) for ${repo}; not read as not-a-repo\n`);
+		return { kind: "unknown", reason: `git unavailable (${result.error})` };
+	}
+	if (result.status !== 0 || result.stdout === undefined) return { kind: "not-a-repo" };
 	const relative = result.stdout.trim();
-	return resolve(repo, relative);
+	return { kind: "ok", dir: resolve(repo, relative) };
 }
 
-type Status = "installed" | "already-ours" | "foreign-hook" | "not-a-repo";
+type Status = "installed" | "already-ours" | "foreign-hook" | "not-a-repo" | "unknown";
 
 function inspect(repo: string): { status: Status; path?: string } {
-	const dir = hooksDir(repo);
-	if (!dir) return { status: "not-a-repo" };
+	const hooks = hooksDir(repo);
+	if (hooks.kind === "unknown") return { status: "unknown" };
+	if (hooks.kind === "not-a-repo") return { status: "not-a-repo" };
+	const dir = hooks.dir;
 	const path = join(dir, "post-commit");
 	if (!existsSync(path)) return { status: "installed", path };
 	const existing = readFileSync(path, "utf8");
@@ -105,7 +117,7 @@ export function corpusHookBlock(hook: CorpusHook, cliPath: string): string {
 	].join("\n");
 }
 
-export const HOOK_STATES = ["installed", "refreshed", "present", "absent", "removed", "foreign", "not-a-repo"] as const;
+export const HOOK_STATES = ["installed", "refreshed", "present", "absent", "removed", "foreign", "not-a-repo", "unknown"] as const;
 export type HookState = (typeof HOOK_STATES)[number];
 
 export interface HookReport {
@@ -164,8 +176,10 @@ function isShebangOnly(text: string): boolean {
 
 /** Installs (or with `check` only reports) the three corpus hint hooks. A hook file that is not ours is reported and left alone. */
 export function installCorpusHooks(repo: string, options: { check: boolean; cliPath?: string | undefined }): HookReport[] {
-	const dir = hooksDir(repo);
-	if (!dir) return CORPUS_HOOKS.map((hook) => ({ hook, state: "not-a-repo" as const }));
+	const hooks = hooksDir(repo);
+	if (hooks.kind === "unknown") return CORPUS_HOOKS.map((hook) => ({ hook, state: "unknown" as const, detail: hooks.reason }));
+	if (hooks.kind === "not-a-repo") return CORPUS_HOOKS.map((hook) => ({ hook, state: "not-a-repo" as const }));
+	const dir = hooks.dir;
 	const cliPath = options.cliPath ?? resolve(import.meta.dir, "..", "..", "cli", "src", "index.ts");
 	return CORPUS_HOOKS.map((hook): HookReport => {
 		const path = join(dir, hook);
@@ -188,8 +202,10 @@ export function installCorpusHooks(repo: string, options: { check: boolean; cliP
 
 /** Removes only our block from each hook; a file left with nothing but a shebang is deleted, any other line is kept. */
 export function uninstallCorpusHooks(repo: string): HookReport[] {
-	const dir = hooksDir(repo);
-	if (!dir) return CORPUS_HOOKS.map((hook) => ({ hook, state: "not-a-repo" as const }));
+	const hooks = hooksDir(repo);
+	if (hooks.kind === "unknown") return CORPUS_HOOKS.map((hook) => ({ hook, state: "unknown" as const, detail: hooks.reason }));
+	if (hooks.kind === "not-a-repo") return CORPUS_HOOKS.map((hook) => ({ hook, state: "not-a-repo" as const }));
+	const dir = hooks.dir;
 	return CORPUS_HOOKS.map((hook): HookReport => {
 		const path = join(dir, hook);
 		const existing = readExisting(path);
@@ -222,6 +238,11 @@ function main(): void {
 		const { status, path } = inspect(repo);
 		if (status === "not-a-repo") {
 			process.stdout.write(`✗ ${repo} — not a git repository\n`);
+			failures++;
+			continue;
+		}
+		if (status === "unknown") {
+			process.stdout.write(`✗ ${repo} — git state unknown (timed out or unavailable); not read as not-a-repo\n`);
 			failures++;
 			continue;
 		}

@@ -8,9 +8,11 @@
  * - `global`: the handler reads or writes no repository data, and the reason says why.
  *
  * The declarations are checked against the handlers by tests, which request each one as a scoped caller. Every name below is a
- * route path (`server.ts`) or a registered tool name (`mcp.ts`), and nothing here is a prefix match except `/steering/`, which is
- * not declared at all.
+ * route path (`server.ts`) or a registered tool name (`mcp.ts`), and nothing here is a prefix match except
+ * `/insights/<id>`, which shares one declaration; `/steering/` is not declared at all.
  */
+
+import { routeKey } from "./insights/route.ts";
 
 export type Declaration = { kind: "repo-gated"; by: string } | { kind: "global"; reason: string };
 
@@ -30,7 +32,7 @@ export const REST_ROUTE_POLICY: Readonly<Record<string, Declaration>> = {
 	"/corpus/proof": GATED("corpusProofReply: the named repository must be granted before the tree is read"),
 	"/corpus/plan": GATED("corpusPlanReply: every repository the plan reads must be granted"),
 	"/corpus/ingest": GATED("corpusIngestReply: every repository the ingest writes must be granted"),
-	"/corpus/status": GATED("corpusStatusReply: refused to a scoped caller, since the status spans every repository"),
+	"/corpus/status": GATED("corpusStatusReply: refused to a scoped caller unless every repository the status counts is granted, since the status spans every repository"),
 	"/corpus/reconcile": GATED("corpusReconcileReply: refused to a scoped caller, since it reads and writes every repository"),
 	"/cross-repo/fanout": GATED("crossRepoFanoutReply: every repository the operation names must be granted to the caller's surface and listed in its session allowlist"),
 	"/cross-repo/status": GATED("crossRepoStatusReply: the operation is returned only when every repository it names is granted to the caller's surface and session"),
@@ -38,15 +40,24 @@ export const REST_ROUTE_POLICY: Readonly<Record<string, Declaration>> = {
 	"/repo-scope/status": GATED("repoScopeStatus: operator only, refused to a non-operator before anything is described; the reply names registries, grants and allowlist presence only"),
 	"/events": GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted"),
 	"/events/query": GATED("queryEventsFor: a named repository must be granted, and only granted rows are returned"),
-	"/docs/search": GATED("scopedDocsRefusal: refused to a scoped caller, since the docs corpus spans every repository"),
-	"/docs/lightrag/query": GATED("scopedDocsRefusal: refused to a scoped caller, since the LightRAG corpus spans every repository"),
+	"/docs/search": GATED("scopedDocsRefusal: refused to a caller granted only some repositories, since the docs corpus spans every repository"),
+	"/docs/lightrag/query": GATED("scopedDocsRefusal: refused to a caller granted only some repositories, since the LightRAG corpus spans every repository"),
+	// insights:begin
+	"/insights": GLOBAL("the insight catalogue: ids, titles and source names; it reads no repository data"),
+	"/insights/:id": GATED("runInsight: authority first, a named repository must be granted, and each source port reads under the caller's own repository and memory-scope grants"),
+	// insights:end
 	"/.well-known/agent-card.json": GLOBAL("the public capability card; it names no repository"),
 	"/healthz": GLOBAL("liveness of the process; it reads no repository data"),
 	"/livez": GLOBAL("liveness of the process; it reads no repository data"),
 	"/metrics": GLOBAL("process counters; they carry no repository content"),
 	"/slo": GLOBAL("service-level aggregates across every surface; they carry no repository content"),
+	"/superset/alert": GLOBAL("one fired Superset alert, published as counts; it names no repository"),
+	"/superset/view": GLOBAL("an ops dashboard over aggregate warehouse views; they carry no repository content"),
 	"/slo/history": GLOBAL("service-level aggregates over time; they carry no repository content"),
 	"/rag/state": GLOBAL("the RAG state machine snapshot; it names no repository"),
+	"/context/append": GLOBAL("writes only the caller's own surface and session context window; it names no repository"),
+	"/presence/publish": GATED("presencePublish: the named repository must be granted to the caller's surface; the entry is keyed by the authenticated surface"),
+	"/nudges": GATED("nextAction: the named repository must be granted to the caller's surface before any signal is read"),
 	"/mcp": GLOBAL("the MCP transport; each tool it carries is checked against MCP_TOOL_POLICY before it runs"),
 };
 
@@ -54,11 +65,25 @@ export const REST_ROUTE_POLICY: Readonly<Record<string, Declaration>> = {
 export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	memory_brief: GATED("scopedBriefRefusal: the named repository, and a named graph's repository, must be granted"),
 	memory_recall: GATED("scopedRepoRefusal: the named repository must be granted"),
+	recall_phase_scoped: GATED("scopedRepoRefusal: the named repository must be granted"),
 	memory_search: GATED("scopedRepoRefusal for a named repository; memoryReplyInGrant filters the entries before the reply (derived hits are not yet filtered, RS-07)"),
 	memory_verify: GATED("memoryVerify: the reader's repository must be granted before the index is read"),
 	memory_feedback: GATED("recordRecallFeedback: the writer must hold a memory write grant, and the recall id must have been issued to that writer; any other id answers unknown-recall"),
+	memory_bank_link: GATED("linkBanks: a memory write grant and ownership of from_bank; refused before anything is written"),
+	memory_bank_list: GATED("listTopology: a memory write grant; a non-operator sees only banks it owns or may read"),
 	memory_receipt_verify: GATED("memoryReceiptVerify: the entry's repository must be granted to the reader (canRead) before its content or receipt verdict is returned"),
 	session_context: GATED("scopedRepoRefusal: the named repository must be granted"),
+	context_append: GLOBAL("writes only the caller's own surface and session context window; it names no repository"),
+	context_window: GLOBAL("reads only the caller's own surface and session context window; it names no repository"),
+	context_peek: GATED("followAccess: the target must be live in the caller's own repository-scoped registry view and shadow-granted; every refusal answers the same not-found"),
+	next_action: GATED("nextAction: the named repository must be granted to the caller's surface before any signal is read"),
+	mesh_describe: GLOBAL("static data product metadata; it holds no repository data"),
+	memory_space_describe: GLOBAL("the memory-space registry file beside the server and the bank/space names the code derives from it; configuration metadata, it holds no repository data"),
+	registered_clients_describe: GLOBAL("the client registry file (infra/identity/clients.json): ids, surfaces, verbatim states and delivery kinds; configuration metadata, it holds no repository data"),
+	dataplane_describe: GLOBAL("the data plane's feature descriptions and input schemas; they hold no repository data"),
+	dataplane_get: GATED("FeatureEngine.get and list: a record's repository, and a repository named by the filter, must be granted; a listing is narrowed to granted repositories"),
+	dataplane_act: GATED("FeatureEngine.create and act: the record's repository must be granted before anything runs"),
+	dataplane_query: GATED("FeatureEngine.query: a repository the input names must be granted, and records and events are narrowed to granted repositories"),
 	events_emit: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted"),
 	// phase-G16:begin
 	events_emit_batch: GATED("scopedWriteRefusal on every event of the batch: each named repository, or named graph's repository, must be granted, or the whole batch is refused naming the event"),
@@ -159,8 +184,8 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	graph_heartbeat: GATED("scopedGraphRefusal: the graph's repository must be granted before the lease is renewed"),
 	graph_release: GATED("scopedGraphRefusal: the graph's repository must be granted before the lease is released"),
 	graph_complete: GATED("scopedGraphRefusal: the graph's repository must be granted before the node is completed"),
-	docs_search: GATED("scopedDocsRefusal: refused to a scoped caller, since the docs corpus spans every repository"),
-	docs_lightrag_query: GATED("scopedDocsRefusal: refused to a scoped caller, since the LightRAG corpus spans every repository"),
+	docs_search: GATED("scopedDocsRefusal: refused to a caller granted only some repositories, since the docs corpus spans every repository"),
+	docs_lightrag_query: GATED("scopedDocsRefusal: refused to a caller granted only some repositories, since the LightRAG corpus spans every repository"),
 	worktree_list: GATED("listWorktrees: a named repository must be granted; otherwise the store reads granted rows only"),
 	// phase-F1:begin
 	presence_publish: GATED("presencePublish: the named repository must be granted to the caller's surface; the entry is keyed by the authenticated surface"),
@@ -171,7 +196,7 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	coord_handoff: GATED("scopedWriteRefusal: the named repository and any named graph's repository must be granted and agree"),
 	coord_handoff_list: GATED("scopedGraphRefusal: the graph's repository must be granted before its packets are read"),
 	coord_reap_leases: GATED("reapExpiredLeases: reaps granted repositories only; an unnamed reap reaps each granted one in turn"),
-	corpus_status: GATED("corpusStatusReply: refused to a scoped caller, since the status spans every repository"),
+	corpus_status: GATED("corpusStatusReply: refused to a scoped caller unless every repository the status counts is granted, since the status spans every repository"),
 	corpus_ingest: GATED("corpusIngestReply: every repository the ingest writes must be granted"),
 	cross_repo_fanout: GATED("crossRepoFanoutReply: every repository the operation names must be granted to the caller's surface and listed in its session allowlist"),
 	cross_repo_status: GATED("crossRepoStatusReply: the operation is returned only when every repository it names is granted to the caller's surface and session"),
@@ -218,6 +243,8 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	// phase-F21:begin
 	graph_resume: GATED("graphResume: the graph's repository must be granted (scopedGraphRefusal); ids, states, phases and transition numbers only"),
 	// phase-F21:end
+	graph_continuum: GATED("graphContinuum: the graph's repository must be granted (scopedGraphRefusal); node ids, kernel states, refused transitions and store agreement only"),
+	graph_continuum_report: GATED("graphContinuumReport: the graph's repository must be granted (scopedGraphRefusal); refusal counts by code and store agreement over a caller-named window only"),
 	// phase-F22:begin
 	fsm_contract_publish: GATED("fsmContractPublish: operator-only, refused before anything is stored"),
 	fsm_contract_status: GATED("fsmContractStatus: ids, digests and counts of a table the operator named or bound; no repository content"),
@@ -244,6 +271,8 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	// phase-F16:begin
 	skill_lend_grant: GATED("skillLendGrant: operator only, refused to a non-operator before anything is written"),
 	skill_lend_status: GATED("skillLendStatus: operator only; names grants and refusal counts, never a skill's text"),
+	operator_token_revoke: GATED("operatorTokenRevoke: operator only, refused to a non-operator before anything is written; the store holds digests, no repository data"),
+	operator_token_revocations: GATED("operatorTokenRevocations: operator only; digests and metadata only, never a token value"),
 	skill_borrow: GATED("skillBorrow: closed until the owner's grant; every refusal about the owner or the skill answers the same not-found"),
 	// phase-F16:end
 	// phase-F7:begin
@@ -261,11 +290,88 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	warehouse_search: GLOBAL("read-only text search of the derived Databend warehouse; no repository content"),
 	warehouse_coverage: GLOBAL("read-only coverage counts of the derived Databend warehouse; no repository content"),
 	docs_rag_state: GLOBAL("the RAG state machine snapshot; it names no repository"),
+	// insights:begin
+	insight_list: GLOBAL("the insight catalogue: ids, titles and source names; it reads no repository data"),
+	insight_run: GATED("runInsight: authority first, a named repository must be granted, and each source port reads under the caller's own repository and memory-scope grants"),
+	// insights:end
+	// w7-fr22:begin — declaration completion (FR-22.2): every tool registered in mcp.ts is declared.
+	// Tools whose handler gates on the caller's repository grant name that check; the rest read or
+	// write no repository data — they work on the caller's own surface, session, queue, room, huddle,
+	// steering, skills-registry or hosting state — and are declared global with the reason.
+	actions_queue: GLOBAL("the delegation queue's work-order summaries for the caller's own surface; they name no repository content"),
+	actions_work_order_open: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted and agree"),
+	actions_work_order_claim: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted and agree"),
+	actions_work_order_complete: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted and agree"),
+	actions_work_order_fail: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted and agree"),
+	checkpoint_verify: GLOBAL("verifies a checkpoint of the caller's own session against the ledger; it reads no repository data"),
+	conformance_corpus: GLOBAL("the conformance corpus's aggregate verdict counts; they name no repository"),
+	conformance_evaluate: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted and agree"),
+	conformance_submit: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted and agree"),
+	conformance_verdicts: GLOBAL("conformance verdicts by id for the caller's surface; they carry no repository content"),
+	contract_registry: GLOBAL("the contract registry's names and versions; configuration metadata, it holds no repository data"),
+	coord_handoff_verify: GATED("verifyHandoffPacket: the packet's graph is resolved and read under the caller's own grants; a packet that does not verify answers the same refusal"),
+	corpus_graphs: GATED("scopedDocsRefusal: the cross-project corpus spans every repository, so it is refused to a scoped caller before the index is read"),
+	corpus_history: GATED("scopedDocsRefusal: the cross-project corpus spans every repository, so it is refused to a scoped caller before the index is read"),
+	corpus_rollups: GATED("scopedWriteRefusal: a rollup names its graph, whose repository must be granted"),
+	corpus_similar: GATED("scopedGraphRefusal: the named graph's repository must be granted before its structural matches are read"),
+	desktop_run: GLOBAL("runs a command on the caller's named desktop surface; it reads and writes no repository data"),
+	docs_feedback: GATED("scopedRepoRefusal: the document key names its repository, which must be granted before the verdict is stored"),
+	docs_ingest: GATED("ingestDocs: operator only; the ingest writes the docs corpus, which spans every repository, so a scoped non-operator caller is refused before anything is read"),
+	docs_steering_session: GLOBAL("opens the caller's own steering session for a docs run; it names no repository"),
+	events_dead_letter_list: GATED("listDeadLetters: operators only; event ids and failure classes, never an event's content"),
+	events_dead_letter_replay: GATED("replayDeadLetter: operators only; it re-emits an event by id and answers counters only"),
+	events_verify: GATED("scopedGraphRefusal: the graph's repository must be granted before its chain is verified"),
+	graph_blocked_by: GATED("loopGraphFor: scopedGraphRefusal — the graph's repository must be granted before the graph is read"),
+	graph_find: GATED("scopedGraphRefusal on the resolved graph: an ungranted match answers the same found:false as a miss"),
+	graph_frontier: GATED("loopGraphFor: scopedGraphRefusal — the graph's repository must be granted before the graph is read"),
+	graph_health: GATED("loopGraphFor: scopedGraphRefusal — the graph's repository must be granted before the graph is read"),
+	graph_node_history: GATED("loopGraphFor: scopedGraphRefusal — the graph's repository must be granted before the graph is read"),
+	graph_node_trace: GATED("loopGraphFor: scopedGraphRefusal — the graph's repository must be granted before the graph is read"),
+	graph_replay: GATED("loopGraphFor: scopedGraphRefusal — the graph's repository must be granted before the graph is read"),
+	graph_trace: GATED("loopGraphFor: scopedGraphRefusal — the graph's repository must be granted before the graph is read"),
+	htil_answer: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted and agree"),
+	htil_ask: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted and agree"),
+	htil_escalate: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted and agree"),
+	htil_queue: GLOBAL("the caller's own human-in-the-loop queue: questions asked of its surface; they name no repository"),
+	htil_sweep: GATED("htilSweep: operators only, refused to a non-operator before anything is swept"),
+	huddle_close: GLOBAL("closes a huddle the caller's surface is a member of; huddle turns are conversation data, not repository data"),
+	huddle_open: GLOBAL("opens a huddle among named surfaces; huddle turns are conversation data, not repository data"),
+	huddle_say: GLOBAL("speaks in a huddle the caller's surface is a member of; huddle turns are conversation data, not repository data"),
+	huddle_status: GLOBAL("a huddle's membership and turn counts; conversation metadata, not repository data"),
+	issue_get: GATED("scopedGraphRefusal: the graph's repository must be granted before its issue text is read"),
+	memory_pending: GATED("scopedDocsRefusal: the governance queue spans every scope, so it is refused to a scoped caller before the queue is read"),
+	memory_provenance: GATED("memoryProvenance: the entry's repository must be granted to the reader under repoScope before its provenance is returned"),
+	memory_write: GATED("scopedWriteRefusal on the entry's named repo or graph before the write; a global-scope write takes scopedDocsRefusal, the all-repos gate"),
+	migration_health: GLOBAL("the migration plane's health aggregates; they name no repository"),
+	planning_sessions: GATED("planningSessions: operators only for another surface's sessions; a caller reads its own surface's sessions"),
+	planning_status: GATED("scopedDocsRefusal: planning status reads every configured checkout's .planning, so it is refused to a scoped caller before anything is read"),
+	railway_deploy: GATED("railwayWrite: operator only, with SUBSTRATE_RAILWAY_WRITES on and an approval_ref given, refused before any Railway request; it reads no repository data"),
+	railway_scale: GATED("railwayWrite: operator only, with SUBSTRATE_RAILWAY_WRITES on and an approval_ref given, refused before any Railway request; it reads no repository data"),
+	railway_scale_suggest: GLOBAL("a scaling suggestion from hosting metrics; it reads no repository data and changes nothing"),
+	room_open: GLOBAL("opens a room among named surfaces; room posts are conversation data, not repository data"),
+	room_post: GLOBAL("posts in a room the caller's surface is a member of; room posts are conversation data, not repository data"),
+	room_read: GLOBAL("reads a room the caller's surface is a member of; room posts are conversation data, not repository data"),
+	session_checkpoint: GLOBAL("checkpoints the caller's own live session; it names no repository"),
+	session_rollback_commit: GLOBAL("commits a rollback of the caller's own live session; it names no repository"),
+	session_rollback_plan: GLOBAL("plans a rollback of the caller's own live session; it names no repository and changes nothing"),
+	session_snapshot: GLOBAL("snapshots the caller's own live session; it names no repository"),
+	skills_approve: GATED("approveSkill: operators only, refused to a non-operator before anything is recorded; the skills registry holds no repository data"),
+	skills_list: GATED("listSkills: unapproved skills are operator-only; the skills registry holds no repository data"),
+	skills_propose: GLOBAL("proposes a skill to the registry under the caller's own surface; the registry holds no repository data"),
+	steering_acknowledge: GLOBAL("acknowledges a steering directive queued to the caller's own session; it names no repository"),
+	steering_list: GLOBAL("lists the steering directives queued to the caller's own session; it names no repository"),
+	steering_queue: GLOBAL("queues a steering directive to a live session under the caller's own surface binding; it names no repository"),
+	steering_session_close: GLOBAL("closes the caller's own steering session; it names no repository"),
+	steering_session_heartbeat: GLOBAL("renews the caller's own steering session; it names no repository"),
+	train_citation: GLOBAL("records a citation under the caller's own surface for the training corpus; it names no repository"),
+	// w7-fr22:end
 };
 
 /** The declaration for a REST path, or undefined when the path is not declared (refused to a scoped caller). */
 export function restDeclaration(path: string): Declaration | undefined {
-	return Object.hasOwn(REST_ROUTE_POLICY, path) ? REST_ROUTE_POLICY[path] : undefined;
+	// The one templated route: every insight shares the `/insights/:id` declaration.
+	const key = routeKey(path);
+	return Object.hasOwn(REST_ROUTE_POLICY, key) ? REST_ROUTE_POLICY[key] : undefined;
 }
 
 /** The declaration for a tool name, or undefined when the tool is not declared (refused to a scoped caller). */

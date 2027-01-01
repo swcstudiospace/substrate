@@ -14,9 +14,11 @@ import { dedupingConsumer } from "./cdc-relay.ts";
 
 export const RECALL_TELEMETRY_TOPIC = "fabric-telemetry.recall";
 export const RECALL_EVENTS_TABLE = "substrate_recall_events";
+/** ClickHouse's read-only table over the lakehouse's `recall_events`, created by an operator: docs/runbooks/iceberg-lakehouse.md. */
+export const ICEBERG_RECALL_EVENTS_TABLE = "substrate_iceberg_recall_events";
 export const RECALL_TELEMETRY_GROUP = "substrate-recall-telemetry";
 
-/** Applied by the operator (the plane never runs DDL): see docs/runbooks/clickhouse-telemetry.md. */
+/** Applied by the operator (the plane never runs DDL), as migration `0001` of `clickhouse-migrations.ts`: see docs/runbooks/clickhouse-telemetry.md. */
 export const RECALL_EVENTS_DDL = `CREATE TABLE IF NOT EXISTS ${RECALL_EVENTS_TABLE} (
 	event_id String,
 	at DateTime64(3, 'UTC'),
@@ -104,6 +106,25 @@ export function parseEvent(value: string): RecallTelemetryEvent | null {
 	}
 }
 
+/** One topic the sink drains: where its rows go, and how a record's value becomes a row (null: malformed). */
+export interface SinkFeed {
+	topic: string;
+	table: string;
+	row(value: string): Record<string, unknown> | null;
+}
+
+const RECALL_FEED: SinkFeed = {
+	topic: RECALL_TELEMETRY_TOPIC,
+	table: RECALL_EVENTS_TABLE,
+	row(value) {
+		const event = parseEvent(value);
+		return event === null ? null : toRow(event);
+	},
+};
+
+/** Records one sink round takes: `consumeBatch`'s own default, named so a short poll can be told from a full one. */
+const SINK_BATCH = 100;
+
 export interface SinkTally {
 	rounds: number;
 	inserted: number;
@@ -118,29 +139,34 @@ export interface TelemetrySink {
 }
 
 /**
- * Drains the topic into ClickHouse. The handler throws when rows remain buffered after the flush (ClickHouse down), so the
+ * Drains the recall topic, and any further `feeds`, into ClickHouse under one consumer group. The handler throws when rows remain buffered after the flush (ClickHouse down), so the
  * consumer commits nothing and the batch is redelivered; the dedupe wrapper keeps a redelivery from inserting twice.
  */
-export function createTelemetrySink(deps: { redpanda: Pick<RedpandaPlane, "consumeBatch">; inserter: Pick<BatchInserter, "add" | "flush" | "buffered">; applied?: number }): TelemetrySink {
+export function createTelemetrySink(deps: { redpanda: Pick<RedpandaPlane, "consumeBatch">; inserter: Pick<BatchInserter, "add" | "flush" | "buffered">; feeds?: readonly SinkFeed[]; applied?: number; onCaughtUp?: () => void }): TelemetrySink {
 	const tally: SinkTally = { rounds: 0, inserted: 0, malformed: 0, failedRounds: 0 };
+	const feeds = new Map([RECALL_FEED, ...(deps.feeds ?? [])].map((feed) => [feed.topic, feed]));
+	const topics = [...feeds.keys()];
 	const apply = dedupingConsumer(async (record: RedpandaRecord) => {
-		const event = parseEvent(record.value);
-		if (event === null) {
+		const feed = feeds.get(record.topic);
+		const row = feed?.row(record.value) ?? null;
+		if (feed === undefined || row === null) {
 			tally.malformed += 1;
 			return;
 		}
-		await deps.inserter.add(RECALL_EVENTS_TABLE, toRow(event));
+		await deps.inserter.add(feed.table, row);
 		tally.inserted += 1;
 	}, { capacity: deps.applied ?? 20_000 });
 	return {
 		tally,
 		async runOnce() {
 			tally.rounds += 1;
-			const out = await deps.redpanda.consumeBatch(RECALL_TELEMETRY_GROUP, [RECALL_TELEMETRY_TOPIC], async (records) => {
+			const out = await deps.redpanda.consumeBatch(RECALL_TELEMETRY_GROUP, topics, async (records) => {
 				await apply(records);
 				await deps.inserter.flush();
 				if (deps.inserter.buffered > 0) throw new Error("clickhouse did not take the rows");
-			});
+			}, { max: SINK_BATCH });
+			// XFD-32: a poll that came back short of its batch reached the end of the topic, so ClickHouse holds everything up to now.
+			if (out.status === "empty" || (out.status === "committed" && out.handled < SINK_BATCH)) deps.onCaughtUp?.();
 			if (out.status === "handler-failed" || out.status === "commit-failed" || out.status === "poll-failed") tally.failedRounds += 1;
 			return out.status;
 		},
@@ -160,7 +186,10 @@ export interface AttributionRow {
 	degradedRate: number;
 }
 
-export const ATTRIBUTION_SQL = `SELECT surface, count() AS recalls, quantile(0.5)(latency_ms) AS p50_ms, quantile(0.95)(latency_ms) AS p95_ms, avg(entries) AS avg_entries, avg(derived) AS avg_derived, countIf(degraded = 1) / count() AS degraded_rate FROM ${RECALL_EVENTS_TABLE} FINAL WHERE at >= parseDateTimeBestEffort({since:String}) AND at < parseDateTimeBestEffort({until:String}) GROUP BY surface ORDER BY recalls DESC, surface ASC`;
+const attributionSql = (source: string): string => `SELECT surface, count() AS recalls, quantile(0.5)(latency_ms) AS p50_ms, quantile(0.95)(latency_ms) AS p95_ms, avg(entries) AS avg_entries, avg(derived) AS avg_derived, countIf(degraded = 1) / count() AS degraded_rate FROM ${source} WHERE at >= parseDateTimeBestEffort({since:String}) AND at < parseDateTimeBestEffort({until:String}) GROUP BY surface ORDER BY recalls DESC, surface ASC`;
+export const ATTRIBUTION_SQL = attributionSql(`${RECALL_EVENTS_TABLE} FINAL`);
+/** The same aggregates over the Iceberg copy (XFD-17). Its rows are already deduplicated, and `FINAL` does not apply to it. */
+export const ICEBERG_ATTRIBUTION_SQL = attributionSql(ICEBERG_RECALL_EVENTS_TABLE);
 
 const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
 
@@ -168,8 +197,8 @@ const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
  * Latency and volume per surface over a window. An empty window is an honest empty list; a plane that is off or failing is
  * `unavailable`, never a list of zeros. (Per-source cost is not measured: the event carries counts and latency, not spend.)
  */
-export async function recallAttribution(plane: Pick<ClickHousePlane, "query">, window: { since: Date; until: Date }): Promise<{ ok: true; rows: AttributionRow[] } | { ok: false; reason: "unavailable" }> {
-	const result = await plane.query(ATTRIBUTION_SQL, { since: window.since.toISOString(), until: window.until.toISOString() });
+export async function recallAttribution(plane: Pick<ClickHousePlane, "query">, window: { since: Date; until: Date }, sql: typeof ATTRIBUTION_SQL | typeof ICEBERG_ATTRIBUTION_SQL = ATTRIBUTION_SQL): Promise<{ ok: true; rows: AttributionRow[] } | { ok: false; reason: "unavailable" }> {
+	const result = await plane.query(sql, { since: window.since.toISOString(), until: window.until.toISOString() });
 	if (!result.ok) return { ok: false, reason: "unavailable" };
 	return {
 		ok: true,

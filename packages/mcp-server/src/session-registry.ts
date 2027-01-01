@@ -73,6 +73,8 @@ export const REGISTRY_WORKTREES_MAX = 500;
 /** One live session for one worktree (or for no worktree yet), with the files it touches. Proof-free: no `lease_id`, no token. */
 export interface RegistryEntry {
 	session_id: string;
+	/** The worktree's host, set only when sessions are kept apart per checkout (`SUBSTRATE_DATAPLANE`). */
+	host?: string;
 	surface: Surface | null;
 	repo: string | null;
 	worktree_path: string | null;
@@ -83,28 +85,88 @@ export interface RegistryEntry {
 	expires_at: string | null;
 	files: readonly string[];
 	files_truncated: boolean;
+	/**
+	 * ENH-001/ENH-002 (GAP-001): the binding made explicit. `"bound"` only when a held lease populates
+	 * `lease_state`, `epoch` and `expires_at`; every other entry reads `"unbound"` — an unbound session
+	 * is named as unbound, never dressed up with a fabricated lease.
+	 */
+	binding_state: "bound" | "unbound";
+	/**
+	 * ENH-002/ENH-007 (GAP-001): a dangling graph reference is labelled stale at read, never silently
+	 * nulled or passed off as healthy. `stale_node_id` names the missing node when the entry carries
+	 * one; `stale_reason` says which check failed.
+	 */
+	stale: boolean;
+	stale_node_id: string | null;
+	stale_reason: "dangling-graph" | "unknown-graph" | null;
 }
 
 /** One `(worktree, file)` pair two or more live sessions touch, with the sessions named in sorted order. */
 export interface SessionConflict {
+	host?: string;
 	worktree_path: string;
 	file: string;
+	session_ids: readonly string[];
+}
+
+/** ENH-005 (GAP-001): one `(graph, node)` pair two or more live sessions both claim as held, with both session ids named. */
+export interface NodeConflict {
+	graph_id: string;
+	node_id: string;
 	session_ids: readonly string[];
 }
 
 export interface SessionRegistrySnapshot {
 	entries: readonly RegistryEntry[];
 	conflicts: readonly SessionConflict[];
+	/** ENH-005: graph-node binding conflicts, beside the `(worktree, file)` conflicts. */
+	node_conflicts: readonly NodeConflict[];
+	/**
+	 * ENH-003/ENH-006 (GAP-001): lease lifecycle events observed since the previous successful read of
+	 * this reader (the first successful read is the baseline and reports none). Each renewal/takeover
+	 * event is its own ledger receipt: it carries the old and new epoch.
+	 */
+	lease_events: readonly LeaseLifecycleEvent[];
 	as_of: string;
 	degraded: boolean;
+}
+
+/**
+ * ENH-003/ENH-006 (GAP-001): one lease lifecycle transition between two registry reads.
+ * `grant` — a node newly held; `renewal` — same holder, expiry moved (the receipt carries old and
+ * new epoch); `takeover` — the holder session changed (receipt carries both epochs); `expiry` — a
+ * held node no longer held. `receipted` is true exactly when the event carries both epochs a
+ * renewal/takeover receipt needs; a takeover that cannot be receipted is still named, never hidden.
+ */
+export interface LeaseLifecycleEvent {
+	kind: "grant" | "renewal" | "expiry" | "takeover";
+	session_id: string;
+	previous_session_id: string | null;
+	graph_id: string;
+	node_id: string;
+	old_epoch: number | null;
+	new_epoch: number | null;
+	old_expires_at: string | null;
+	new_expires_at: string | null;
+	receipted: boolean;
 }
 
 export interface BuildOptions {
 	/** How old a worktree's `last_seen_at` may be and still count as live. Defaults to the registry TTL. */
 	worktreeTtlMs?: number;
+	/** Tell the same path on two hosts apart: entries carry their `host`. */
+	byHost?: boolean;
+	/**
+	 * ENH-007 (GAP-001): when the caller can name the graphs that exist (e.g. from `corpus_graphs`),
+	 * an entry whose `graph_id` is outside the set is labelled stale with the missing node named.
+	 * Unset, only the in-read dangling check (a worktree graph no `graph_nodes` row names) applies.
+	 */
+	knownGraphIds?: ReadonlySet<string>;
 }
 
 export interface SessionRegistryStore {
+	/** The store keeps one worktree row per session, so entries are told apart by host. */
+	readonly perSession?: boolean;
 	/** One bounded read of the three tables. */
 	snapshot(): Promise<RegistryRows>;
 }
@@ -152,11 +214,11 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 	const entries: RegistryEntry[] = [];
 	const seen = new Set<string>();
 
-	const keyOf = (sessionId: string, worktreePath: string | null, graphId: string | null, nodeId: string | null): string =>
-		[sessionId, worktreePath ?? "", graphId ?? "", nodeId ?? ""].join("\0");
+	const keyOf = (entry: RegistryEntry): string =>
+		[entry.session_id, entry.host ?? "", entry.worktree_path ?? "", entry.graph_id ?? "", entry.node_id ?? ""].join("\0");
 
 	const emit = (entry: RegistryEntry): void => {
-		const key = keyOf(entry.session_id, entry.worktree_path, entry.graph_id, entry.node_id);
+		const key = keyOf(entry);
 		if (seen.has(key)) return;
 		seen.add(key);
 		entries.push(entry);
@@ -186,6 +248,14 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 		if (isLiveBinding(binding, nowMs)) liveBindingsBySession.set(binding.session_id, binding);
 	}
 
+	// ENH-007: graphs any node row names at all — a worktree pointing at a graph outside this set dangles.
+	const knownGraphs = new Set<string>(rows.nodes.map((node) => node.graph_id));
+	const staleness = (graphId: string | null, nodeId: string | null): Pick<RegistryEntry, "stale" | "stale_node_id" | "stale_reason"> => {
+		if (graphId === null) return { stale: false, stale_node_id: null, stale_reason: null };
+		if (options.knownGraphIds !== undefined && !options.knownGraphIds.has(graphId)) return { stale: true, stale_node_id: nodeId, stale_reason: "unknown-graph" };
+		return { stale: false, stale_node_id: null, stale_reason: null };
+	};
+
 	const sessionIds = new Set<string>([...liveWorktreesBySession.keys(), ...heldNodesBySession.keys(), ...liveBindingsBySession.keys()]);
 	for (const sessionId of sessionIds) {
 		const binding = liveBindingsBySession.get(sessionId);
@@ -206,16 +276,25 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 				expires_at: null,
 				files: [],
 				files_truncated: false,
+				binding_state: "unbound",
+				stale: false,
+				stale_node_id: null,
+				stale_reason: null,
 			});
 			continue;
 		}
 
 		for (const worktree of worktrees) {
 			const files = [...new Set(worktree.files ?? [])].sort(byCodeUnit);
+			const at = options.byHost === true ? { host: worktree.host } : {};
 			const matching = nodes.filter((node) => worktree.graph_id !== null && node.graph_id === worktree.graph_id);
 			if (matching.length === 0) {
+				// ENH-002/ENH-007: a worktree graph no node row names dangles — label it stale at read
+				// instead of returning the entry as a healthy unbound one.
+				const dangling = worktree.graph_id !== null && !knownGraphs.has(worktree.graph_id);
 				emit({
 					session_id: sessionId,
+					...at,
 					surface,
 					repo: worktree.repo,
 					worktree_path: worktree.path,
@@ -226,12 +305,15 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 					expires_at: null,
 					files,
 					files_truncated: worktree.files_truncated,
+					binding_state: "unbound",
+					...(dangling ? { stale: true, stale_node_id: null, stale_reason: "dangling-graph" as const } : staleness(worktree.graph_id, null)),
 				});
 				continue;
 			}
 			for (const node of matching) {
 				emit({
 					session_id: sessionId,
+					...at,
 					surface,
 					repo: worktree.repo,
 					worktree_path: worktree.path,
@@ -242,6 +324,8 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 					expires_at: isoOrNull(node.lease_expires_at),
 					files,
 					files_truncated: worktree.files_truncated,
+					binding_state: "bound",
+					...staleness(node.graph_id, node.node_id),
 				});
 			}
 		}
@@ -262,6 +346,8 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 				expires_at: isoOrNull(node.lease_expires_at),
 				files: [],
 				files_truncated: false,
+				binding_state: "bound",
+				...staleness(node.graph_id, node.node_id),
 			});
 		}
 	}
@@ -282,20 +368,141 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
  * registry names the same conflicts, just like the planning detector (`planning/conflicts.ts:95`).
  */
 export function detectSessionConflicts(entries: readonly RegistryEntry[]): SessionConflict[] {
-	const sessionsByKey = new Map<string, { worktree_path: string; file: string; sessions: Set<string> }>();
+	const sessionsByKey = new Map<string, { host: string | undefined; worktree_path: string; file: string; sessions: Set<string> }>();
 	for (const entry of entries) {
 		if (entry.worktree_path === null) continue;
 		for (const file of entry.files) {
-			const key = `${entry.worktree_path}\0${file}`;
+			const key = `${entry.host ?? ""}\0${entry.worktree_path}\0${file}`;
 			const group = sessionsByKey.get(key);
 			if (group) group.sessions.add(entry.session_id);
-			else sessionsByKey.set(key, { worktree_path: entry.worktree_path, file, sessions: new Set([entry.session_id]) });
+			else sessionsByKey.set(key, { host: entry.host, worktree_path: entry.worktree_path, file, sessions: new Set([entry.session_id]) });
 		}
 	}
 	return [...sessionsByKey.values()]
 		.filter((group) => group.sessions.size >= 2)
-		.map((group) => ({ worktree_path: group.worktree_path, file: group.file, session_ids: [...group.sessions].sort(byCodeUnit) }))
-		.sort((a, b) => byCodeUnit(a.worktree_path, b.worktree_path) || byCodeUnit(a.file, b.file));
+		.map((group) => ({ ...(group.host === undefined ? {} : { host: group.host }), worktree_path: group.worktree_path, file: group.file, session_ids: [...group.sessions].sort(byCodeUnit) }))
+		.sort((a, b) => byCodeUnit(a.worktree_path, b.worktree_path) || byCodeUnit(a.file, b.file) || byCodeUnit(a.host ?? "", b.host ?? ""));
+}
+
+/**
+ * ENH-005 (GAP-001): every `(graph_id, node_id)` pair two or more distinct live sessions hold at once,
+ * sorted by `(graph_id, node_id)`. Pure and deterministic, like {@link detectSessionConflicts}: any
+ * observer of the same entries names the same binding conflicts.
+ */
+export function detectNodeConflicts(entries: readonly RegistryEntry[]): NodeConflict[] {
+	const sessionsByNode = new Map<string, { graph_id: string; node_id: string; sessions: Set<string> }>();
+	for (const entry of entries) {
+		if (entry.lease_state !== "held" || entry.graph_id === null || entry.node_id === null) continue;
+		const key = `${entry.graph_id}\0${entry.node_id}`;
+		const group = sessionsByNode.get(key);
+		if (group) group.sessions.add(entry.session_id);
+		else sessionsByNode.set(key, { graph_id: entry.graph_id, node_id: entry.node_id, sessions: new Set([entry.session_id]) });
+	}
+	return [...sessionsByNode.values()]
+		.filter((group) => group.sessions.size >= 2)
+		.map((group) => ({ graph_id: group.graph_id, node_id: group.node_id, session_ids: [...group.sessions].sort(byCodeUnit) }))
+		.sort((a, b) => byCodeUnit(a.graph_id, b.graph_id) || byCodeUnit(a.node_id, b.node_id));
+}
+
+/**
+ * ENH-003/ENH-006 (GAP-001): the lease lifecycle between two registry reads, as ledger-ready events.
+ * Held entries are keyed by `(graph_id, node_id)`. A renewal/takeover event is the receipt for that
+ * transition and carries the old and new epoch; `receipted` records whether both epochs were present
+ * to carry. A held node that vanishes reads `expiry` — surfaced as an event, so a missed emission
+ * shows up as a sequence gap downstream rather than silent state drift.
+ */
+export function leaseLifecycleEvents(previous: readonly RegistryEntry[], next: readonly RegistryEntry[]): LeaseLifecycleEvent[] {
+	// Held entries keyed by (graph, node, session): two live sessions can hold one node at once (the
+	// ENH-005 conflict case), and keying by node alone would silently drop one holder's transitions.
+	const heldOf = (entries: readonly RegistryEntry[]): Map<string, RegistryEntry> => {
+		const held = new Map<string, RegistryEntry>();
+		for (const entry of entries) {
+			if (entry.lease_state !== "held" || entry.graph_id === null || entry.node_id === null) continue;
+			held.set(`${entry.graph_id}\0${entry.node_id}\0${entry.session_id}`, entry);
+		}
+		return held;
+	};
+	const before = heldOf(previous);
+	const after = heldOf(next);
+	const events: LeaseLifecycleEvent[] = [];
+	const base = (entry: RegistryEntry) => ({ graph_id: entry.graph_id as string, node_id: entry.node_id as string });
+	// A node whose holder set changed hands: pair the departed holder with the arriving one as a
+	// takeover (one event per departed/arriving pair, in sorted order); a pure arrival is a grant and
+	// a pure departure an expiry, both handled by the per-holder diff below.
+	const holdersOf = (held: Map<string, RegistryEntry>): Map<string, RegistryEntry[]> => {
+		const byNode = new Map<string, RegistryEntry[]>();
+		for (const entry of held.values()) {
+			const key = `${entry.graph_id}\0${entry.node_id}`;
+			const list = byNode.get(key);
+			if (list) list.push(entry);
+			else byNode.set(key, [entry]);
+		}
+		return byNode;
+	};
+	const beforeByNode = holdersOf(before);
+	const afterByNode = holdersOf(after);
+	const paired = new Set<string>();
+	for (const [nodeKey, afterHolders] of afterByNode) {
+		const beforeHolders = beforeByNode.get(nodeKey) ?? [];
+		const departed = beforeHolders.filter((entry) => !afterHolders.some((holder) => holder.session_id === entry.session_id)).sort((a, b) => byCodeUnit(a.session_id, b.session_id));
+		const arriving = afterHolders.filter((entry) => !beforeHolders.some((holder) => holder.session_id === entry.session_id)).sort((a, b) => byCodeUnit(a.session_id, b.session_id));
+		for (const [index, entry] of arriving.entries()) {
+			const prior = departed[index];
+			if (prior === undefined) continue;
+			paired.add(`${nodeKey}\0${entry.session_id}`);
+			paired.add(`${nodeKey}\0${prior.session_id}`);
+			events.push({ kind: "takeover", session_id: entry.session_id, previous_session_id: prior.session_id, ...base(entry), old_epoch: prior.epoch, new_epoch: entry.epoch, old_expires_at: prior.expires_at, new_expires_at: entry.expires_at, receipted: prior.epoch !== null && entry.epoch !== null });
+		}
+	}
+	for (const [key, entry] of after) {
+		if (paired.has(key)) continue;
+		const prior = before.get(key);
+		if (prior === undefined) {
+			events.push({ kind: "grant", session_id: entry.session_id, previous_session_id: null, ...base(entry), old_epoch: null, new_epoch: entry.epoch, old_expires_at: null, new_expires_at: entry.expires_at, receipted: entry.epoch !== null });
+			continue;
+		}
+		if (prior.expires_at !== entry.expires_at || prior.epoch !== entry.epoch) {
+			events.push({ kind: "renewal", session_id: entry.session_id, previous_session_id: null, ...base(entry), old_epoch: prior.epoch, new_epoch: entry.epoch, old_expires_at: prior.expires_at, new_expires_at: entry.expires_at, receipted: prior.epoch !== null && entry.epoch !== null });
+		}
+	}
+	for (const [key, entry] of before) {
+		if (paired.has(key) || after.has(key)) continue;
+		events.push({ kind: "expiry", session_id: entry.session_id, previous_session_id: null, ...base(entry), old_epoch: entry.epoch, new_epoch: null, old_expires_at: entry.expires_at, new_expires_at: null, receipted: entry.epoch !== null });
+	}
+	return events.sort((a, b) => byCodeUnit(a.graph_id, b.graph_id) || byCodeUnit(a.node_id, b.node_id) || byCodeUnit(a.kind, b.kind));
+}
+
+/** ENH-004/ENH-008 (GAP-001): the registry binding one session's `steering_list` read joins in. */
+export interface SteeringBinding {
+	session_id: string;
+	graph_id: string | null;
+	node_id: string | null;
+	lease_state: "held" | null;
+	/** The current lease epoch, carried inside `session_state` so consumers detect takeover between reads (ENH-008). */
+	lease_epoch: number | null;
+	binding_state: "bound" | "unbound";
+	stale: boolean;
+}
+
+/**
+ * ENH-004 (GAP-001): join a session's registry entries into the binding a steering read returns beside
+ * `session_state`. A held entry wins over an unbound one; without any entry the session is explicitly
+ * unbound, never partially joined.
+ */
+export function steeringBindingFor(entries: readonly RegistryEntry[], sessionId: string): SteeringBinding {
+	const mine = entries.filter((entry) => entry.session_id === sessionId);
+	const held = mine.find((entry) => entry.lease_state === "held");
+	const chosen = held ?? mine[0];
+	if (chosen === undefined) return { session_id: sessionId, graph_id: null, node_id: null, lease_state: null, lease_epoch: null, binding_state: "unbound", stale: false };
+	return { session_id: sessionId, graph_id: chosen.graph_id, node_id: chosen.node_id, lease_state: chosen.lease_state, lease_epoch: chosen.epoch, binding_state: chosen.binding_state, stale: chosen.stale };
+}
+
+/**
+ * ENH-008 (GAP-001): an epoch that moves backwards between two reads of the same binding is a
+ * conflict to report, not a value to accept. Null on either side cannot regress.
+ */
+export function epochRegression(previousEpoch: number | null, currentEpoch: number | null): boolean {
+	return previousEpoch !== null && currentEpoch !== null && currentEpoch < previousEpoch;
 }
 
 /**
@@ -319,6 +526,7 @@ export function registryRelease(snapshot: LeaseSnapshot, request: { lease_id?: s
 /** Gate-aware reader: a store failure degrades to last-known, never to a throw. One instance per process keeps the last-known snapshot. */
 export class SessionRegistry {
 	private lastKnown: SessionRegistrySnapshot | null = null;
+	private previousEntries: readonly RegistryEntry[] | null = null;
 
 	constructor(
 		private readonly store: SessionRegistryStore,
@@ -328,13 +536,19 @@ export class SessionRegistry {
 	async current(nowMs: number = Date.now()): Promise<SessionRegistrySnapshot> {
 		try {
 			const rows = await this.store.snapshot();
-			const entries = buildSessionRegistry(rows, nowMs, this.options);
-			const snapshot: SessionRegistrySnapshot = { entries, conflicts: detectSessionConflicts(entries), as_of: new Date(nowMs).toISOString(), degraded: false };
+			const entries = buildSessionRegistry(rows, nowMs, { byHost: this.store.perSession === true, ...this.options });
+			// ENH-003/ENH-006: lifecycle events are the diff against the previous successful read;
+			// the first successful read is the baseline and reports none.
+			const leaseEvents = this.previousEntries === null ? [] : leaseLifecycleEvents(this.previousEntries, entries);
+			const snapshot: SessionRegistrySnapshot = { entries, conflicts: detectSessionConflicts(entries), node_conflicts: detectNodeConflicts(entries), lease_events: leaseEvents, as_of: new Date(nowMs).toISOString(), degraded: false };
 			this.lastKnown = snapshot;
+			this.previousEntries = entries;
 			return snapshot;
 		} catch {
-			if (this.lastKnown !== null) return { ...this.lastKnown, degraded: true };
-			return { entries: [], conflicts: [], as_of: new Date(nowMs).toISOString(), degraded: true };
+			// A degraded answer replays the last-known entries but never its lease events: those were
+			// the previous read's transitions, and re-emitting them would double-count the lifecycle.
+			if (this.lastKnown !== null) return { ...this.lastKnown, degraded: true, lease_events: [] };
+			return { entries: [], conflicts: [], node_conflicts: [], lease_events: [], as_of: new Date(nowMs).toISOString(), degraded: true };
 		}
 	}
 }
@@ -347,16 +561,36 @@ export class PgSessionRegistry implements SessionRegistryStore {
 	constructor(
 		private readonly sql: SQL,
 		private readonly run: RunUnderGate = (_op, fn) => fn(),
+		/** Read one worktree row per attributed session from `worktree_sessions` (migration 81, `SUBSTRATE_DATAPLANE`). */
+		readonly perSession = false,
 	) {}
+
+	/**
+	 * One row per session that reported the checkout. A session whose last report is over an hour older than the
+	 * checkout's newest one has ended or moved on, and is left out so it cannot contend with its successor.
+	 */
+	private worktreeRows(): Promise<Array<Record<string, unknown>>> {
+		if (!this.perSession) {
+			return this.sql`select host, path, repo, branch, session_id, graph_id, last_seen_at, changed_files::text as changed_files_text, files_truncated from worktrees order by last_seen_at desc, host, path limit ${REGISTRY_WORKTREES_MAX}` as Promise<Array<Record<string, unknown>>>;
+		}
+		return this.sql`
+			select w.host, w.path, w.repo, w.branch, coalesce(s.session_id, w.session_id) as session_id,
+			       case when s.session_id is null then w.graph_id else s.graph_id end as graph_id,
+			       coalesce(s.last_seen_at, w.last_seen_at) as last_seen_at,
+			       (case when s.session_id is null then w.changed_files else s.changed_files end)::text as changed_files_text,
+			       case when s.session_id is null then w.files_truncated else s.files_truncated end as files_truncated
+			from worktrees w
+			left join worktree_sessions s on s.host = w.host and s.path = w.path and s.last_seen_at >= w.last_seen_at - interval '1 hour'
+			order by coalesce(s.last_seen_at, w.last_seen_at) desc, w.host, w.path, s.session_id
+			limit ${REGISTRY_WORKTREES_MAX}` as Promise<Array<Record<string, unknown>>>;
+	}
 
 	async snapshot(): Promise<RegistryRows> {
 		return this.run("sessions.registry", async () => {
 			const [nodeRows, bindingRows, worktreeRows] = await Promise.all([
 				this.sql`select graph_id, node_id, claimed_by, claim_session, claimed_at, lease_expires_at, lease_heartbeat_at, lease_epoch from graph_nodes where claimed_by is not null and claim_session is not null order by graph_id, node_id limit ${REGISTRY_NODES_MAX}` as Promise<Array<Record<string, unknown>>>,
 				this.sql`select session_id, owner_surface, repo_id, expires_at, closed_at from live_session_bindings where closed_at is null order by session_id limit ${REGISTRY_BINDINGS_MAX}` as Promise<Array<Record<string, unknown>>>,
-				this.sql`select host, path, repo, branch, session_id, graph_id, last_seen_at, changed_files::text as changed_files_text, files_truncated from worktrees order by last_seen_at desc, host, path limit ${REGISTRY_WORKTREES_MAX}` as Promise<
-					Array<Record<string, unknown>>
-				>,
+				this.worktreeRows(),
 			]);
 			return {
 				nodes: nodeRows.map((row) => ({

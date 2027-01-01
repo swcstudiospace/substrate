@@ -1,0 +1,49 @@
+[Unit]
+Description=Agent Substrate OpenWiki ingest: regenerate the wiki when origin/main has moved (substrate-openwiki-ingest.timer; staged, opt-in)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/opt/agent-substrate/current/scripts/openwiki-ingest.ts
+
+[Service]
+# One pass: fetch main into a private bare mirror and exit when OpenWiki already holds that commit's wiki. Does nothing
+# unless the environment file sets SUBSTRATE_OPENWIKI=on. A oneshot may wait for the generation (SUBSTRATE_OPENWIKI_WAIT_S);
+# the timer starts no second run meanwhile. Staged, not installed (docs/openwiki.md). git reaches the private repository
+# through the stored credential under HOME=/root, which is why this runs as root like the other sweeps; install the
+# 30-sandbox drop-in beside it (docs/openwiki.md) for the Class A confinement (docs/runbooks/vps-hardening.md).
+# The filesystem and kernel limits at the end of this section apply without it; it adds the capability limits.
+Type=oneshot
+# systemd sets no start timeout on a oneshot by default; stated so the wait for a generation is not cut at 90 s.
+TimeoutStartSec=infinity
+Environment=HOME=/root
+WorkingDirectory=/opt/agent-substrate/current
+ExecStart=/root/.local/share/reflex/bun/bin/bun scripts/openwiki-ingest.ts
+EnvironmentFile=-/etc/substrate/substrate-openwiki.env
+
+StateDirectory=substrate/openwiki
+# 0700: local users cannot read the staged planning records. The OpenWiki container reaches source/ through its own
+# bind mount, which the parent mode does not affect.
+StateDirectoryMode=0700
+
+SyslogIdentifier=substrate-openwiki-ingest
+
+Slice=substrate.slice
+# A background pass: it yields CPU and IO to the server and the stores.
+Nice=15
+CPUQuota=25%
+MemoryMax=1G
+TasksMax=256
+IOSchedulingClass=idle
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# The checkout and /root (bun, the git credential) are only read; the state directory is the one writable path.
+ReadWritePaths=/var/lib/substrate/openwiki
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -215,7 +215,7 @@ describe("bankStats and bankConfig", () => {
 		const fake = new HindsightFake();
 		seed(fake, "sub-a", 2);
 		fake.statsOverride["sub-a"] = { pending_operations: 3, failed_operations: 1, last_memory_write_at: "2026-10-14T08:00:00.000Z" };
-		expect(await bankStats(CONFIG, "sub-a", fake.fetch)).toEqual({ ok: true, value: { pending_operations: 3, failed_operations: 1, last_write_at: "2026-10-14T08:00:00.000Z" } });
+		expect(await bankStats(CONFIG, "sub-a", fake.fetch)).toEqual({ ok: true, value: { pending_operations: 3, failed_operations: 1, pending_consolidation: null, failed_consolidation: null, last_write_at: "2026-10-14T08:00:00.000Z" } });
 		expect(await bankConfig(CONFIG, "sub-a", fake.fetch)).toEqual({ ok: true, value: { retain_extraction_mode: "chunks" } });
 	});
 

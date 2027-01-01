@@ -1,0 +1,101 @@
+dashboard_title: Fabric health
+slug: fabric-health
+published: true
+uuid: "9a38acff-d79b-5214-a3b0-37dc7cf17022"
+position:
+  DASHBOARD_VERSION_KEY: v2
+  ROOT_ID:
+    id: ROOT_ID
+    type: ROOT
+    children:
+      - GRID_ID
+  GRID_ID:
+    id: GRID_ID
+    type: GRID
+    children:
+      - ROW-1
+      - ROW-2
+      - ROW-3
+    parents:
+      - ROOT_ID
+  HEADER_ID:
+    id: HEADER_ID
+    type: HEADER
+    meta:
+      text: Fabric health
+  ROW-1:
+    id: ROW-1
+    type: ROW
+    children:
+      - CHART-1
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-1:
+    id: CHART-1
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-1
+    meta:
+      chartId: 1
+      uuid: "9bea9671-093a-51a6-b908-30388b6d182e"
+      sliceName: Warehouse sync lag by table
+      width: 12
+      height: 50
+  ROW-2:
+    id: ROW-2
+    type: ROW
+    children:
+      - CHART-2
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-2:
+    id: CHART-2
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-2
+    meta:
+      chartId: 2
+      uuid: c4505c08-d801-53aa-8e3e-0655896824c4
+      sliceName: Failed sync writes per day
+      width: 12
+      height: 50
+  ROW-3:
+    id: ROW-3
+    type: ROW
+    children:
+      - CHART-3
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-3:
+    id: CHART-3
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-3
+    meta:
+      chartId: 3
+      uuid: e5a5972e-4df5-5030-aebd-fd9d7fea4dee
+      sliceName: Warning events per hour
+      width: 12
+      height: 50
+metadata:
+  color_scheme: supersetColors
+  refresh_frequency: 0
+version: "1.0.0"

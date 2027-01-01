@@ -44,6 +44,51 @@ export function parseRecallRecord(value: unknown): RecordedRecall | null {
 	return { recallId: v.recallId, hits };
 }
 
+/** One stored verdict on one served entry: a `recall_feedback` row, as far as the join reads it. */
+export interface RecallVerdictRow {
+	recallId: string;
+	itemKey: string;
+	outcome: string;
+}
+
+/** `recall_feedback.outcome` as a replay verdict. A Map, so no outcome text can reach an object prototype key. */
+const VERDICTS = new Map<string, 0 | 1>([
+	["used", 1],
+	["helpful", 1],
+	["ignored", 0],
+	["contradicted", 0],
+]);
+
+/**
+ * Sets each hit's `outcome` from the verdict stored for its (recallId, key); a hit with no verdict is left as it was. A record that
+ * does not parse is passed through untouched, so {@link replayRecalls} still counts it as skipped. Pure.
+ */
+export function joinVerdicts(records: readonly unknown[], rows: readonly RecallVerdictRow[]): unknown[] {
+	const byRecall = new Map<string, Map<string, 0 | 1>>();
+	for (const row of rows) {
+		const outcome = VERDICTS.get(row.outcome);
+		if (outcome === undefined) continue;
+		let items = byRecall.get(row.recallId);
+		if (items === undefined) {
+			items = new Map();
+			byRecall.set(row.recallId, items);
+		}
+		items.set(row.itemKey, outcome);
+	}
+	return records.map((raw) => {
+		const record = parseRecallRecord(raw);
+		const items = record === null ? undefined : byRecall.get(record.recallId);
+		if (record === null || items === undefined) return raw;
+		return {
+			recallId: record.recallId,
+			hits: record.hits.map((hit) => {
+				const outcome = items.get(hit.key);
+				return outcome === undefined ? hit : { ...hit, outcome };
+			}),
+		};
+	});
+}
+
 /** The order the weights give: reciprocal-rank fusion of the recorded ranks, ties by key. Pure. */
 export function rankUnder(hits: readonly RecordedHit[], weights: Weights, k = RRF_K): string[] {
 	return hits

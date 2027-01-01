@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseRecallRecord, rankUnder, replayRecalls } from "./recall-replay.ts";
+import { joinVerdicts, parseRecallRecord, rankUnder, replayRecalls } from "./recall-replay.ts";
 
 const rec = (id: string, hits: { key: string; ranks: Record<string, number>; outcome?: number }[]) => ({ recallId: id, hits });
 
@@ -33,5 +33,25 @@ describe("replayRecalls (NF21)", () => {
 		const none = replayRecalls([rec("r", [{ key: "a", ranks: { s: 1 } }])], {}, {});
 		expect(none.hitRate).toEqual({ baseline: null, candidate: null, judged: 0 });
 		expect(rankUnder([{ key: "b", ranks: { s: 1 } }, { key: "a", ranks: { s: 1 } }], {})).toEqual(["a", "b"]);
+	});
+});
+
+describe("joinVerdicts", () => {
+	test("used and helpful are 1, ignored and contradicted are 0, no verdict stays unset", () => {
+		const hits = ["a", "b", "c", "d", "e"].map((key, i) => ({ key, ranks: { index: i + 1 } }));
+		const rows = [
+			{ recallId: "r", itemKey: "a", outcome: "used" },
+			{ recallId: "r", itemKey: "b", outcome: "helpful" },
+			{ recallId: "r", itemKey: "c", outcome: "ignored" },
+			{ recallId: "r", itemKey: "d", outcome: "contradicted" },
+			{ recallId: "other", itemKey: "e", outcome: "used" },
+		];
+		const [joined] = joinVerdicts([{ recallId: "r", hits }], rows);
+		expect(parseRecallRecord(joined)?.hits.map((h) => h.outcome)).toEqual([1, 1, 0, 0, undefined]);
+	});
+
+	test("an unparseable record is passed through, so the replay still counts it skipped", () => {
+		const joined = joinVerdicts(["junk", { recallId: "r", hits: [{ key: "a", ranks: { index: 1 } }] }], []);
+		expect(replayRecalls(joined, {}, {})).toMatchObject({ recalls: 1, skipped: 1 });
 	});
 });

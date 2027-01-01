@@ -1,0 +1,48 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+# The anda-contract crate: a standalone Cargo workspace (its own Cargo.toml
+# declares [workspace]), built here natively with rules_rust. Third-party
+# dependencies are spliced from the crate's committed Cargo.lock by
+# crate_universe (the anda_crates repo in MODULE.bazel).
+rust_library(
+    name = "anda_contract",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    edition = "2021",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@anda_crates//:serde",
+        "@anda_crates//:serde_json",
+        "@anda_crates//:ts-rs",
+    ],
+)
+
+# The crate's only test, export_bindings, is a code generator, not an
+# assertion: it WRITES the generated TypeScript declarations into the source
+# tree at CARGO_MANIFEST_DIR/../../packages/mcp-server/src/planes/
+# anda-types.generated.ts (see src/lib.rs). Bazel runfiles are read-only, so
+# it cannot run in the test sandbox; regeneration stays on the legacy cargo
+# invocation documented in the crate itself
+# (cargo test --manifest-path tools/anda-contract/Cargo.toml export_bindings).
+# Declared manual with this reason; the library target above is the Bazel
+# surface, and it builds in //....
+rust_test(
+    name = "anda_contract_test",
+    crate = ":anda_contract",
+    edition = "2021",
+    tags = ["manual"],
+)
+
+# This package's files for the wrapped Bun suites: the root //:bun_tree glob
+# stops at package boundaries, so each package hands its own files over.
+filegroup(
+    name = "bun_tree_part",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "**/__pycache__/**",
+            "target/**",
+        ],
+    ),
+    visibility = ["//:__pkg__"],
+)

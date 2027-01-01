@@ -15,7 +15,9 @@ prepares a worktree, launches a session, and watches for a landed claim.
    stops the tick before any call. Staged default and end state: **on**.
    It is `0` only inside the bounded, operator-approved live window, and
    the proof ends by setting `1` back.
-3. Reap (watch, time out, kill) then tick (poll → resolve → decide → act).
+3. Apply resume requests, re-adopt VM tasks, hold the Hermes sessions a restart
+   cut off, reap (watch, time out, kill), then tick (poll → resolve → decide → act).
+   `--dry-run` skips the first three.
 4. `--once` without `--dry-run` is refused: a real launch must stay under
    the loop's claim watch. Rehearsal is `--once --dry-run`.
 
@@ -28,7 +30,7 @@ Each non-dispatch decision posts at most one once-only comment per marker. Body 
 with `substrate-dispatcher:` and carries the stable `[<marker>]` tag; the comment is
 skipped when the tag is among the issue's last 50 comments, so a decision repeated on
 later ticks (for example `at-capacity`) posts nothing new. A session already running
-for the issue posts one `already-running` comment; an issue the registry gave up on is skipped without a comment.
+for the issue posts one `already-running` comment; a held issue is skipped without a comment.
 
 | Marker | Meaning | Retried? |
 | --- | --- | --- |
@@ -36,20 +38,53 @@ for the issue posts one `already-running` comment; an issue the registry gave up
 | `no-node` | no registered graph node for the issue | next tick |
 | `already-claimed` | node already claimed | next tick |
 | `invalid-graph-id` | graph id unsafe as worktree name | no |
-| `invalid-ids` | identifier/node/graph/repo unsafe for the prompt | no, gives up |
+| `invalid-ids` | identifier/node/graph/repo unsafe for the prompt | no, held |
 | `no-checkout` | no verified checkout of the repo on this host | next tick |
 | `low-disk` | under `SUBSTRATE_WORKTREE_MIN_FREE_GB` (default 5 GiB) free on the filesystem holding the first `SUBSTRATE_WORKTREE_ROOTS` entry, or on `/` when none is set ([worktree-fleet.md](worktree-fleet.md)) | next tick |
 | `path-conflict` | worktree path taken by something untracked | next tick |
 | `git-failed` | git could not prepare the worktree | next tick |
 | `host-refused` | substrate-host refused the task | next tick |
 | `host-unreachable` | substrate-host not reachable, or a 401/403 rejection | next tick after a connect failure or a 401/403; after an ambiguous reply, when `readopt()` resolves the kept record; emits nothing |
-| `exited-unclaimed` | hermes exited without claiming; label removed | no, gives up |
-| `claim-timeout` | no claim in 15 min; label removed | no, gives up |
+| `exited-unclaimed` | hermes exited without claiming; label removed | no, held |
+| `claim-timeout` | no claim in 15 min; label removed | no, held |
+| `host-restart` | the dispatcher restarted before a hermes session's node landed; label removed | no, held |
 | `at-capacity` | every dispatch slot is busy (at most 2 sessions); queued, not dispatched | next tick; emits nothing |
 | `graph-busy` | this graph already has a running session; queued, not dispatched | next tick; emits nothing |
 | `already-running` | a session for this issue is already running; no second launch | next tick; emits nothing |
 
-Give-ups persist in `STATE_DIR/given_up.json` (0600, atomic replace) and survive a restart: a new process never relaunches a given-up issue. A dispatcher restart ends every dispatched Hermes session, by design: the unit keeps the default `KillMode=control-group`, so a stop or restart takes the sessions in its cgroup with it. VM tasks (`dispatch:claude-code`) run on substrate-host outside that cgroup, and the dispatcher re-adopts their persisted records from `vm_tasks.json` under `STATE_DIR` on its next start.
+## Held issues
+
+A held issue is never launched, across restarts, until an operator resumes it.
+Holds persist in `STATE_DIR/held.json` (0600, atomic replace) with the issue's
+identifier, graph node, reason and origin. An older `given_up.json` is read as
+held issues and replaced on the next save.
+
+To resume one, re-add its `dispatch:<surface>` label (if it was removed) and run
+on the dispatcher host:
+
+```bash
+PYTHONPATH=/opt/agent-substrate/current/packages/dispatcher/src \
+  python3 -m substrate_dispatcher resume SWC-123   # identifier or issue id
+```
+
+The command files a request under `STATE_DIR/resume/`; the running loop applies
+it on its next pass (after a terminated session has exited). Re-adding the label
+alone does nothing. Once-only comments are not repeated if the issue is held
+again for the same reason.
+
+A hold and its resume are also recorded on the node as `loop.transition` events
+(`PHASE_BLOCKED`, then `PHASE_QUEUED`), numbered after the graph's stored
+transitions. This is fail-open: `held.json` is the authority.
+
+## Restarts
+
+A dispatcher restart ends every dispatched Hermes session, by design: the unit
+keeps the default `KillMode=control-group`, so a stop or restart takes the
+sessions in its cgroup with it. Every launch is recorded in
+`STATE_DIR/vm_tasks.json`; on the next start a Hermes record whose node has not
+landed (`started_review`/`completed`) is held as `host-restart`, not relaunched.
+VM tasks (`dispatch:claude-code`) run on substrate-host outside that cgroup, and
+the dispatcher re-adopts their records.
 
 ## Session lifecycle
 
@@ -71,7 +106,7 @@ Give-ups persist in `STATE_DIR/given_up.json` (0600, atomic replace) and survive
 registry contract: the tick routes the candidate through `HostClient`
 (`POST /tasks` on the loopback API) and watches the returned `RemoteTask`
 with the identical reap — landed-claim evidence counts as success, an
-exit-without-claim gives up as `exited-unclaimed`, 900 s without evidence
+exit-without-claim is held as `exited-unclaimed`, 900 s without evidence
 times out as `claim-timeout`. The POST body carries graph/node/identifier/
 repo/worktree ids only with the substrate bearer header, never issue text.
 
@@ -123,8 +158,8 @@ not a default anyone can widen: labelling is the trust boundary.
 ## Linear writes
 
 Additive only. At most one idempotent marker comment per non-dispatch; label
-removal only of the candidate's own `dispatch:<surface>` label on give-up
-paths, via `removedLabelIds`. The `dispatch:*` → `agent:<surface>` move on
+removal only of the candidate's own `dispatch:<surface>` label when the
+issue is held, via `removedLabelIds`. The `dispatch:*` → `agent:<surface>` move on
 landed claims is the Phase 23 mirror's write, never the dispatcher's. No
 issue creation, no state moves toward Done.
 
@@ -135,7 +170,7 @@ the substrate bearer, fail-open (a refused emit never blocks the tick),
 ids only, never issue text:
 
 - launch → `dispatch.outcome{outcome: launched}` (kind `note`)
-- terminal non-dispatch / give-up → `dispatch.failed{reason: <marker>}`
+- terminal non-dispatch / hold → `dispatch.failed{reason: <marker>}`
   (kind `warning`); `host-unreachable`, `at-capacity`, `graph-busy` and `already-running` (queued retries)
   and already-commented skips emit nothing.
 

@@ -59,6 +59,7 @@ describe("auditMode", () => {
 			"warehouse_search",
 			"warehouse_coverage",
 			"checkpoint_verify",
+			"graph_continuum",
 			"memory_verify",
 			"session_rollback_plan",
 			"planning_status",
@@ -191,6 +192,18 @@ describe("auditMode", () => {
 			expect(FAIL_CLOSED_TOOLS.has(tool)).toBe(false);
 			expect(auditMode(tool)).toBe("fail-open");
 		}
+	});
+
+	test("the insight catalogue is fail-open; running an insight is recorded before it runs", () => {
+		// `insight_run` reaches operator-only sources, so an unwritable audit file must refuse it.
+		expect(auditMode("insight_list")).toBe("fail-open");
+		expect(auditMode("insight_run")).toBe("fail-closed");
+		expect(FAIL_CLOSED_TOOLS.has("insight_run")).toBe(true);
+	});
+
+	test("a data plane query is recorded before it runs, since some queries move records", () => {
+		expect(auditMode("dataplane_query")).toBe("fail-closed");
+		expect(auditMode("dataplane_get")).toBe("fail-open");
 	});
 
 	test("every served tool and REST route has an explicit audit decision", () => {

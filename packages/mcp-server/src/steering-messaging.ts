@@ -12,6 +12,7 @@
  * a service. The access decisions (the sender's own session binding, the target live in the same repository, who may read receipts) are the
  * service's.
  */
+import { envFlag } from "./env-flag.ts";
 import type { SteeringRecord } from "./planning/steering.ts";
 
 export const MESSAGE_QUEUED_ACTION = "steering.message.queued";
@@ -29,7 +30,7 @@ export interface SteeringMessagingSettings {
 }
 
 export function steeringMessagingFromEnv(env: Record<string, string | undefined> = process.env): SteeringMessagingSettings {
-	return { enabled: (env.SUBSTRATE_STEERING_MESSAGING?.trim().toLowerCase() ?? "") === "on" };
+	return { enabled: envFlag(env.SUBSTRATE_STEERING_MESSAGING) };
 }
 
 /** One message this process sent: who, to whom, and when. Carries no body. */
@@ -106,7 +107,8 @@ export function buildReceipts(events: readonly MessageEventRow[], record: Steeri
 		const held = earliest.get(kind);
 		if (held === undefined || event.ts < held) earliest.set(kind, event.ts);
 	}
-	if (record !== null && record.state === "acknowledged") {
+	// A directive the plane closed itself (a timeout or a withdrawal) is not the session's answer.
+	if (record !== null && record.state === "acknowledged" && record.reason === undefined) {
 		const kind: ReceiptKind = record.outcome === "applied" ? "applied" : "declined";
 		earliest.set(kind, new Date(record.acknowledgedAtMs).toISOString());
 	}

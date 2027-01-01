@@ -10,11 +10,13 @@
  * so a stored number cannot change without breaking the chain. A session that began before the flag has an unnumbered tip; its first numbered
  * event is 0 and starts a new run. Pure: the numbering rule and the verifier test without a ledger.
  */
+import { envFlag } from "./env-flag.ts";
+
 export const EVENT_SEQ_KEY = "_seq";
 
-/** `SUBSTRATE_EVENT_SEQ`: off unless exactly `on`. */
+/** `SUBSTRATE_EVENT_SEQ`: off unless 1, true, yes or on. */
 export function eventSeqFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 /** The payload with its own position stamped, whatever the caller sent under that key. A scalar or array payload is kept under `_payload`, as `_ik` does. */

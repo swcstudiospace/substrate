@@ -43,6 +43,7 @@ import type { SubstrateConfig } from "./config.ts";
 import { dragonflyGateVerdict } from "./fabric/dragonfly-readiness.ts";
 import { REDACTED, redact } from "./redact.ts";
 import { MAX_RECALL_TTL_S } from "./recall-snapshot.ts";
+import { UNTRUSTED_DOCS_NOTICE } from "./docs-notice.ts";
 
 export const CACHE_PREFIX = "substrate:v1";
 
@@ -576,6 +577,8 @@ export class ReadThroughCache {
 	private readonly adaptive: CacheAdaptive | null;
 	private hits = 0;
 	private misses = 0;
+	private readonly classCounts = new Map<CacheKeyClass, { hits: number; misses: number }>();
+	private readonly countingSince = new Date().toISOString();
 	private bypasses = 0;
 	private errors = 0;
 	private coalesced = 0;
@@ -631,6 +634,12 @@ export class ReadThroughCache {
 		return state === "ok" || state === "degraded";
 	}
 
+	/** Cumulative hits and misses per key class since this process started; null while the cache is off or unreachable. */
+	classCounters(): { startedAt: string; classes: { keyClass: CacheKeyClass; hits: number; misses: number }[] } | null {
+		if (!this.enabled || this.degraded) return null;
+		return { startedAt: this.countingSince, classes: [...this.classCounts].map(([keyClass, counts]) => ({ keyClass, ...counts })) };
+	}
+
 	health(): CacheHealth {
 		return {
 			enabled: this.enabled,
@@ -675,6 +684,8 @@ export class ReadThroughCache {
 		onDeadline?: () => T;
 		/** True skips the fresh-hit read, so the load always runs and its answer replaces the entry. Generations are still read and loads still coalesce; stale-while-revalidate is not served. */
 		refresh?: boolean;
+		/** Called when the answer comes from the store (a fresh hit or a stale last-good value), not from a load. */
+		onStoredHit?: () => void;
 	}): Promise<T> {
 		const klass = request.klass;
 		if (!this.enabled || !this.redis) {
@@ -715,6 +726,7 @@ export class ReadThroughCache {
 					this.noteConnected();
 					this.count("hit", klass);
 					if (this.adaptive !== null && isAdaptiveClass(klass)) void this.adaptive.record(klass, "hit");
+					request.onStoredHit?.();
 					return parsed.value;
 				}
 				// MF22: an entry past its own expiry is a miss, not a bad payload; the load below replaces it.
@@ -746,6 +758,7 @@ export class ReadThroughCache {
 					// An advertisement hook must not fail the answer it describes.
 				}
 				this.startRefresh(klass, key, redis, swr);
+				request.onStoredHit?.();
 				return stale.value;
 			}
 		} else if (swr && this.swrMode === "shadow") {
@@ -1332,9 +1345,17 @@ export class ReadThroughCache {
 	}
 
 	private count(result: CacheResult, klass: CacheKeyClass): void {
-		if (result === "hit") this.hits += 1;
-		else if (result === "miss") this.misses += 1;
-		else if (result === "bypass") this.bypasses += 1;
+		if (result === "hit" || result === "miss") {
+			const counts = this.classCounts.get(klass) ?? { hits: 0, misses: 0 };
+			this.classCounts.set(klass, counts);
+			if (result === "hit") {
+				this.hits += 1;
+				counts.hits += 1;
+			} else {
+				this.misses += 1;
+				counts.misses += 1;
+			}
+		} else if (result === "bypass") this.bypasses += 1;
 		else if (result === "coalesced") this.coalesced += 1;
 		else if (result === "stale") this.stale += 1;
 		else if (result === "would_serve_stale") this.wouldServeStale += 1;
@@ -1471,8 +1492,134 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 	}
 	if (klass === "docs-search") {
 		if (!value || typeof value !== "object") return false;
-		const reply = value as { chunks?: unknown; untrusted?: unknown };
-		return Array.isArray(reply.chunks) && typeof reply.untrusted === "string";
+		const reply = value as { chunks?: unknown; untrusted?: unknown; degraded?: unknown; fallback?: unknown; degraded_datasets?: unknown; backend?: unknown; reason?: unknown };
+		// F-112/F-115: a *missing* `backend` is a miss (required-backend reply shape; it cannot be
+		// invented on rehydration); a missing `untrusted` alone is tolerated and restored to
+		// `UNTRUSTED_DOCS_NOTICE` in `parseEnvelope`. Present-but-malformed fields are rejected.
+		if (!Array.isArray(reply.chunks) || (reply.untrusted !== undefined && typeof reply.untrusted !== "string")) return false;
+		// F-85: a chunk entry that is an array (or non-object) is corrupt, not a citable chunk — a miss, never rehydrated-and-served.
+		if (!reply.chunks.every((chunk) => chunk !== null && typeof chunk === "object" && !Array.isArray(chunk))) return false;
+		// F-86/F-112: `reason`, when present, is text. `backend` is required and must name a real backend.
+		if (
+			reply.backend !== "lightrag" &&
+			reply.backend !== "index" &&
+			reply.backend !== "hindsight" &&
+			reply.backend !== "none"
+		)
+			return false;
+		if (reply.reason !== undefined && typeof reply.reason !== "string") return false;
+		// F-53: strict degradation fields, so a malformed legacy/corrupt entry is rejected, not rehydrated-and-served.
+		if (reply.degraded !== undefined && typeof reply.degraded !== "boolean") return false;
+		if (reply.fallback !== undefined && reply.fallback !== "hindsight") return false;
+		if (
+			reply.degraded_datasets !== undefined &&
+			(!Array.isArray(reply.degraded_datasets) ||
+				!reply.degraded_datasets.every(
+					(entry) =>
+						entry !== null &&
+						typeof entry === "object" &&
+						!Array.isArray(entry) &&
+						typeof (entry as { dataset?: unknown }).dataset === "string" &&
+						typeof (entry as { reason?: unknown }).reason === "string",
+				))
+		)
+			return false;
+		// F-82: degradation hardening alone is not enough — a corrupt legacy entry whose
+		// nested `graph`/`context`/`tandem` objects are malformed must be a miss, not
+		// rehydrated-and-served by `parseEnvelope`'s spread. Validate their core shapes.
+		const nested = value as { graph?: unknown; context?: unknown; tandem?: unknown; steering?: unknown; rerank?: unknown };
+		const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+		const isFiniteCount = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v);
+		if (nested.graph !== undefined && (!isRecord(nested.graph) || !isFiniteCount(nested.graph.entities) || !isFiniteCount(nested.graph.relations))) return false;
+		// F-103: any nested citation graph must carry string entity names and a numeric relation count when present.
+		for (const chunk of reply.chunks as Array<Record<string, unknown>>) {
+			if (chunk.graph !== undefined && (!isRecord(chunk.graph) || !Array.isArray(chunk.graph.entities) || !chunk.graph.entities.every((e) => typeof e === "string") || (chunk.graph.relations !== undefined && !isFiniteCount(chunk.graph.relations)))) return false;
+			if (chunk.provenance !== undefined && !isRecord(chunk.provenance)) return false;
+		}
+		// F-106: validate each entry's core fields, not just record-ness — `{}` or a non-string
+		// `id`/`text` (memory) / `id`/`ts`/`kind`/`surface`/`summary` (event) is a miss, never
+		// rehydrated-and-served. `scope`/`repo` are `string | null` on a real `DocsContextMemory`.
+		// F-127: legacy entries may omit `scope`/`repo` (undefined dropped by JSON) or other
+		// core fields — tolerate missing (rehydrated in `parseEnvelope`), reject present-but-malformed.
+		const memoryOk = (m: unknown): boolean =>
+			isRecord(m) &&
+			typeof m.id === "string" &&
+			(m.text === undefined || typeof m.text === "string") &&
+			(m.scope === undefined || typeof m.scope === "string" || m.scope === null) &&
+			(m.repo === undefined || typeof m.repo === "string" || m.repo === null);
+		const eventOk = (e: unknown): boolean =>
+			isRecord(e) &&
+			typeof e.id === "string" &&
+			(e.ts === undefined || typeof e.ts === "string") &&
+			(e.kind === undefined || typeof e.kind === "string") &&
+			(e.surface === undefined || typeof e.surface === "string") &&
+			(e.summary === undefined || typeof e.summary === "string");
+		// F-111: a legacy `context` may omit `memories`/`events`/`untrusted` — tolerate missing
+		// (rehydrated in `parseEnvelope`), reject present-but-malformed.
+		if (
+			nested.context !== undefined &&
+			(!isRecord(nested.context) ||
+				(nested.context.memories !== undefined && (!Array.isArray(nested.context.memories) || !nested.context.memories.every(memoryOk))) ||
+				(nested.context.events !== undefined && (!Array.isArray(nested.context.events) || !nested.context.events.every(eventOk))) ||
+				(nested.context.untrusted !== undefined && typeof nested.context.untrusted !== "string") ||
+				(nested.context.degraded !== undefined && typeof nested.context.degraded !== "string"))
+		)
+			return false;
+		if (
+			nested.tandem !== undefined &&
+			(!isRecord(nested.tandem) ||
+				(nested.tandem.leg !== "ok" && nested.tandem.leg !== "empty" && nested.tandem.leg !== "timeout" && nested.tandem.leg !== "failed") ||
+				!isFiniteCount(nested.tandem.lightrag) ||
+				!isFiniteCount(nested.tandem.hindsight) ||
+				!isFiniteCount(nested.tandem.deduplicated))
+		)
+			return false;
+		// F-118: malformed `steering` (per-call, never storable) and malformed known chunk
+		// fields are corrupt entries — a miss, not rehydrated-and-served whole. Unknown extra
+		// fields are dropped by `parseEnvelope` normalization below.
+		if (
+			nested.steering !== undefined &&
+			(!isRecord(nested.steering) ||
+				!isFiniteCount(nested.steering.count) ||
+				typeof nested.steering.untrusted !== "string" ||
+				!Array.isArray(nested.steering.entries) ||
+				!nested.steering.entries.every(
+					(e) =>
+						isRecord(e) &&
+						typeof e.id === "string" &&
+						typeof e.body === "string" &&
+						isFiniteCount(e.age_ms) &&
+						(e.action === undefined || typeof e.action === "string") &&
+						(e.priority === undefined || typeof e.priority === "string"),
+				))
+		)
+			return false;
+		// F-143: a present `rerank` must be well-formed (boolean `applied`, finite `moved`) —
+		// a miss, never silently stripped on rehydration.
+		if (
+			nested.rerank !== undefined &&
+			(!isRecord(nested.rerank) || typeof nested.rerank.applied !== "boolean" || !isFiniteCount(nested.rerank.moved))
+		)
+			return false;
+		for (const chunk of reply.chunks as Array<Record<string, unknown>>) {
+			for (const f of ["title", "source_url", "heading_path", "commit", "dataset_commit", "snippet", "document_id", "chunk_id", "dataset"] as const) {
+				if (chunk[f] !== undefined && typeof chunk[f] !== "string") return false;
+			}
+			if (chunk.score !== undefined && !isFiniteCount(chunk.score)) return false;
+			if (chunk.pin_age_ms !== undefined && !isFiniteCount(chunk.pin_age_ms)) return false;
+			if (chunk.origin !== undefined && chunk.origin !== "lightrag" && chunk.origin !== "hindsight") return false;
+			if (chunk.stale !== undefined && typeof chunk.stale !== "boolean") return false;
+			if (chunk.superseded_by !== undefined && chunk.superseded_by !== null && typeof chunk.superseded_by !== "string") return false;
+			if (chunk.derived !== undefined && chunk.derived !== true) return false;
+			if (chunk.provenance !== undefined) {
+				if (typeof chunk.provenance !== "object" || chunk.provenance === null) return false;
+				const prov = chunk.provenance as Record<string, unknown>;
+				for (const f of ["bank", "document_id", "graph_id", "session_id", "node_id", "file_path", "chunk_id"] as const) {
+					if (prov[f] !== undefined && typeof prov[f] !== "string") return false;
+				}
+			}
+		}
+		return true;
 	}
 	if (klass === "emb") {
 		if (!value || typeof value !== "object") return false;
@@ -1525,12 +1672,94 @@ function embeddingEntryOk(dim: unknown, b64: unknown): boolean {
 
 function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok: true; value: T } | { ok: false; expired?: true } {
 	try {
-		const parsed = JSON.parse(raw) as { v?: unknown; exp?: unknown };
+		const parsed: unknown = JSON.parse(raw);
 		if (!parsed || typeof parsed !== "object" || !("v" in parsed)) return { ok: false };
 		// MF22: an envelope with its own expiry is never served at or past it, whatever TTL the store still holds.
-		if (nowMs !== undefined && typeof parsed.exp === "number" && nowMs >= parsed.exp) return { ok: false, expired: true };
-		if (!shapeOk(klass, parsed.v)) return { ok: false };
-		return { ok: true, value: parsed.v as T };
+		if (nowMs !== undefined && "exp" in parsed && typeof parsed.exp === "number" && nowMs >= parsed.exp) return { ok: false, expired: true };
+		// Phase 145 cache-read boundary: a `docs-search` reply stored before `degraded` was required must
+		// be rehydrated here, where every reader (`getOrLoad` hit/stale, `peek`, `peekMany`, persist round-trip)
+		// passes through — not only in `service.searchDocs`. The raw fields are validated by `shapeOk`
+		// BEFORE rehydration (an absent flag passes, so a legacy entry reaches rehydration and is a hit;
+		// a present malformed marker is a corrupt entry and a miss). Invariants (fallback, a
+		// `hindsight`/`none` backend, `degraded_datasets`) win over a contradictory stored boolean,
+		// mirroring `withInferredDegraded`: bare `hindsight` DOES imply degraded (F-100: `hindsight`
+		// is never a configured backend, so it rehydrates `degraded: true` and is evicted/refused
+		// at the store/replay boundaries, not served healthy).
+		let value: unknown = parsed.v;
+		let validated = false;
+		if (klass === "docs-search" && value !== null && typeof value === "object") {
+			const reply = value as { degraded?: unknown; fallback?: unknown; backend?: unknown; degraded_datasets?: unknown; chunks?: unknown; graph?: unknown; context?: unknown; tandem?: unknown };
+			if (!shapeOk(klass, value)) return { ok: false };
+			validated = true;
+			// F-126: a tandem timeout/failed secondary leg does not imply degraded — a fresh
+			// reply with the primary served carries `degraded: false` for those legs.
+			const implied =
+				reply.fallback === "hindsight" ||
+				reply.backend === "hindsight" ||
+				reply.backend === "none" ||
+				(Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0);
+			const degraded = implied || reply.degraded === true;
+			// F-77/F-85/F-101: deep-clone the whole parsed reply (structuredClone), so a holder
+			// mutating any nested value (chunk provenance/graph hints, context memories, …)
+			// can never reach the object the envelope parsed.
+			// F-111: rehydrate legacy-missing fields on the cloned hit, so a tolerated entry is served whole.
+			// F-118/F-125: normalize known nested fields (chunk/graph/context/tandem/
+			// steering/degraded_datasets extras dropped; malformed known fields were
+			// already rejected by shapeOk), but preserve extra top-level fields on the
+			// stored reply instead of silently dropping legitimate `SearchReply` fields
+			// beyond the old allowlist.
+			const cloned = structuredClone(reply) as Record<string, unknown> & { untrusted?: unknown; context?: Record<string, unknown> };
+			const pick = (obj: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> => {
+				const out: Record<string, unknown> = {};
+				for (const k of keys) if (obj[k] !== undefined) out[k] = obj[k];
+				return out;
+			};
+			const rec = (v: unknown): Record<string, unknown> | null => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+			const normalized: Record<string, unknown> = { ...cloned };
+			normalized.chunks = Array.isArray(cloned.chunks)
+				? cloned.chunks.map((c) => {
+						const chunk = rec(c) ?? {};
+						const out = pick(chunk, ["title", "source_url", "heading_path", "commit", "dataset_commit", "snippet", "score", "document_id", "chunk_id", "pin_age_ms", "origin", "dataset", "stale", "superseded_by", "derived"]);
+						const g = rec(chunk.graph);
+						if (g !== null) out.graph = pick(g, ["entities", "relations"]);
+						const p = rec(chunk.provenance);
+						if (p !== null) out.provenance = pick(p, ["bank", "document_id", "graph_id", "session_id", "node_id", "file_path", "chunk_id"]);
+						return out;
+					})
+				: cloned.chunks;
+			if (Array.isArray(cloned.degraded_datasets)) normalized.degraded_datasets = cloned.degraded_datasets.map((d) => { const r = rec(d) ?? {}; return pick(r, ["dataset", "reason"]); });
+			else if (cloned.degraded_datasets !== undefined) normalized.degraded_datasets = cloned.degraded_datasets;
+			const graph = rec(cloned.graph);
+			if (graph !== null) normalized.graph = pick(graph, ["entities", "relations"]);
+			else delete normalized.graph;
+			const tandem = rec(cloned.tandem);
+			if (tandem !== null) normalized.tandem = pick(tandem, ["leg", "lightrag", "hindsight", "deduplicated"]);
+			else delete normalized.tandem;
+			const steering = rec(cloned.steering);
+			if (steering !== null) normalized.steering = { ...pick(steering, ["count", "untrusted"]), entries: Array.isArray(steering.entries) ? steering.entries.map((e) => { const r = rec(e) ?? {}; return pick(r, ["id", "action", "priority", "age_ms", "body"]); }) : steering.entries };
+			else delete normalized.steering;
+			const rerank = rec(cloned.rerank);
+			// F-143: preserve a well-formed rerank (boolean `applied`, finite `moved` — including
+			// `applied: false`); malformed shapes were already rejected by `shapeOk` above.
+			if (rerank !== null && typeof rerank.applied === "boolean" && typeof rerank.moved === "number" && Number.isFinite(rerank.moved)) normalized.rerank = pick(rerank, ["applied", "moved"]);
+			else delete normalized.rerank;
+			if (typeof cloned.corpus_root !== "string") delete normalized.corpus_root;
+			if (typeof cloned.corpus_count !== "number") delete normalized.corpus_count;
+			if (cloned.untrusted === undefined) normalized.untrusted = UNTRUSTED_DOCS_NOTICE;
+			else normalized.untrusted = cloned.untrusted;
+			if (cloned.context !== undefined && cloned.context !== null && typeof cloned.context === "object" && !Array.isArray(cloned.context)) {
+				const ctx = cloned.context as Record<string, unknown>;
+				const nctx = pick(ctx, ["degraded", "untrusted"]);
+				// F-127: rehydrate legacy-missing entry fields (scope/repo null, text ""/event fields "").
+				nctx.memories = Array.isArray(ctx.memories) ? ctx.memories.map((m) => { const r = rec(m) ?? {}; return { ...pick(r, ["id", "text"]), text: typeof r.text === "string" ? r.text : "", scope: typeof r.scope === "string" ? r.scope : null, repo: typeof r.repo === "string" ? r.repo : null }; }) : [];
+				nctx.events = Array.isArray(ctx.events) ? ctx.events.map((e) => { const r = rec(e) ?? {}; return { id: typeof r.id === "string" ? r.id : "", ts: typeof r.ts === "string" ? r.ts : "", kind: typeof r.kind === "string" ? r.kind : "", surface: typeof r.surface === "string" ? r.surface : "", summary: typeof r.summary === "string" ? r.summary : "" }; }) : [];
+				nctx.untrusted ??= UNTRUSTED_DOCS_NOTICE;
+				normalized.context = nctx;
+			}
+			value = { ...normalized, degraded };
+		}
+		if (!validated && !shapeOk(klass, value)) return { ok: false };
+		return { ok: true, value: value as T };
 	} catch {
 		return { ok: false };
 	}

@@ -32,7 +32,7 @@ function receipt(overrides: Partial<LoggedReceipt> & { n: number; entry: string;
 }
 
 function candidate(id: string, overrides: Partial<AsOfCandidate> = {}): AsOfCandidate {
-	return { id, text: `text of ${id}`, scope: "global", repo: null, supersession: { state: "none" }, ...overrides };
+	return { plane: "index", id, text: `text of ${id}`, scope: "global", repo: null, supersession: { state: "none" }, ...overrides };
 }
 
 interface Fixture {

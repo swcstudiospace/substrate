@@ -1,0 +1,44 @@
+"""Bazel module for this repository (bzlmod). See docs/bazel.md."""
+
+module(
+    name = "substrate",
+    version = "0.0.0",
+)
+
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_shell", version = "0.10.0")
+bazel_dep(name = "rules_python", version = "2.5.2")
+bazel_dep(name = "rules_rust", version = "0.76.2")
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(python_version = "3.13", is_default = True)
+
+# Third-party Python dependencies for the two Python packages
+# (packages/miner, packages/dispatcher), pinned to the exact versions the
+# legacy CI installs (see docs/bazel.md). Hub name: pip.
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+pip.parse(
+    hub_name = "pip",
+    python_version = "3.13",
+    requirements_lock = "//bazel:requirements_py.txt",
+)
+use_repo(pip, "pip")
+
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2021",
+    versions = ["1.98.1"],
+)
+use_repo(rust, "rust_toolchains")
+
+register_toolchains("@rust_toolchains//:all")
+
+# Third-party Rust dependencies for tools/anda-contract, spliced from the
+# crate's own committed Cargo.lock (the crate is a standalone workspace).
+crates = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crates.from_cargo(
+    name = "anda_crates",
+    cargo_lockfile = "//tools/anda-contract:Cargo.lock",
+    manifests = ["//tools/anda-contract:Cargo.toml"],
+)
+use_repo(crates, "anda_crates")

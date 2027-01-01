@@ -11,7 +11,7 @@
  * every text a write would store, and lifecycle records reported
  * through an injected emitter — this module stays store-pure; the MCP
  * layer owns the emit wiring. The index table (`actions_work_orders`,
- * `index-store.ts` migration step 63) is the queue's truth; the emitted
+ * `index-migrations.ts` migration step 63) is the queue's truth; the emitted
  * events are its routing mirror, folded client-side by a drainer that
  * discovers orders through `events_query` on the queue session.
  *
@@ -75,8 +75,12 @@ export type ActionsEngine = (typeof ACTIONS_ENGINES)[number];
 export const ACTIONS_REF_KINDS = ["pull_request", "issue"] as const;
 export type ActionsRefKind = (typeof ACTIONS_REF_KINDS)[number];
 
-/** The closed set of emission triggers (design §7.2): the three automatic escalations plus a human summons. */
-export const ACTIONS_TRIGGER_KINDS = ["converge_stop", "cycling", "workflow_files", "summons"] as const;
+/**
+ * The closed set of emission triggers (design §7.2): the automatic escalations plus a human summons. `silent_round` is
+ * the review host's "no review verdict arrived"; `non_converge` is two or more rounds below 5/5. The table's check
+ * constraint holds the same set (migration step 72): adding a kind takes a new step.
+ */
+export const ACTIONS_TRIGGER_KINDS = ["converge_stop", "cycling", "workflow_files", "summons", "silent_round", "non_converge"] as const;
 export type ActionsTriggerKind = (typeof ACTIONS_TRIGGER_KINDS)[number];
 
 /** The closed set of lifecycle states an order can be in. */
@@ -328,7 +332,7 @@ const ORDER_SELECT = `order_id, engine, repo, ref_kind, ref_number, head_sha, ta
 
 /**
  * The production driver over the `actions_work_orders` table created by
- * `index-store.ts` migration step 63 (plain Postgres, no hypertable —
+ * `index-migrations.ts` migration step 63 (plain Postgres, no hypertable —
  * ADR 0004). Accepts a Bun `SQL` handle — borrowed from the index
  * store's pool in production (`IndexStore.actionsQueue()`), or one
  * built from a URL by {@link PostgresActionsQueueDriver.fromUrl}. A

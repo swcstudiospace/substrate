@@ -1,24 +1,153 @@
 ---
 gsd_state_version: "1.0"
-milestone: v1.17 MF closure
-milestone_name: Memory fabric intelligence — MF closure
-current_phase: 114
-current_phase_name: Cognition wiring — MF14 doc-refresh producer
-status: in-progress (MF16 owner-held; v1.17 archive held)
-stopped_at: MF14 closed 2026-12-17 by the MF14 producer PR; MF7 closed #372, MF8 closed #370; MF16 remains open (owner-held: the Nexus port has no exact read)
-last_updated: "2026-12-17T06:30:00.000Z"
-last_activity: 2026-12-17
-last_activity_desc: MF14 doc-refresh producer shipped (service registration under SUBSTRATE_ANDA_DOCS, corpus ingest injected from the CLI, substrate docs doc-refresh operator command); v1.17 condition 3 now rests on MF16 alone
-state_head: 00cba654f18a3ce46d9dfd2584177236b3cf5ae
+milestone: v1.24
+milestone_name: Consolidated data mesh
+current_phase: 171
+current_phase_name: Backlog debt from v1.23
+status: complete
+stopped_at: Milestone v1.24 completed and archived 2026-12-30; all five phases passed
+last_updated: "2026-12-30T17:45:00.000Z"
+last_activity: 2026-12-30
+last_activity_desc: Milestone v1.24 completed and archived; 5/5 phases verified passed
+state_head: afc0f5e2d2dca2d98d2289ff5f7b68c9a8e5f140
 progress:
-  total_phases: 7
-  completed_phases: 7
-  total_plans: 7
-  completed_plans: 7
+  total_phases: 5
+  completed_phases: 5
+  total_plans: 5
+  completed_plans: 5
   percent: 100
 ---
 
 # State
+
+## Milestone v1.24 closeout (2026-12-30)
+
+- 5/5 phases verified passed: 170 and 171 live; 167–169 passed on the owner's reported owner checks of 2026-12-30
+  (each VERIFICATION records what the live records did and did not show).
+- 18/18 requirements met. Audit: `milestones/v1.24-MILESTONE-AUDIT.md` (status passed). Phase artifacts archived under
+  `milestones/v1.24-phases/`; ROADMAP snapshot `milestones/v1.24-ROADMAP.md`.
+- Shipped on main: #680 (v1.24 delivery), #693 (warehouse reader grants), #694 (buffered event followers, recall latency
+  to the warehouse, chart markers, CF-LEDGER-08 budget), #696 (reverted the concurrent hour read), #697 (collectors
+  send on change; no ledger note for an unattributed call), #698 (refuse ledger hours too large for a CF-LEDGER-08
+  record), #695/#699 (records); deployed live as `afc0f5e2`.
+- Gates: targeted suites green per phase (877 at #680; 468+418 for #694; 542 for #697; 59 ledger for #698), `tsc
+  --noEmit` exit 0 and Biome exit 0 on changed files. GitHub Actions is locked for billing and Greptile has no active
+  subscription, so the day's pull requests were admin-merged on local checks.
+- Debt carried: see the audit (telemetry sink 100 records/5 s; presence board and drift in process; nudge follow-through
+  reads MCP dispatch only; CF-LEDGER-02, -03, -07 still overran the 60 s sweep slot under host load on 2026-12-30;
+  GreptimeDB about 10 cores with few queries; no VALIDATION.md).
+
+## Current status of v1.24 Consolidated data mesh (2026-12-29)
+
+Phases 167-171 are built and delivered by substrate#680. The milestone completed 2026-12-30 (closeout above); the notes
+below are the 2026-12-29 build record. Plan: [milestones/v1.24-consolidated-data-mesh.md](milestones/v1.24-consolidated-data-mesh.md).
+Plane: project SUBSTRATE, plan key `dm-v124`.
+
+- Owner decision (2026-12-29): ClickHouse and Redpanda stay (Langfuse needs ClickHouse) and are tuned instead of removed.
+- Merged past Muse Review on the owner's ruling for this milestone, with every other required check green.
+- Goal-backward verification found gaps in 168-171 (Claude Code Task tools, receipt dedup for Omp names, unowned
+  datasets, unpeekable nudges and others); all were closed before the merge.
+
+Applied live on 2026-12-29 (owner approved everything; release `6503ecdd`, which holds #680):
+
+- ClickHouse tuned and old system logs dropped: CPU 108-220% -> 7-10%, memory 1.2 GiB -> about 170 MiB.
+- Tool telemetry on: `substrate_tool_events`, topic `fabric-telemetry.tool`.
+- Flags in `/etc/substrate/v124.env` through drop-in `substrate-mcp.service.d/50-v124.conf` (delete both and restart to
+  turn off): presence, context window, session shadow, tool receipts, `SUBSTRATE_NUDGES=shadow`, `substrate` as a
+  steering agent principal.
+- `memory-fabric` (ten charts) in `continuum-superset`; reader passwords in `/etc/substrate/superset-reader.env`.
+- Hosts: omp `substrate-mesh.ts` linked; `~/.local/bin/substrate` and the Claude Code todo and nudge hooks installed
+  (the `Stop` turn-checkpoint hook was left out).
+
+Live checks on 2026-12-30 (release `fbec397f`):
+
+- Passed: all ten dashboard charts query and render (after #693); one drift annotate at 45 minutes; nudges delivered and
+  followed on omp (`SUBSTRATE_NUDGES=on`); one receipt per call from omp, Muse and Grok with client capture on.
+- Fixed in #694, deployed as `faf7c469`: receipts lost for buffered events (25 of 25 parked receipts have rows now),
+  recall latency missing from the warehouse (backfilled), two recall charts drawing nothing, and CF-LEDGER-08's
+  unbounded run.
+- Ledger overload, fixed: from 05:00 UTC the ledger took 14,000-17,000 events an hour instead of 600-1,200 (a
+  CF-IDENTITY-01 note per tool call, and collectors re-sending unchanged data-plane calls every pass), and GreptimeDB
+  was OOM-killed again and again. The collectors' data plane was off from 14:20 to 15:36 while #697 went out; with it
+  back on the ledger took 276 events in 9 minutes, none of them identity notes, with nothing buffered. The anchor job
+  caught up on 09:00-13:00 at 15:04.
+- #696 reverted #694's four-at-a-time hour read (suspected cause of the crashes; one more followed the revert). #698:
+  CF-LEDGER-08 no longer reads hours too large for its record; the flooded hours get no late-event record.
+- GreptimeDB still uses about 10 cores with few queries running; not investigated.
+- GitHub Actions is locked for billing, so CI has not run; Greptile has no active review subscription.
+
+Owner checks (2026-12-30): reported done by the owner (session-shadow grant + `context_peek`, a `substrate_operator`
+dashboard user, a Claude Code login); live records read at 17:10–17:12 UTC did not show a grant, a `context_peek`
+call, a `substrate_operator` user or a Claude Code delivery (see the phase VERIFICATION files).
+
+## Current status of v1.23 Continuum data plane v2 (2026-12-29)
+
+All eleven phases (156–166) are built. Each VERIFICATION reads `human_needed`, so none is complete, and the phases' own
+features are not verified live.
+
+- Merged: substrate#652, #658, #660, #662, #663, #661 (153bc0b4), #665 (the v1.23 gap closure) and #666 (CF-LAKEHOUSE-11
+  failed every sweep in production), realm#497, ultrathink#705 (57622155) and gsd-pstack#281 (f6323a40). Substrate main
+  a3ca0bec is deployed (2026-12-29).
+- Also merged: agent-realm #498 (59b9bd6d). Ultrathink web release 576221551a42 is deployed. Still open: swarm#276,
+  stacked on swarm#275, which another session is still landing.
+- Live check after enablement: no crashes or data-path errors. CF-LEDGER-08, CF-PLANES-05 and CF-PLANES-07 overran the
+  60 s sweep slot after restarts, and the server uses about half a core (10–25% before the data plane).
+- ADR 0034 (substrate#661): SP1 proofs of hourly ledger roots on Solana devnet (`SUBSTRATE_ZK_PROOF`, default off)
+  replace the EXPchain leg (`SUBSTRATE_EVM_ANCHOR=off`); CDP-159-03 is superseded.
+- Production: the data plane is enabled on all surfaces since 2026-12-29. Client flags, `SUBSTRATE_TOOL_RECEIPTS`,
+  `SUBSTRATE_CONTEXT_WINDOW`, chain deploys and SpacetimeDB publishes are owner steps.
+- Decision: lane lessons stay agent-private (CDP-157-03); governed `lessons:*` entries at shareable scope do route.
+- Phases 165 and 166 (400 catalogued features) were built 2026-12-28; operator steps are also in
+  `phases/165-catalogue-delivery-waves/165-01-SUMMARY.md` and `phases/166-substrate-subsystem-enhancements/166-01-SUMMARY.md`.
+
+| Phase | Requirements met | Owner steps open (detail in the phase's VERIFICATION) |
+|---|---|---|
+| 156 | 5/5 | Turn on `SUBSTRATE_TOOL_RECEIPTS` (#665 is deployed) |
+| 157 | 6/6 (one override) | `HINDSIGHT_BANK_TOPOLOGY` to enforce; check the next `memory_write` reaches its three banks |
+| 158 | 6/6 | Land swarm#276; receipts flag; install capture on hosts; adapter switches; coverage report; live Cursor, Muse and Grok check |
+| 159 | 5/5 | Approve the CF-LEDGER-11 spike result before its verifier deploy; `SUBSTRATE_EVM_ANCHOR=off`; SP1 prover and devnet verifier setup (ADR 0034); live proof check |
+| 160 | 5/5 | `SUBSTRATE_CONTEXT_WINDOW=on`; optional Omp context extension |
+| 161 | 6/6 | Receipt migration (`SUBSTRATE_TOOL_RECEIPTS`); compression and retention intervals; NATS and an OTLP collector |
+| 162 | 5/5 | Land swarm#276 (ultrathink #705 is merged); statechart shadow flags |
+| 163 | 4/4 | Publish the control-plane module and live board; grants, exporter env and unit; self-hosted or cloud |
+| 164 | 4/4 | Receipts flag and sync; read-only Superset connections; check Langfuse generations |
+| 165 | 4/4 | Approve waves; client flags; receipts flag; CF-LEDGER-11 and -12 chain deploys (-12 reads the EVM leg config, off per ADR 0034) |
+| 166 | 4/4 | Holds, gates and deploy freeze; alert unit and `40-on-failure.conf` drop-ins |
+
+## Current status of v1.17 to v1.20 (2026-12-25, main 01b660f0)
+
+| Milestone | Status | Open items | Evidence |
+|---|---|---|---|
+| v1.17 (112–118) | All phases on `main`; not completed, archive held | MF16 exact read merged (#515, `SUBSTRATE_ANDA_EXACT_READ`, default off; audit not re-run); live paths unverified; phase 118 review debt | `milestones/v1.17-MILESTONE-AUDIT.md` (`gaps_found`, condition 3 addendum) |
+| v1.18 (119–123) | All phases on `main` (#361–#365); audit `complete_with_debt`, archive held | NF21 partial (producer #368); live paths unverified at audit time | `milestones/v1.18-MILESTONE-AUDIT.md`; ROADMAP v1.18 entry |
+| v1.19 (129–138) | On `main`; audit `gaps_found`, not completed | 14 gaps (phases 132, 135, 136, 137), 18 parked features; phases 130–133, 135 and 137 not deployed; HITL Q2–Q6 and Q8; cloud-account items merged since (#522), audit not re-run | `v1.19-MILESTONE-AUDIT.md`; `phases/129-*` to `138-*` VERIFICATION.md |
+| v1.20 (139–144 and programme) | Phases 139–143 and the programme merged; not verified; 144 open | Operator steps (deploy, switches, sign-ins, live checks); #477 and #481; HC-52, HC-53 | ROADMAP, "v1.20"; `milestones/v1.20-huddle-continuum.md` |
+
+## Phase 145 (v1.21, runners-upgrade W4) — delivered 2026-12-28
+
+Degraded legs announce themselves: PR #583 merged as `ce04ef39`, deployed as
+release `release-20261228-ce04ef39` (preflight enforce pass 6 ok / 4 warn /
+0 error). Every docs answer (`docs_search`, `docs_lightrag_query` both
+transports, `/healthz` docs object) carries its serving `backend` and a
+required `degraded` boolean; a fallback answer carries the classified
+`reason`. Live acceptance (healthy index `degraded: false`; controlled
+1 ms-budget timeout served by Hindsight, `degraded: true`, reason quoted) is
+recorded verbatim in `phases/145-degraded-legs-announce/145-01-SUMMARY.md`,
+which also states the review outcome exactly (genuine 5/5 on the original
+authored head; merged on all-green CI under the owner's 2026-12-25 ruling;
+no 5/5 claimed for the merged head).
+
+## Owner decisions on older phases (2026-12-24)
+
+- Phase 46: criterion 2 closed by attesting the operator's 2026-10-25 empty-source check (`milestones/v1.5-phases/46-lightrag-hybrid/SOURCE-EMPTY-ATTESTATION.md`). Still operator-gated: deleting the possibly shared storage services, and graph/hybrid modes (need a real LLM route).
+- Phase 68: the 300-pair conflict-forecast bound is accepted. Open: the merge-back check-then-note race across worktrees or hosts.
+- Phase 71: passed 5/5; the replaced durability suites are accepted as a contract change and the operator private-read override is kept.
+
+## Milestone v1.19 XFD audit (2026-12-23)
+
+- Phases 129–138 are implemented on `main` (merged by the 2026-12-23 merge train; `#475` restored the build). Verified 2026-12-24, then XFD-03, 10, 72, 77, 79, 80 and 93 closed by #491 to #494 and #496 (owner override below Muse 5/5): 68 satisfied, 14 gaps, 18 parked. Audit: `v1.19-MILESTONE-AUDIT.md`, status `gaps_found`; six phases not deployed. Not completed.
+- Outside phases: Graph Phase Continuum (ADR 0028, `#471`), Solana devnet anchoring repaired (`#472`).
+- Next, owner: deploy `release-20261223-8b7512e3` (it predates the 2026-12-24 gap closures); answer the open HITL items.
 
 ## Milestone v1.17 MF closure (2026-12-17)
 
@@ -50,6 +179,17 @@ progress:
 | 76 | verification_deferred_human | /gsd:verify-work 76 |
 | 77 | verification_deferred_human | /gsd:verify-work 77 |
 | 78 | verification_deferred_human | /gsd:verify-work 78 |
+| 156 | verification_deferred_human | /gsd:verify-work 156 |
+| 157 | verification_deferred_human | /gsd:verify-work 157 |
+| 158 | verification_deferred_human | /gsd:verify-work 158 |
+| 159 | verification_deferred_human | /gsd:verify-work 159 |
+| 160 | verification_deferred_human | /gsd:verify-work 160 |
+| 161 | verification_deferred_human | /gsd:verify-work 161 |
+| 162 | verification_deferred_human | /gsd:verify-work 162 |
+| 163 | verification_deferred_human | /gsd:verify-work 163 |
+| 164 | verification_deferred_human | /gsd:verify-work 164 |
+| 165 | verification_deferred_human | /gsd:verify-work 165 |
+| 166 | verification_deferred_human | /gsd:verify-work 166 |
 
 ## Autonomous run record (2026-11-01)
 
@@ -313,10 +453,10 @@ which is why Greptime worked immediately and Postgres did not.
 
 ## Current Position
 
-Phase: 106
-Plan: Not started
-Status: All phases complete
-Last activity: 2026-11-28 — Phase 106 complete
+Phase: 167–171 (v1.24), completed 2026-12-30
+Plan: 167-01 to 171-01 executed
+Status: v1.24 complete; v1.23 awaits human verification; v1.19 and v1.20 remain in progress
+Last activity: 2026-12-30 — v1.24 closeout (owner checks, audit, archive)
 
 ## Preflight record (2026-10-23, graph ut-mvlknrx6-2849044e)
 
@@ -1010,3 +1150,143 @@ No phase or milestone completion is inferred from local tests, draft delivery, o
 - Inventory verdicts (host read-back 2026-12-21, `cross-resource-fabric-100.md` §1): live = Greptime, Timescale-as-index, Dragonfly (VPS cache endpoint), Databend (derived), Hindsight, LightRAG (naive), Anda sidecars, TEI. Solana devnet anchoring built and ran (83 hours) but stopped after 2026-11-28, no anchor unit installed. NATS/Qdrant/Redpanda/ClickHouse/OTEL planes exist default-off. Iceberg, Superset, XState, SpacetimeDB, all cloud providers and R2 wiring are absent.
 - HITL Q1 and Q7 answered 2026-12-21; Q2–Q6 and Q8 remain open (cloud accounts/regions/caps + residency, R2/catalog choice, Superset hosting/auth, XState UI-only scope, MF16 sequencing, live windows). Q1 (tracker): Linear team spectrumwebco (SWC) — parent SWC-670, phase issues SWC-671…SWC-680, and feature issues SWC-681…SWC-727 for XFD-01…XFD-47; XFD-48…XFD-100 have no Linear issue yet (workspace active-issue limit), and Notion rows wait (workspace restricted). Q7 (merge policy): `AGENTS.md` now allows merge to main at Muse 5/5 with all required CI green. The initial sandbox run created no tracker rows (no gh/mcp-linear/mcp-notion there); the tracker creation above was host-side, recorded in catalogue Appendix C. No Notion/PR/cloud writes in this run.
 - Unchanged: MF16 owner-held (v1.17 archive held), NF21 partial (v1.18 archive held), operator-gated phases 46, 61, 66, 67, 68, 71, 74, 76, 77, 78.
+
+## Phase 129 XFD event backbone (2026-12-21)
+
+- Tracking: local only from here (owner 2026-12-21: continue without Linear and Notion when they cannot be used). Linear holds SWC-670…SWC-727 for the parent, phases and XFD-01…47; XFD-48…100 have no issue.
+- Delivered XFD-01…XFD-10, all behind `SUBSTRATE_NATS` (default off, unset in production): stream template, crash-recovery proof, DLQ policy, subject registry + lint gate, sequence-gap alerts, promotion ladder + runbook, outbox-depth shedding wired into the relay, dry-run replay (`substrate events replay`), per-plane fan-out verdicts, fail-open registry snapshot cache. Record: `.planning/phases/129-xfd-event-backbone/SUMMARY.md`.
+- Live proof against a throwaway loopback JetStream broker (not the host's other NATS server): template apply and re-apply unchanged, publish/dedupe/pull, dry-run replay counts. Pull deadline grace fixes the main-branch live test.
+- Next: phase 130 (Iceberg over R2) waits on HITL Q2/Q3 (R2 bucket, catalog choice). Phases 132, 134, 136–138 can proceed without cloud answers.
+
+## Phase 131 decision record: idle Railway Dragonfly (XFD-30, SWC-710) — 2026-12-22
+
+- Recorded facts: the Railway Dragonfly (Ultrathink project, 5 GB volume) measured 180–310 ms RTT from the host and is idle; production uses the loopback cache (`docs/data-planes.md`, DragonflyDB wiring row).
+- Status: **DEFERRED on 2026-12-22.** Keep, repurpose or decommission is still the owner's decision and has not been taken; the owner's instruction for this phase was to build it "switched off" with nothing provisioned or bought. Until it is taken the service is left exactly as it is.
+- Take it up again when HITL Q2 (cloud accounts and spending caps) is answered, or at the v1.19 milestone close, whichever comes first.
+- No agent read from, wrote to, reconfigured or deleted any Railway service for this record, and nothing in this repository does so on its own.
+
+## Phase 142 huddle wake leg (2026-12-28, runners-upgrade W1)
+
+- Merged PR #580 (merge 6687e3de), deployed as release-20261228-6687e3d (preflight enforce pass). A huddle's `woken` now counts addressed surfaces that took a turn (`turned_by`); wake receipts read as `noticed`. Huddle posts wake residents with a huddle notice naming the huddle and the `huddle_say` call.
+- Live proof on the deployed release: huddle hd-b74fe184b432be24 (graph ut-my2r6ek1-397d4ffa, opened by claude-code to omp and duet) — omp resident consumed the notice with no human relay and took turns 1–2; `huddle_status` showed `woken: 1, turned_by: [omp]`; closed landed, memory kept.
+- Open, owner-held: duet has no resident runtime on this host (receipt `no_live_session`); the `muse` surface is absent from `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS`, so muse-opened huddles queue no wake notice (`agent-author-refused`) — one-line env remedy in the phase summary, awaiting the owner's ruling.
+
+## SI Waves W4.1 verification (2026-12-28, origin/main 10f9dc1a)
+
+Executed clone-based under the programme's method ruling (the canonical
+folder is another lane's live workspace and was not touched; production was
+not touched). Full records: `phases/139-live-fabric-repair/139-VERIFICATION.md`,
+`phases/140-delta-threads/140-VERIFICATION.md`,
+`phases/141-wake-and-steering/141-VERIFICATION.md`,
+`phases/142-huddle-wake-leg/142-VERIFICATION.md`,
+`phases/143-huddle-recall/143-VERIFICATION.md`.
+
+- **v1.20 phases 139–143 verified against `origin/main`.** 140 PASS, 141 PASS,
+  142 PASS, 143 PASS (HC-40 proven 6/6 on a real Postgres). 139 PARTIAL:
+  HC-02 and HC-03 pass and the HC-01 fix is verified in code and tests, but
+  HC-01's 24-hour breaker-closed soak was never recorded anywhere and is not
+  claimed; HC-04 to HC-06 are owner steps (deploy, sign-ins) that a clone
+  verification cannot perform. Phase 144 was not in scope and stays open.
+- **v1.17 closure audit — STATE's claims confirmed against `origin/main`.**
+  MF7 closed in code (PR #372, ancestor; `SUBSTRATE_RECALL_GREPTIME` on/enforce
+  in config). MF8 closed in code (PR #370, ancestor; `service.ts` wires the
+  canary's `onParity` to `applyParityReport`). MF14 closed in code (the
+  doc-refresh producer rides `SUBSTRATE_ANDA_DOCS`; the CLI adapter is in
+  `packages/cli/src/corpus/doc-refresh-ingest.ts`; `phases/114-cognition-wiring/MF14-CLOSURE.md`).
+  MF16 closed in code (PR #515, ancestor; `SUBSTRATE_ANDA_EXACT_READ` default
+  off). Hold condition 2 (phase 117 unwired) is closed in code on current
+  `origin/main`: the `phase-117d` block in `service.ts` wires the MF28 canary
+  and the MF30 lessons writer into the service behind default-off flags. What
+  remains open is the record, not the code: the v1.17 milestone audit has not
+  been re-run, the milestone is still not completed and its archive is still
+  held, the audit's live-paths list (NATS JetStream broker, Dragonfly Lua,
+  Databend view DDL, Nexus replay, Greptime and Timescale archive, Solana
+  devnet) is still unverified in the milestone record, and phase 118's review
+  debt stands as recorded in `phases/118-quality-baseline/REVIEW.md` (21
+  Medium, 11 Low, self-described open debt). One stale text found and fixed
+  by the same PR as this note: the header comment in `recall-bandit.ts` still
+  said `applyParityReport` has no production caller.
+- **v1.18 closure audit — confirmed.** All five phase PRs (#361 to #365) are
+  ancestors of `origin/main`; the audit's status `complete_with_debt` stands.
+  The audit's NF21 gap (no producer of the recorded-recall log) was closed in
+  code after the audit by PR #368 (ancestor); NF21 stays partial in this
+  record because the replay side has no live run recorded. NF27's wiring gap
+  (MF28, MF30) is closed by the same phase-117d wiring above. The audit's
+  live paths (Qdrant REST, Redpanda HTTP Proxy, ClickHouse HTTP and DDL, the
+  CDC sink end to end) were never run and remain unrun in the record. Archive
+  still held; audit not re-run.
+- **v1.19 closure audit — confirmed.** The audit's status `gaps_found` stands
+  on `origin/main`: the 14 gaps are still recorded as gaps in the phases' own
+  VERIFICATION files (phase 132: XFD-31, XFD-36, XFD-39; phase 135: XFD-61,
+  XFD-68; phase 136: XFD-78; phase 137: XFD-83 to XFD-90), and no post-audit
+  addendum closes any of them. PR #522 merged the cloud-account items, but
+  phase 132's verification still records its Iceberg legs as gaps — they turn
+  on live catalog behaviour, not on merged code. The 18 parked features and
+  HITL Q2 to Q6 and Q8 stand. The milestone is not completed and its audit
+  has not been re-run.
+- **v1.7 outstanding items, in ROADMAP order.** Phases 66, 67 and 68 stay
+  PARTIAL and the milestone stays incomplete (owner decision 11: gaps are not
+  accepted as debt). Of the audit's three code follow-ups: F3 is done in code
+  (the corpus ingest gate refuses a non-operator caller with
+  `operator-required` in `packages/mcp-server/src/corpus/service.ts`); F1 is
+  discharged by events — the re-rank it said did not exist is implemented
+  (`SUBSTRATE_DOCS_RERANK` is read in `config.ts` and documented in
+  `docs/data-planes.md`), and the one stale text it left, the waiting notice
+  in `docs/runbooks/docs-rag-operations.md` step 6, is corrected by the same
+  PR as this note; F2 is half done — a verdict is bounded per (surface,
+  session, document) with the latest verdict winning, but a verdict is not
+  tied to a retrieval the session made, and that binding needs a design
+  decision for the telemetry-off case before it is code. The rest is not
+  executable from a repository: phase 63's live ingest and phase 66's
+  migration rehearsal wait on the operator rehearsal in decision 7; phase
+  64's live TEI contact, phase 65's trigger installs and phase 67's hook
+  install and live delivery are operator acts; phase 68's merge-back
+  check-then-note race is a design-level fix (the note store is local git
+  refs, so a cross-host race needs a shared-state design, not a patch) and
+  its report timer is excluded by decision 4; phase 69's anchored hour waits
+  on anchor funding (decision 9); phase 70's human-labelled set is a budget
+  decision (decision 10). Decisions 1 to 11 themselves stand as recorded,
+  awaiting the owner's review; none was accepted on the owner's behalf here.
+- **v1.11 outstanding items, in ROADMAP order.** The phases are complete as
+  the audit records, with two named remainders: phase 94's Stage 2 (a live
+  storage operation, operator-executed) is still pending, and phase 96's
+  nightly backup job is still staged disabled, its enable an owner step. The
+  carried-forward deferred set is dispositioned as follows: phase 46 —
+  criterion 2 closed by the operator's attestation (2026-12-24); the storage
+  deletion is a destructive owner act and the graph/hybrid modes wait on an
+  LLM route, since overtaken by the document index replacing LightRAG (ADR
+  0029); phase 61 — criterion 3 stays partial until an operator installs the
+  printed hook configuration, debt the owner accepted on 2026-10-28; phases
+  66 to 68 — see v1.7 above; phase 71 — the 2026-12-24 owner decisions record
+  it passed 5/5 with the replaced durability suites accepted as a contract
+  change, so its row in the Deferred Verification table below is stale
+  against that later record (the table is left as written; this note is the
+  correction); phase 74 — human verification only, for the migration step 43
+  rehearsal (operator-gated); phase 76 — the claim-withdrawal policy and the
+  systemd buffer paths are operator-gated; phase 77 — the migrations 44 and
+  45 rehearsal is operator-gated; phase 78 — the reconcile unit is staged
+  under `infra/vps` and not installed (operator gate).
+
+## v1.23 Continuum data plane (2026-12-28)
+
+Milestone v1.23 (phases 156 to 165) is opened; plan:
+[milestones/v1.23-continuum-dataplane.md](milestones/v1.23-continuum-dataplane.md). Nothing is verified or deployed.
+The frontmatter above still describes v1.20 and is left unchanged.
+
+Default answers in force:
+
+- **Run scope:** foundations plus pilot (156, 157, 158, 160, the hypertable part of 161, the Swarm and Ultrathink
+  pilot of 162).
+- **Live changes:** additive only.
+- **Ledger:** batched Merkle roots with a per-call inclusion proof; no per-call transaction.
+- **Budget:** no new paid resources.
+
+## Substrate 200 Enhancements W4-B (PR #704, this branch)
+
+Units 1-2 (ENH-001..014: GAP-001 lease/graph binding, GAP-002 authoritative
+event plane) built on this branch. Review score 2/5 recorded on PR #704;
+round-1 fix-up pushed, findings dispositioned in the PR comments. Merge
+held under the lane's all-green-CI rule: the typecheck job is baseline-red
+on main (343 pre-existing TS errors, none in this PR's files); Bazel
+build+test green. Programme record: substrate-200-enhancements-2026-12-29
+(W4-B-BUILD-2026-12-31.md).

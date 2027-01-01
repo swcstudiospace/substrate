@@ -66,6 +66,13 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	"corpus_ingest",
 	// Phase 74: a cross-repo fan-out writes branches in two or more repositories, so it is recorded before it runs.
 	"cross_repo_fanout",
+	// ADR 0033: a move of a data plane record is shared state other agents act on.
+	"dataplane_act",
+	// Some feature queries create and move records (a detection pass, a reservation), so a query is recorded before it runs, like an act.
+	"dataplane_query",
+	// insights: a read, but one door to every insight, including those over operator-only sources (skill lend grants, as
+	// `skill_lend_status`), so it is recorded before it runs.
+	"insight_run",
 	// Phase 74: the operator's compensation of a stored fan-out deletes branches in two or more repositories, so it is recorded before it runs.
 	// The operator-only repository scope status: it names registries, grants and allowlist presence, so an unrecorded read is refused.
 	"repo_scope_status",
@@ -118,6 +125,18 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// v117 phase 113 (MF6): a recall verdict writes recall_feedback, and the bandit arms it updates change what every later recall serves
 	// under SUBSTRATE_RECALL_BANDIT shadow or enforce. Recorded before it runs: an unrecorded verdict is refused, not kept.
 	"memory_feedback",
+	// A bank edge changes what other recalls are served, so it is recorded before it runs.
+	"memory_bank_link",
+	// Delta rooms: opening creates threads and a post sends agents' words off this host, so both are recorded before they run; a read returns other
+	// agents' messages, gated like `planning_section_read`.
+	"room_open",
+	"room_post",
+	"room_read",
+	// Huddles run in rooms and are recorded before they run for the same reason; status returns who is in one.
+	"huddle_open",
+	"huddle_say",
+	"huddle_close",
+	"huddle_status",
 ]);
 
 /**
@@ -126,6 +145,13 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
  * All reads, plus `events_emit`. These sit inside a prompt's hook budget: the
  * substrate is not allowed to fail an agent's turn, and an unwritable audit file is
  * not a reason to start. The call still produces a record — it is just not a gate.
+ *
+ * Fail-open is not fail-silent (FR-24b): when the sink refuses a fail-open record,
+ * the host raises the audit alarm (`fabric.alert.audit.unwritten` through the fabric
+ * outbox, and a stderr line) at most once per alarm window, with the count of further
+ * unwritten records carried into the next alarm. So every class has a failure
+ * posture: fail-closed calls are refused, fail-open calls are alarmed, and no call
+ * proceeds unaudited without the operator being told.
  *
  * **Every read tool this substrate serves has to be named here.** An unlisted name is
  * fail-closed by default, which is right for a write and wrong for a read: it meant an
@@ -146,6 +172,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"events_query",
 	"events_verify",
 	"graph_get",
+	"graph_continuum",
+	"graph_continuum_report", // GAP-T04: a read of the continuum refusal and agreement aggregates, like graph_continuum.
 	"coord_handoff_verify",
 	"coord_handoff_list",
 	"coord_drift_scan",
@@ -165,6 +193,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"warehouse_status",
 	"warehouse_search",
 	"warehouse_coverage",
+	// insights: `insight_list` is the static catalogue (ids, titles, source names); it reads nothing.
+	"insight_list",
 	// Phase 52 (SOTA-08): planning reads. An index or a presence listing is inspection only: both reads write nothing, and a failed
 	// read answers typed, so a planning outage must not refuse the turn. Writes come from the server's planning observer, not a read.
 	"planning_status",
@@ -175,6 +205,18 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"steering_wait", // Phase 71: one private read held until delivery or timeout.
 	// Phase 67 (live steering GA): the cross-session digest. A bounded, redacted read of presence, claims and the ledger; it writes nothing.
 	"session_context",
+	// The context window is derived and expiring, and both calls sit inside a turn: an unwritable audit file must not fail it.
+	"context_append",
+	"context_window",
+	// Advisory reads that also sit inside a turn: a peek (its observation is noted on the target's own chain), a nudge and the mesh description.
+	"context_peek",
+	"next_action",
+	"mesh_describe",
+	"memory_space_describe", // feature-trace GAP-T01: the memory-space registry read is configuration metadata, inspection only, like mesh_describe.
+	"registered_clients_describe", // GAP-T06: the client registry read is configuration metadata, inspection only, like memory_space_describe.
+	// ADR 0033: the data plane reads move nothing.
+	"dataplane_describe",
+	"dataplane_get",
 	// Phase 68 (FLEET-02): the worktree registry read, as an MCP tool and the `GET /worktrees` route under one name. Inspection only.
 	"worktree_list",
 	// Phase 83 (E1): the live-session registry read. Inspection only, and a failed read degrades to last-known instead of refusing.
@@ -288,6 +330,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"issue_get", // Phase 23: a read of untrusted tracker text.
 	"graph_find", // Phase 23: a read of the index.
 	"memory_recall", // Phase 26: a read like `memory_search`.
+	"recall_phase_scoped", // GAP-T05: a read like memory_recall, with continuum attribution.
+	"memory_bank_list", // Lists banks and edges; a read like `memory_recall`.
 	"agent_card", // Phase 29: the Agent Card REST route is a read.
 	// SPE-19388: RAG plane reads, served as an MCP tool and a REST route under one name.
 	"docs_lightrag_query", // A read of the LightRAG plane, like `docs_search`.

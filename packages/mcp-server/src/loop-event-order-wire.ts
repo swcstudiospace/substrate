@@ -17,6 +17,7 @@
  * the input passes through with `deadLettered: []` and the error's
  * class name only, never its message.
  */
+import { envFlag } from "./env-flag.ts";
 import { createEventOrderer, type SequencedEvent } from "./loop-event-order.ts";
 
 /** The env flag that enables seq ordering. Default off. */
@@ -24,7 +25,7 @@ export const LOOP_EVENTORDER_ENV = "SUBSTRATE_LOOP_EVENTORDER";
 
 /** `SUBSTRATE_LOOP_EVENTORDER`: on or 1/true/yes enables ordering. Anything else, unset included, is off. */
 export function isLoopEventOrderEnabled(env: Record<string, string | undefined> = process.env): boolean {
-	return /^(1|true|yes|on)$/i.test(env[LOOP_EVENTORDER_ENV]?.trim() ?? "");
+	return envFlag(env[LOOP_EVENTORDER_ENV]);
 }
 
 /** What `orderEventsGated` needs from its caller. */

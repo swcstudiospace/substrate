@@ -9,14 +9,18 @@ Linear, so approval prompts stay on.
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import os
 import re
+import signal
 import subprocess
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any
 
 from .worktree import REPO_SLUG_RE, WorktreeRefused, validate_graph_id
 
@@ -25,10 +29,10 @@ NODE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 HERMES_BIN = os.environ.get("SUBSTRATE_HERMES_BIN", "/usr/local/bin/hermes")
 # Rehearsal seam: the smoke points this at a tmp dir so no rehearsal run ever
-# touches the production state (prompts, sessions, lock, given_up.json).
+# touches the production state (prompts, sessions, lock, held.json).
 STATE_DIR = Path(os.environ.get("SUBSTRATE_STATE_DIR") or "/var/lib/substrate/dispatcher")
-DEFAULT_MAX_TURNS = int(os.environ.get("SUBSTRATE_DISPATCH_MAX_TURNS") or 60)
-DEFAULT_RUN_BUDGET = int(os.environ.get("SUBSTRATE_DISPATCH_RUN_BUDGET") or 3600)
+DEFAULT_MAX_TURNS = 60
+DEFAULT_RUN_BUDGET = 3600
 # 02-09 live run: Hermes v0.21.4 warned "Unknown toolsets" for the Linear MCP toolset
 # ("mcp-" + "linear"), so no MCP toolset is passed. Hermes' own Linear key belongs to a different
 # workspace; Linear writes for the dispatched issue are done by the substrate claim mirror, not by Hermes.
@@ -37,6 +41,19 @@ DEFAULT_TOOLSETS = os.environ.get("SUBSTRATE_DISPATCH_TOOLSETS") or "terminal,fi
 # per-model 429 on claude-fable-5-1; the owner chose claude-opus-5.5 on 2026-09-25).
 DEFAULT_MODEL = (os.environ.get("SUBSTRATE_DISPATCH_MODEL") or "").strip()
 DISPATCH_SOURCE = "substrate-dispatcher"
+logger = logging.getLogger(__name__)
+
+
+def _env_int(name: str, default: int) -> int:
+    """The integer in ``name``; unset or blank is ``default``, and so is an unparsable value, with a log line."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("%s=%r is not an integer; using %d", name, raw, default)
+        return default
 
 # D-16 (IN-01, recorded, not fixed): this allowlist keeps secrets out of the dispatched Hermes
 # session's *environment* only. Dispatched Hermes runs as root with terminal and file tools, so it
@@ -59,7 +76,7 @@ MCP_CURL = (
 # DEFAULT_TOKENS_DIR joined with the surface name). The stored prompt carries this path, never a
 # value; the dispatcher process itself never holds a hermes bearer. (The fallback is spelled
 # with || rather than :- so the store-lock token scan keeps passing: the committed text is a
-HERMES_TOKEN_PATH = "/etc/substrate/tokens/hermes"
+# file path, never a token value.)
 
 PROMPT_TEMPLATE = """\
 You were dispatched by substrate-dispatcher for Linear issue {identifier}, graph {graph_id}, \
@@ -155,10 +172,14 @@ def build_argv(
     *,
     hermes_bin: str = HERMES_BIN,
     toolsets: str = DEFAULT_TOOLSETS,
-    max_turns: int = DEFAULT_MAX_TURNS,
-    run_budget: int = DEFAULT_RUN_BUDGET,
+    max_turns: int | None = None,
+    run_budget: int | None = None,
     model: str = DEFAULT_MODEL,
 ) -> list[str]:
+    if max_turns is None:
+        max_turns = _env_int("SUBSTRATE_DISPATCH_MAX_TURNS", DEFAULT_MAX_TURNS)
+    if run_budget is None:
+        run_budget = _env_int("SUBSTRATE_DISPATCH_RUN_BUDGET", DEFAULT_RUN_BUDGET)
     argv = [
         hermes_bin,
         "chat",
@@ -193,6 +214,41 @@ def child_env(environ: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
+class GroupProcess:
+    """A child started in its own session, signalled as a whole process group.
+
+    Hermes runs tools as its own children; signalling the leader alone would leave them running.
+    Once a signal was sent, ``poll`` reports an exit only when the whole group is gone, so a child
+    that outlives its leader still gets the caller's follow-up ``kill``.
+    """
+
+    def __init__(self, proc: Any) -> None:
+        self._proc = proc
+        self.pid: int = proc.pid
+        self._signalled = False
+
+    def poll(self) -> int | None:
+        code: int | None = self._proc.poll()
+        if code is None or not self._signalled:
+            return code
+        try:
+            os.killpg(self.pid, 0)
+        except ProcessLookupError:
+            return code
+        return None
+
+    def terminate(self) -> None:
+        self._signal(signal.SIGTERM)
+
+    def kill(self) -> None:
+        self._signal(signal.SIGKILL)
+
+    def _signal(self, signum: signal.Signals) -> None:
+        self._signalled = True
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(self.pid, signum)
+
+
 @dataclass
 class Launched:
     pid: int
@@ -220,7 +276,7 @@ def launch(
         identifier=identifier, graph_id=graph_id, node_id=node_id, repo=repo, worktree=worktree
     )
     started_at = clock()
-    stamp = datetime.fromtimestamp(started_at, tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.fromtimestamp(started_at, tz=UTC).strftime("%Y%m%dT%H%M%SZ")
     name = f"{graph_id}-{node_id}-{stamp}"
     state_dir = Path(state_dir)
     prompts = state_dir / "prompts"
@@ -246,7 +302,8 @@ def launch(
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
     return Launched(
-        pid=proc.pid, proc=proc, prompt_path=prompt_path, log_path=log_path, started_at=started_at
+        pid=proc.pid, proc=GroupProcess(proc), prompt_path=prompt_path, log_path=log_path, started_at=started_at
     )

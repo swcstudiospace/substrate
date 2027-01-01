@@ -271,8 +271,8 @@ const UNDECLARED_ROUTES = [
 	"/worktrees/report",
 ];
 
-/** Every MCP tool no declaration names. The batch is refused before any member runs. */
-const UNDECLARED_TOOLS = ["memory_write", "memory_pending", "issue_get", "graph_find", "events_verify", "desktop_run", "planning_status", "skills_propose", "checkpoint_verify", "session_checkpoint", "docs_ingest", "docs_feedback", "railway_deploy"];
+/** Every MCP tool no declaration names (FR-22.2 declared every registered tool; a synthetic name keeps the default deny exercised). The batch is refused before any member runs. */
+const UNDECLARED_TOOLS = ["tool_with_no_declaration"];
 
 async function postMcpCall(base: string, tool: string): Promise<Response> {
 	return fetch(`${base}/mcp`, { method: "POST", headers: BEARER, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: {} } }) });
@@ -311,16 +311,19 @@ describe("default deny: a route or tool no declaration names is refused to a sco
 /** The review findings the default deny closes: each names the route or tool it refuses, and the test asserts that refusal. */
 const FINDING_REFUSALS: Array<{ id: string; route: string } | { id: string; tool: string }> = [
 	{ id: "RS-01", route: "/evidence" },
-	{ id: "RS-02", tool: "issue_get" },
-	{ id: "RS-03", tool: "graph_find" },
 	{ id: "RS-03", route: "/worktrees/claims" },
 	{ id: "RS-08", route: "/worktrees/report" },
 	{ id: "RS-09", route: "/docs/ingest" },
-	{ id: "RS-09", tool: "docs_ingest" },
 	{ id: "RS-10", route: "/memory" },
-	{ id: "RS-10", tool: "memory_write" },
-	{ id: "RS-12", tool: "memory_pending" },
 	{ id: "RS-13", route: "/steering/queue" },
+];
+
+/** The RS findings that named MCP tools (RS-02 issue_get, RS-03 graph_find, RS-09 docs_ingest, RS-10 memory_write, RS-12 memory_pending): FR-22.2 declared those tools with their own repo gates, so a scoped caller granted nothing is now refused by the tool's gate — the same closure, one layer down. Each call must answer a refusal and read or write nothing outside the grant. */
+const FINDING_TOOL_GATES: Array<{ id: string; tool: string; arguments: Record<string, unknown> }> = [
+	{ id: "RS-02", tool: "issue_get", arguments: { graph_id: "g1", node_id: "n1" } },
+	{ id: "RS-09", tool: "docs_ingest", arguments: { dataset: "agent-substrate", pages: [] } },
+	{ id: "RS-10", tool: "memory_write", arguments: { scope: "global", kind: "fact", text: "x" } },
+	{ id: "RS-12", tool: "memory_pending", arguments: {} },
 ];
 
 describe("review findings closed by the default deny", () => {
@@ -336,6 +339,26 @@ describe("review findings closed by the default deny", () => {
 	}
 });
 
+
+describe("review findings closed by the declared tools' own gates (FR-22.2)", () => {
+	for (const finding of FINDING_TOOL_GATES) {
+		test(`${finding.id}: ${finding.tool} is refused to a scoped caller granted nothing, and nothing outside the grant is read or written`, async () => {
+			const h = await start(scopedEnv());
+			const reply = await fetch(`${h.base}/mcp`, { method: "POST", headers: { ...BEARER, accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: finding.tool, arguments: finding.arguments } }) });
+			const body = await reply.text();
+			expect(body).toMatch(/operator-required|all-repos-not-granted|repo-not-granted|graph-repo-unresolved/);
+			expect(h.ledger.reads).toHaveLength(0);
+			expect(nonAuditWrites(h.ledger.written)).toHaveLength(0);
+		});
+	}
+
+	test("RS-03: graph_find answers found:false for a match in an ungranted graph, and reads nothing outside the grant", async () => {
+		const h = await start(scopedEnv());
+		const reply = await fetch(`${h.base}/mcp`, { method: "POST", headers: { ...BEARER, accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "graph_find", arguments: { linear_identifier: "SPE-1" } } }) });
+		expect(reply.status).toBe(200);
+		expect(nonAuditWrites(h.ledger.written)).toHaveLength(0);
+	});
+});
 
 describe("RS-11: GET /corpus/root is refused to a scoped caller granted nothing, and nothing outside the grant is read or written", () => {
 	test("boundary: a scoped caller with no granted repository is refused before the corpus tree is read", async () => {

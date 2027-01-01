@@ -20,6 +20,11 @@
  * over it the oldest record is evicted with a stderr line naming its id and hash, and the eviction count is
  * reported. Both paths are memory-only unless a file is configured, and `/healthz` says which.
  *
+ * Unsealed events. A write refused because the chain tip, its sequence number or the append mode could not
+ * be read is parked `unchained`: its `prev` is provisional. Delivery seals it (`rechain`) against the
+ * ledger's tip before the first write, and every parked successor with it. One dead-lettered before that keeps
+ * the mark, as does every event parked behind it, and a replay seals it onto the tip the ledger has then.
+ *
  * Events are parked whole, payload included: a parked event has to be written, and a dead letter has to be
  * recoverable by an operator. Both were normalised and redacted before they got here.
  *
@@ -31,7 +36,8 @@
  * the flag log.
  */
 import type { SubstrateEvent } from "./types.ts";
-import { IDEMPOTENCY_KEY_PATTERN } from "./event.ts";
+import { eventHash, IDEMPOTENCY_KEY_PATTERN } from "./event.ts";
+import { withSeq } from "./event-seq.ts";
 import { OutboxFile, outboxBackoffMs } from "./outbox-file.ts";
 
 export const DEFAULT_EVENT_BUFFER_MAX = 1_000;
@@ -47,7 +53,7 @@ const GAP_MISSING_MAX = 100;
 /** The longest flag log kept per graph. This is the audit trail of out-of-order and replayed deliveries, so it is bounded on its own: the pending-delivery cap (`max`) must never evict a flag, or a delivery would be dropped silently. */
 const GAP_LOG_MAX = 1_000;
 
-/** One parked event. The event is whole: `prev` and `hash` are the values it was written with. */
+/** One parked event. The event is whole: `prev` and `hash` are the values it will be written with, unless it is `unchained`. */
 export interface BufferedEvent {
 	event: SubstrateEvent;
 	/** Write attempts so far, the live one included; 0 for an event parked behind an earlier one that was never tried itself. */
@@ -56,6 +62,8 @@ export interface BufferedEvent {
 	next_at: number;
 	last_reason: string;
 	enqueued_at: number;
+	/** Parked without a confirmed chain position: `rechain` seals it before its first write. */
+	unchained?: true;
 }
 
 export type DeadLetterCause = "exhausted" | "overflow" | "chain-blocked" | "abandoned";
@@ -70,6 +78,8 @@ export interface DeadLetter {
 	last_reason: string;
 	dead_at: number;
 	event: SubstrateEvent;
+	/** Never confirmed on its chain: a replay seals `event` onto the ledger's tip before writing it. */
+	unchained?: true;
 }
 
 /**
@@ -77,7 +87,7 @@ export interface DeadLetter {
  * `held`: the ledger's breaker is open, so the attempt was not made and spends nothing. `transient`: a
  * failure that spends one attempt, with the redacted reason.
  */
-export type EventDelivery = "delivered" | "held" | { transient: string };
+export type EventDelivery = "delivered" | "held" | { transient: string } | { refused: string };
 
 export type EnqueueOutcome = "buffered" | "dead-lettered";
 
@@ -133,7 +143,16 @@ function deadLetterOf(entry: BufferedEvent, cause: DeadLetterCause, at: number):
 		last_reason: entry.last_reason,
 		dead_at: at,
 		event: entry.event,
+		...(entry.unchained ? { unchained: true as const } : {}),
 	};
+}
+
+/** Give `event` its chain position: `prev`, the sequence number when given, and the hash those two make. */
+export function sealOnto(event: SubstrateEvent, prev: string | null, seq?: number): void {
+	event.prev = prev;
+	if (seq !== undefined) event.payload = withSeq(event.payload, seq);
+	const { hash: _stale, ...unhashed } = event;
+	event.hash = eventHash(unhashed);
 }
 
 /**
@@ -272,11 +291,11 @@ export class EventBuffer {
 	/** Insertion order is age order: the first key is the oldest parked event. Keyed by event id. */
 	private readonly entries = new Map<string, BufferedEvent>();
 	/**
-	 * Per session: the hash of its newest parked event, and how many of its events are parked. Removal is
+	 * Per session: the hash of its newest parked event, whether that event is `unchained`, and how many of its events are parked. Removal is
 	 * always of a session's oldest event, or of all of them, so the tail is unchanged until the count
 	 * reaches zero.
 	 */
-	private readonly tails = new Map<string, { hash: string; count: number }>();
+	private readonly tails = new Map<string, { hash: string; count: number; unchained: boolean }>();
 	private draining: Promise<void> | null = null;
 	/** Transition ordering: per graph, the last-applied seq and the results of the keys that applied. */
 	private readonly lastSeq = new Map<string, number>();
@@ -436,9 +455,10 @@ export class EventBuffer {
 	 * Park one event. `attempted` is true for the write that just failed, which spends the first attempt; a
 	 * false event was parked behind an earlier one of its session and was never tried. Over the bound, or
 	 * when the attempt ceiling is already reached, the event goes to the dead-letter store instead, with no
-	 * effect on the events parked before it.
+	 * effect on the events parked before it. An event behind an unchained one is unchained too: its `prev` names a
+	 * hash that sealing will change.
 	 */
-	enqueue(event: SubstrateEvent, reason: string, attempted: boolean): EnqueueOutcome {
+	enqueue(event: SubstrateEvent, reason: string, attempted: boolean, unchained = false): EnqueueOutcome {
 		const at = this.now();
 		const entry: BufferedEvent = {
 			event,
@@ -446,6 +466,7 @@ export class EventBuffer {
 			next_at: attempted ? at + outboxBackoffMs(0, EVENT_BACKOFF, this.random) : at,
 			last_reason: reason.slice(0, REASON_MAX),
 			enqueued_at: at,
+			...(unchained || (event.session_id !== null && this.tails.get(event.session_id)?.unchained) ? { unchained: true as const } : {}),
 		};
 		if (this.entries.size >= this.max) {
 			this.deadLetters.add(deadLetterOf(entry, "overflow", at));
@@ -460,13 +481,46 @@ export class EventBuffer {
 		return "buffered";
 	}
 
+	isUnchained(id: string): boolean {
+		return this.entries.get(id)?.unchained === true;
+	}
+
+	/**
+	 * Seal parked event `id` and its session's later parked events onto `tip`, in insertion order: each gets its
+	 * predecessor's hash as `prev`, the next number from `seqFrom` when given, and a recomputed hash. The events are
+	 * changed in place (a running drain holds them) and the file is rewritten. Returns the sealed event `id`, or null
+	 * when it is not parked or has no session.
+	 */
+	rechain(id: string, tip: string | null, seqFrom?: number): SubstrateEvent | null {
+		const head = this.entries.get(id);
+		const sessionId = head?.event.session_id;
+		if (head === undefined || sessionId === undefined || sessionId === null) return null;
+		let prev = tip;
+		let seq = seqFrom;
+		let reached = false;
+		for (const entry of this.entries.values()) {
+			if (entry === head) reached = true;
+			if (!reached || entry.event.session_id !== sessionId) continue;
+			sealOnto(entry.event, prev, seq === undefined ? undefined : seq++);
+			prev = entry.event.hash;
+			delete entry.unchained;
+		}
+		const tail = this.tails.get(sessionId);
+		if (tail !== undefined && prev !== null) {
+			tail.hash = prev;
+			tail.unchained = false;
+		}
+		this.file?.rewrite(() => this.entries.values());
+		return head.event;
+	}
+
 	/**
 	 * Retry due entries, one delivery at a time, in age order. Overlapping calls share one pass. `all`
 	 * ignores the schedule (shutdown). A session with an entry that is not due, or that failed in this pass,
 	 * is left alone for the rest of the pass, so a session's events are never delivered out of order.
 	 */
 	drain(deliver: (event: SubstrateEvent) => Promise<EventDelivery>, options: { all?: boolean } = {}): Promise<void> {
-		if (this.draining) return this.draining;
+		if (this.draining !== null) return this.draining;
 		this.draining = this.runDrain(deliver, options.all === true, null).finally(() => {
 			this.draining = null;
 		});
@@ -480,7 +534,7 @@ export class EventBuffer {
 	 * attempt per session. A pass already running is awaited first, so one event is never delivered by two passes at once.
 	 */
 	async drainSession(sessionId: string, deliver: (event: SubstrateEvent) => Promise<EventDelivery>): Promise<void> {
-		while (this.draining) await this.draining;
+		while (this.draining !== null) await this.draining;
 		this.draining = this.runDrain(deliver, true, sessionId).finally(() => {
 			this.draining = null;
 		});
@@ -522,6 +576,16 @@ export class EventBuffer {
 				// The ledger's breaker is open: the rest would be refused the same way, and no attempt is spent.
 				break;
 			}
+			if ("refused" in outcome) {
+				// Deterministic refusal (e.g. the continuum gate): retrying the same event can never succeed, so it
+				// dead-letters now instead of spending its whole budget in a retry loop.
+				changed = true;
+				entry.last_reason = outcome.refused.slice(0, REASON_MAX);
+				this.remove(entry);
+				this.deadLetters.add(deadLetterOf(entry, "exhausted", this.now()));
+				if (session !== null) this.deadLetterSession(session);
+				continue;
+			}
 			changed = true;
 			entry.attempts += 1;
 			entry.last_reason = outcome.transient;
@@ -553,7 +617,7 @@ export class EventBuffer {
 		const sessionId = entry.event.session_id;
 		if (sessionId === null) return;
 		const tail = this.tails.get(sessionId);
-		this.tails.set(sessionId, { hash: entry.event.hash, count: (tail?.count ?? 0) + 1 });
+		this.tails.set(sessionId, { hash: entry.event.hash, count: (tail?.count ?? 0) + 1, unchained: entry.unchained === true });
 	}
 
 	private remove(entry: BufferedEvent): void {
@@ -563,6 +627,6 @@ export class EventBuffer {
 		const tail = this.tails.get(sessionId);
 		if (tail === undefined) return;
 		if (tail.count <= 1) this.tails.delete(sessionId);
-		else this.tails.set(sessionId, { hash: tail.hash, count: tail.count - 1 });
+		else tail.count -= 1;
 	}
 }

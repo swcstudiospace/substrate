@@ -47,6 +47,9 @@
  *           functions in the sources module.
  *   cache     only when the cache env is set: a bounded SCAN counts distinct
  *           keys per class under `substrate:*` -> wh_cache_snapshot.
+ *   receipts only with SUBSTRATE_PG_URL: tool_call_receipts -> wh_tool_call_receipts,
+ *           from the newest copied recorded_at on (with a short overlap), one
+ *           row per receipt_id; skipped while the source table does not exist.
  *   dlq       this script's own DLQ files (the directory and file prefix are
  *           derived from the DLQ path the writer uses, by dirname/basename
  *           only) -> wh_sync_dlq, an audit mirror kept out of prune.
@@ -73,30 +76,41 @@
  * non-dry-run (after printing the one-line JSON summary), or on a usage error.
  * Source failures and insert-batch failures are DLQ'd and fail-open.
  *
- *   bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
+ * Target (XFD-25): `--target=cloud` writes the hosted warehouse twin named by
+ * `DATABEND_CLOUD_URL` instead of the local one, and needs `SUBSTRATE_DATABEND`
+ * set to shadow or enforce. With --dry-run it needs neither, sends nothing, and
+ * adds the DDL plan to the summary: every warehouse statement, compared with
+ * the DDL recorded in scripts/databend-ddl.recorded.json.
+ *
+ *   bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|receipts|steering|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
  */
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative, basename } from "node:path";
-import { readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { hasSteeringAuditSource, hasToolReceiptsSource, readSteeringAuditSource, readToolReceiptsSource, readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration, countSourceRows } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { EPOCH_ISO, IDENTIFIER, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, assertIdentifier, buildInsertSql, buildInsertSqlBatches, contentHashOf, escapeSqlString, eventWarehouseRow, qualifiedTable, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
+import { ledgerChainSql } from "../packages/mcp-server/src/planes/databend.ts";
+import { parseCloudSuffixes } from "../packages/mcp-server/src/db-endpoints.ts";
+import { loadCloudPlaneSettings } from "../packages/mcp-server/src/planes/cloud-settings.ts";
+import { databendCloudConfig } from "../packages/mcp-server/src/planes/databend-cloud.ts";
 import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
+import { followDatabendPages } from "../packages/mcp-server/src/planes/databend.ts";
+import recordedDdl from "./databend-ddl.recorded.json";
 
+// The row builders live beside the plane client so the XFD-39 backfill writes byte-identical rows; re-exported for this script's callers.
+export { BODY_CAP_CHARS, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, buildInsertSql, buildInsertSqlBatches, contentHashOf, escapeSqlString, eventWarehouseRow, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
+
+// The local import above is load-bearing: the re-export below creates no local bindings, and the body uses EPOCH_ISO, IDENTIFIER, assertIdentifier, qualifiedTable and the row builders directly.
 export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
-/** Cap applied to every body/text field read from a source, after redaction. */
-export const BODY_CAP_CHARS = 20_000;
-export const INSERT_BATCH_ROWS = 500;
 export const DEDUPE_LIMIT = 200_000;
 export const DEFAULT_LIMIT = 500;
 export const DEFAULT_MAX_FILES = 500;
 export const DEFAULT_DATABEND_TIMEOUT_MS = 30_000;
-const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
-const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "hindsight" | "cache" | "dlq" | "all";
-export type WarehouseValue = string | number | null;
-export type WarehouseRow = { [column: string]: WarehouseValue };
+export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "hindsight" | "cache" | "dlq" | "receipts" | "steering" | "all";
 
 export interface SyncOptions {
+	target: "local" | "cloud";
 	source: SyncSource;
 	dryRun: boolean;
 	limit: number;
@@ -113,7 +127,7 @@ export interface DatabendConfig {
 	timeoutMs: number;
 }
 
-interface Totals {
+export interface Totals {
 	seen: number;
 	written: number;
 	skipped: number;
@@ -125,87 +139,6 @@ interface Totals {
 // needed to test them).
 // ---------------------------------------------------------------------------
 
-/**
- * Escape a string for a Databend single-quoted literal: backslash first
- * (`\` -> `\\`), then quote (`'` -> `\'`), so an already-escaped quote in the
- * input cannot close the literal early.
- */
-export function escapeSqlString(value: string): string {
-	return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-}
-
-/**
- * Content hash for one warehouse row: sha256 hex over the row kind/table and
- * its identifying parts, NUL-joined so part boundaries cannot collide
- * (["ab","c"] and ["a","bc"] hash differently).
- */
-export function contentHashOf(kind: string, parts: readonly string[]): string {
-	const hash = createHash("sha256");
-	hash.update(kind);
-	for (const part of parts) hash.update(`\u0000${part}`);
-	return hash.digest("hex");
-}
-
-/** True when `hash` is not already in the warehouse (or this run's inserts). */
-export function shouldInsert(existing: ReadonlySet<string>, hash: string): boolean {
-	return !existing.has(hash);
-}
-
-function assertIdentifier(name: string, what: string): void {
-	if (!IDENTIFIER.test(name)) throw new Error(`invalid ${what} identifier: ${JSON.stringify(name)}`);
-}
-
-/** A table reference may be `table` or `database.table`; every part must be a bare identifier. */
-function qualifiedTable(table: string): string {
-	const parts = table.split(".");
-	if (parts.length < 1 || parts.length > 2) throw new Error(`invalid table reference: ${JSON.stringify(table)}`);
-	for (const part of parts) assertIdentifier(part, "table");
-	return parts.join(".");
-}
-
-function sqlValue(value: WarehouseValue): string {
-	if (value === null) return "NULL";
-	if (typeof value === "number") {
-		if (!Number.isFinite(value)) throw new Error(`non-finite numeric value cannot be inserted: ${value}`);
-		return String(value);
-	}
-	return `'${escapeSqlString(value)}'`;
-}
-
-/**
- * One batched INSERT statement for `rows`, columns in first-row key order.
- * Empty rows yield null (no statement). Throws on a bad identifier, a
- * non-finite number, or rows whose key sets differ — a warehouse write must
- * never guess which column a value belongs to.
- */
-export function buildInsertSql(table: string, rows: readonly WarehouseRow[]): string | null {
-	if (rows.length === 0) return null;
-	const target = qualifiedTable(table);
-	const columns = Object.keys(rows[0] as WarehouseRow);
-	if (columns.length === 0) throw new Error("cannot insert a row with no columns");
-	for (const column of columns) assertIdentifier(column, "column");
-	const tuples: string[] = [];
-	for (const row of rows) {
-		const keys = Object.keys(row);
-		if (keys.length !== columns.length || columns.some((column) => !(column in row))) {
-			throw new Error(`row keys [${keys.join(",")}] do not match insert columns [${columns.join(",")}]`);
-		}
-		tuples.push(`(${columns.map((column) => sqlValue(row[column] as WarehouseValue)).join(", ")})`);
-	}
-	return `INSERT INTO ${target} (${columns.join(", ")}) VALUES ${tuples.join(", ")}`;
-}
-
-/** `buildInsertSql` chunked to at most `batchSize` rows per statement. */
-export function buildInsertSqlBatches(table: string, rows: readonly WarehouseRow[], batchSize = INSERT_BATCH_ROWS): string[] {
-	if (!Number.isInteger(batchSize) || batchSize < 1) throw new Error(`invalid batch size: ${batchSize}`);
-	const statements: string[] = [];
-	for (let start = 0; start < rows.length; start += batchSize) {
-		const statement = buildInsertSql(table, rows.slice(start, start + batchSize));
-		if (statement !== null) statements.push(statement);
-	}
-	return statements;
-}
-
 /** Scrub `text` and report how many redaction markers were introduced. */
 export function scrubWithCount(text: string): { text: string; redactions: number } {
 	const scrubbed = redact(text);
@@ -213,35 +146,21 @@ export function scrubWithCount(text: string): { text: string; redactions: number
 	return { text: scrubbed, redactions: Math.max(0, markers(scrubbed) - markers(text)) };
 }
 
-/** Scrub first (so no secret fragment survives the cut), then cap the length. */
-export function scrubCapped(text: string, cap = BODY_CAP_CHARS): string {
-	return redact(text).slice(0, cap);
-}
-
-/** Any source timestamp (Date, epoch millis, numeric or ISO string) as an ISO instant; garbage falls back to the epoch. */
-export function toIsoTimestamp(value: unknown): string {
-	if (value instanceof Date) return Number.isNaN(value.getTime()) ? EPOCH_ISO : value.toISOString();
-	if (typeof value === "number" && Number.isFinite(value)) return new Date(value).toISOString();
-	if (typeof value === "string") {
-		const trimmed = value.trim();
-		if (/^\d+(\.\d+)?$/.test(trimmed)) return new Date(Number(trimmed)).toISOString();
-		const parsed = Date.parse(trimmed);
-		if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
-	}
-	return EPOCH_ISO;
-}
-
 export function parseSyncArgs(argv: readonly string[]): SyncOptions {
-	const options: SyncOptions = { source: "files", dryRun: false, limit: DEFAULT_LIMIT, help: false, pruneOlderThanDays: null, apply: false };
+	const options: SyncOptions = { target: "local", source: "files", dryRun: false, limit: DEFAULT_LIMIT, help: false, pruneOlderThanDays: null, apply: false };
 	for (let i = 0; i !== argv.length; i++) {
 		const arg = argv[i] as string;
 		if (arg === "--dry-run") options.dryRun = true;
 		else if (arg === "--apply") options.apply = true;
 		else if (arg === "--help" || arg === "-h") options.help = true;
-		else if (arg === "--source" || arg.startsWith("--source=")) {
+		else if (arg === "--target" || arg.startsWith("--target=")) {
+			const value = arg === "--target" ? argv[++i] : arg.slice("--target=".length);
+			if (value !== "local" && value !== "cloud") throw new Error(`invalid --target ${JSON.stringify(value ?? "")}: expected local|cloud`);
+			options.target = value;
+		} else if (arg === "--source" || arg.startsWith("--source=")) {
 			const value = arg === "--source" ? argv[++i] : arg.slice("--source=".length);
-			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "hindsight" || value === "cache" || value === "dlq" || value === "all") options.source = value;
-			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|hindsight|cache|dlq|all`);
+			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "hindsight" || value === "cache" || value === "dlq" || value === "receipts" || value === "steering" || value === "all") options.source = value;
+			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|hindsight|cache|dlq|receipts|steering|all`);
 		} else if (arg === "--limit" || arg.startsWith("--limit=")) {
 			const value = arg === "--limit" ? argv[++i] : arg.slice("--limit=".length);
 			const limit = Number(value);
@@ -270,12 +189,14 @@ export function parseSyncArgs(argv: readonly string[]): SyncOptions {
 export function databendConfigFromEnv(env: Record<string, string | undefined> = process.env): DatabendConfig | null {
 	const url = env.DATABEND_URL?.trim().replace(/\/+$/, "");
 	if (!url) return null;
+	return { url, user: env.DATABEND_USER?.trim() || "root", password: env.DATABEND_PASSWORD ?? "", ...databendReachFromEnv(env) };
+}
+
+/** The database name and request timeout, the same for either target. */
+function databendReachFromEnv(env: Record<string, string | undefined>): Pick<DatabendConfig, "database" | "timeoutMs"> {
 	const database = env.SUBSTRATE_DATABEND_DB?.trim() || DEFAULT_DATABEND_DATABASE;
 	const timeoutRaw = Number(env.SUBSTRATE_DATABEND_TIMEOUT_MS);
 	return {
-		url,
-		user: env.DATABEND_USER?.trim() || "root",
-		password: env.DATABEND_PASSWORD ?? "",
 		database: IDENTIFIER.test(database) ? database : DEFAULT_DATABEND_DATABASE,
 		timeoutMs: Number.isFinite(timeoutRaw) && timeoutRaw >= 100 && timeoutRaw <= 300_000 ? Math.floor(timeoutRaw) : DEFAULT_DATABEND_TIMEOUT_MS,
 	};
@@ -284,7 +205,7 @@ export function databendConfigFromEnv(env: Record<string, string | undefined> = 
 /** The memory-recent view name, built in two parts so this script never spells the locked prefix. */
 export const MEMORY_RECENT_VIEW = "wh_v_memory" + "_recent";
 /** The warehouse view names, in DDL order. Mirrors WH_VIEWS in the plane client module. */
-export const WH_VIEWS = [MEMORY_RECENT_VIEW, "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources", "wh_v_anda_sessions", "wh_v_anda_decisions_daily", "wh_v_swarm_handoffs", "wh_v_sync_dlq_trend", "wh_v_graph_progress", "wh_v_resource_stale", "wh_v_corpus_lag", "wh_v_anchor_trend", "wh_v_handoff_formation", "wh_v_anda_settlement_lag", "wh_v_anda_nexus_trend", "wh_v_anda_recall_perf", "wh_v_contradictions", "wh_v_memory_clusters", "wh_v_memory_health"] as const;
+export const WH_VIEWS = [MEMORY_RECENT_VIEW, "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources", "wh_v_anda_sessions", "wh_v_anda_decisions_daily", "wh_v_swarm_handoffs", "wh_v_sync_dlq_trend", "wh_v_graph_progress", "wh_v_resource_stale", "wh_v_corpus_lag", "wh_v_anchor_trend", "wh_v_handoff_formation", "wh_v_anda_settlement_lag", "wh_v_anda_nexus_trend", "wh_v_anda_recall_perf", "wh_v_contradictions", "wh_v_memory_clusters", "wh_v_memory_health", "wh_v_tool_calls_daily"] as const;
 
 /**
  * The SQL twin of `normalizeAssertion` (memory-contradiction.ts): lowercase, ASCII letters, digits and whitespace only,
@@ -316,6 +237,8 @@ export function buildSchemaSql(database: string): string[] {
 			"graph_id STRING, edge_id STRING, from_node STRING, to_node STRING, edge_kind STRING, content_hash STRING, ingested_at TIMESTAMP",
 		wh_graph_steps:
 			"graph_id STRING, step_id STRING, node_id STRING, step_state STRING, updated_at TIMESTAMP, step BIGINT, linear_sub_issue_id STRING, notion_page STRING, content_hash STRING, ingested_at TIMESTAMP",
+		wh_tool_call_receipts:
+			"receipt_id STRING, call_id STRING, tool STRING, member STRING, outcome STRING, started_at TIMESTAMP, duration_ms DOUBLE, args_digest STRING, args_keys STRING, result_digest STRING, summary STRING, surface STRING, session_id STRING, repo STRING, graph_id STRING, node_id STRING, event_id STRING, event_hash STRING, recorded_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 		wh_phase_state:
 			"phase_id STRING, artifact_kind STRING, source_path STRING, title STRING, updated_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 		wh_anda_decisions:
@@ -412,7 +335,7 @@ export function buildSchemaSql(database: string): string[] {
 		wh_v_graph_blocked: `SELECT graph_id, waiting_node, dependency_node, edge_kind FROM (SELECT graph_id, from_node AS waiting_node, to_node AS dependency_node, edge_kind FROM ${database}.wh_graph_edges WHERE edge_kind IN ('requires', 'gated_by') UNION ALL SELECT graph_id, to_node AS waiting_node, from_node AS dependency_node, edge_kind FROM ${database}.wh_graph_edges WHERE edge_kind = 'blocks') AS direct_edges WHERE NOT EXISTS (SELECT 1 FROM ${database}.wh_graph_steps s WHERE s.graph_id = direct_edges.graph_id AND s.node_id = direct_edges.dependency_node AND s.step_state IN ('completed', 'canceled'))`,
 		wh_v_error_burn: `SELECT date_trunc('hour', ts) AS hour_bucket, count(*) AS warning_count FROM ${database}.wh_events WHERE kind = 'warning' GROUP BY hour_bucket`,
 		wh_v_anda_recall_trend: `SELECT date_trunc('day', ran_at) AS day, min(CAST(worst_recall_at_k AS DOUBLE)) AS min_worst_recall_at_k, avg(CAST(worst_recall_at_k AS DOUBLE)) AS avg_worst_recall_at_k, count(*) AS scored_run_count FROM ${database}.wh_anda_recall_runs WHERE scored = 'true' GROUP BY day`,
-		wh_v_ledger_chain: `SELECT session_id, ts, event_id, hash, prev, expected_prev FROM (SELECT session_id, ts, event_id, hash, prev, coalesce(lag(hash) OVER (PARTITION BY session_id ORDER BY ts, event_id), '') AS expected_prev FROM ${database}.wh_events WHERE hash <> '') AS chained WHERE prev <> expected_prev`,
+		wh_v_ledger_chain: ledgerChainSql(`${database}.wh_events`),
 		wh_v_sync_lag: syncLagSql,
 		wh_v_lease_turnover: `SELECT graph_id, date_trunc('hour', ts) AS hour_bucket, count(CASE WHEN kind = 'claim' THEN 1 END) AS claim_count, count(CASE WHEN summary LIKE 'took over %' THEN 1 END) AS steal_count, count(CASE WHEN summary LIKE 'released %' THEN 1 END) AS release_count, count(CASE WHEN summary LIKE 'forced the lease off %' THEN 1 END) AS forced_release_count, count(*) AS turnover_count FROM ${database}.wh_events WHERE graph_id <> '' AND (kind = 'claim' OR summary LIKE 'took over %' OR summary LIKE 'released %' OR summary LIKE 'forced the lease off %') GROUP BY graph_id, hour_bucket`,
 		wh_v_docs_provenance_gap: `SELECT doc_id, source_path, CASE WHEN commit = '' AND source_path = '' THEN 'missing-commit-and-source-path' WHEN commit = '' THEN 'missing-commit' ELSE 'missing-source-path' END AS reason FROM ${database}.wh_docs WHERE commit = '' OR source_path = ''`,
@@ -442,6 +365,8 @@ export function buildSchemaSql(database: string): string[] {
 		// rejection rate are per recall, per feedback verdict and per write, and the warehouse holds no bank for them: they read NULL here,
 		// and the index store supplies them to the live scorecard port.
 		wh_v_memory_health: `WITH mem AS (SELECT scope AS bank, count(*) AS entry_count, max(created_at) AS newest_at FROM ${database}.wh_memory GROUP BY scope), pairs AS (SELECT scope AS bank, older_id AS entry_id FROM ${database}.wh_v_contradictions UNION ALL SELECT scope AS bank, newer_id AS entry_id FROM ${database}.wh_v_contradictions), contra AS (SELECT bank, count(DISTINCT entry_id) AS contradicted_entries FROM pairs GROUP BY bank) SELECT mem.bank AS bank, mem.entry_count AS entry_count, mem.newest_at AS newest_created_at, GREATEST(0, datediff('day', mem.newest_at, now())) AS staleness_days, coalesce(contra.contradicted_entries, 0) AS contradicted_entries, CASE WHEN mem.entry_count > 0 THEN CAST(coalesce(contra.contradicted_entries, 0) AS DOUBLE) / mem.entry_count ELSE NULL END AS contradiction_rate, CAST(NULL AS DOUBLE) AS hit_rate, CAST(NULL AS DOUBLE) AS utility, CAST(NULL AS DOUBLE) AS write_rejection_rate FROM mem LEFT JOIN contra ON mem.bank = contra.bank`,
+		// CDP-164-01: calls and errors per day, surface, member and tool.
+		wh_v_tool_calls_daily: `SELECT to_date(started_at) AS day, surface, member, tool, count(*) AS calls, sum(if(outcome = 'error', 1, 0)) AS errors FROM ${database}.wh_tool_call_receipts GROUP BY day, surface, member, tool`,
 	};
 	return [
 		`CREATE DATABASE IF NOT EXISTS ${database}`,
@@ -456,7 +381,9 @@ export function buildSchemaSql(database: string): string[] {
 		`ALTER TABLE ${database}.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS sources_used STRING`,
 		`ALTER TABLE ${database}.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS latency_ms BIGINT`,
 		`ALTER TABLE ${database}.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS hit_count BIGINT`,
-		...Object.entries(views).map(([view, sql]) => `CREATE OR REPLACE VIEW ${database}.${view} AS ${sql}`),
+		// Never CREATE OR REPLACE: it makes a new view object, and Databend drops every grant on the old one
+		// (Superset's reader, infra/superset/reader-grants.sql). ALTER VIEW applies a changed definition in place.
+		...Object.entries(views).flatMap(([view, sql]) => [`CREATE VIEW IF NOT EXISTS ${database}.${view} AS ${sql}`, `ALTER VIEW ${database}.${view} AS ${sql}`]),
 	];
 }
 
@@ -514,6 +441,54 @@ export function graphStepWarehouseRow(row: WarehouseRow, ingestedAt: string): Wa
 		content_hash: contentHashOf("wh_graph_steps", [graphId, stepId, stepState, String(step)]),
 		ingested_at: ingestedAt,
 	};
+}
+
+/**
+ * W5-F8: the warehouse keys present in `existing` but absent from the
+ * source's current key set. wh_graph_edges / wh_graph_steps are state
+ * tables, not an append-only event log: their sources (the index store's
+ * graph_edges / graph_steps) hold only what current graph registrations
+ * supplied, so a warehouse row whose key vanished from the source is
+ * residue, not history. The GPC-era registrations supply no edge/step
+ * sets, which is how the warehouse came to answer relationship queries
+ * from a 2026-12-13 graph while its sources stood empty. The same mirror
+ * keeps wh_memory to the governed store's current population (W5-F11):
+ * the warehouse had accumulated a prior store generation's entries
+ * (169 rows against the live store's 17), so two planes answered under
+ * one name. wh_memory's mirror runs only on a provably complete read
+ * (fewer rows returned than the read limit).
+ */
+export function staleKeys(current: ReadonlySet<string>, existing: readonly string[]): string[] {
+	return existing.filter((key) => !current.has(key));
+}
+
+/**
+ * Why a mirror prune must not run on this source read, or null when the read
+ * is provably complete. `limit` bounds a single-page read (memory): a full
+ * page may leave rows unread. `sourceTotal` is a fresh count of the row set
+ * the read selects (countSourceRows shares the read's FROM clause and any
+ * predicate on it): a read that returned a different number of rows was
+ * truncated or raced a writer, and pruning against it would delete warehouse
+ * rows for live source entries it never saw. An empty read is the extreme
+ * case — it would mark every warehouse key stale — and is named apart.
+ */
+export async function pruneSkipReason(read: number, limit: number | null, sourceTotal: () => Promise<number>): Promise<string | null> {
+	if (limit !== null && read >= limit) return "skipped:read-at-limit";
+	const total = await sourceTotal();
+	if (total === read) return null;
+	return read === 0 ? "skipped:empty-read-unconfirmed" : "skipped:read-count-mismatch";
+}
+
+/** The DELETE statements for one table's stale keys, INSERT_BATCH_ROWS keys per statement, each key escaped. The table (`table` or `database.table`) and key column must be bare identifiers. Pure. */
+export function buildStaleDeleteSql(table: string, keyColumn: string, stale: readonly string[]): string[] {
+	const target = qualifiedTable(table);
+	assertIdentifier(keyColumn, "column");
+	const statements: string[] = [];
+	for (let i = 0; i < stale.length; i += INSERT_BATCH_ROWS) {
+		const list = stale.slice(i, i + INSERT_BATCH_ROWS).map((key) => `'${escapeSqlString(key)}'`).join(", ");
+		statements.push(`DELETE FROM ${target} WHERE ${keyColumn} IN (${list})`);
+	}
+	return statements;
 }
 
 /** The phase artifact kinds the phase-state source mirrors. */
@@ -617,10 +592,9 @@ export function andaDecisionWarehouseRow(row: WarehouseRow, ingestedAt: string):
  * `worst_recall_at_k` (null when unscored) plus the `scored` marker.
  * `sources_used` rides along verbatim (the ledger stores the used sources
  * comma-joined), so the sources view can group by the exact stored value.
- * `hit_count` and `latency_ms` ride along null-safe (the ledger recall-run
- * table carries hit_count today and no latency column yet, so latency lands
- * null until the ledger stores it); neither joins the content hash, so a
- * later latency backfill never re-inserts history.
+ * `hit_count` and `latency_ms` ride along null-safe (ledger rows recorded
+ * without a latency land null); neither joins the content hash, so a latency
+ * backfill of the warehouse never re-inserts history.
  */
 export function andaRecallWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
 	const runId = String(row.run_id ?? "");
@@ -873,36 +847,6 @@ export function hindsightBankStatsWarehouseRow(row: WarehouseRow, ingestedAt: st
 }
 
 /**
- * One ledger event as a warehouse row. The session hash chain rides along:
- * `hash`/`prev` from the source row, empty when absent (a pre-chain row, or a
- * genesis prev). The payload is never read from the ledger, so it lands null.
- * The content hash keeps its original parts (event id, ts, kind, summary), so
- * rows already mirrored are not re-inserted by the new columns.
- */
-export function eventWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
-	const eventId = String(row.id ?? "");
-	const ts = toIsoTimestamp(row.ts);
-	const kind = String(row.kind ?? "");
-	const summary = scrubCapped(String(row.summary ?? ""));
-	return {
-		event_id: eventId,
-		ts,
-		kind,
-		surface: String(row.surface ?? ""),
-		repo: String(row.repo ?? ""),
-		graph_id: String(row.graph_id ?? ""),
-		summary,
-		payload: null,
-		session_id: String(row.session_id ?? ""),
-		actor: String(row.actor ?? ""),
-		hash: String(row.hash ?? ""),
-		prev: String(row.prev ?? ""),
-		content_hash: contentHashOf("wh_events", [eventId, ts, kind, summary]),
-		ingested_at: ingestedAt,
-	};
-}
-
-/**
  * One cache key-class snapshot row. The sources reader already counted the
  * class (`{key_class, key_count, sampled_at}`); this transform normalises the
  * count to a non-negative integer and the sample instant to ISO, and hashes
@@ -998,14 +942,15 @@ function asPlainRecord(value: unknown): Record<string, unknown> | null {
 }
 
 async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array<Record<string, unknown>>> {
-	const basic = Buffer.from(`${config.user}:${config.password}`).toString("base64");
+	const authorization = `Basic ${Buffer.from(`${config.user}:${config.password}`).toString("base64")}`;
+	const signal = AbortSignal.timeout(config.timeoutMs);
 	let response: Response;
 	try {
 		response = await fetch(`${config.url}/v1/query/`, {
 			method: "POST",
-			headers: { "content-type": "application/json", authorization: `Basic ${basic}` },
+			headers: { "content-type": "application/json", authorization },
 			body: JSON.stringify({ sql }),
-			signal: AbortSignal.timeout(config.timeoutMs),
+			signal,
 		});
 	} catch (cause) {
 		throw new Error(`databend unreachable: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 300)}`);
@@ -1018,13 +963,29 @@ async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array
 	} catch {
 		throw new Error(`databend returned non-JSON: ${redact(text).slice(0, 200)}`);
 	}
-	const body = asPlainRecord(parsed) ?? {};
+	try {
+		parsed = await followDatabendPages(parsed, async (path) => {
+			const page = await fetch(`${config.url}${path}`, { headers: { authorization }, signal });
+			if (!page.ok) throw new Error(`databend page failed (http ${page.status})`);
+			return page.json();
+		});
+	} catch (cause) {
+		throw new Error(`databend unreachable: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 300)}`);
+	}
+	// Prior contract for object bodies: a missing/undefined state is tolerated and missing schema/data
+	// default to empty, so a successful answer that omits state returns its rows. A non-object body
+	// (null, array, string, number) has no such contract: fail as malformed instead of dereferencing it.
+	const body = asPlainRecord(parsed);
+	if (body === null) throw new Error("databend returned a malformed response");
 	const errorRecord = asPlainRecord(body.error);
-	if (errorRecord?.message) throw new Error(`databend query failed: ${redact(String(errorRecord.message)).slice(0, 300)}`);
+	if (body.error !== null && body.error !== undefined) throw new Error(errorRecord?.message ? `databend query failed: ${redact(String(errorRecord.message)).slice(0, 300)}` : "databend query failed");
 	if (body.state !== undefined && body.state !== "Succeeded") throw new Error(`databend query state ${String(body.state)}: ${redact(text.slice(0, 300))}`);
-	const schema = Array.isArray(body.schema) ? body.schema : [];
+	const schemaRaw: unknown = body.schema ?? [];
+	const dataRaw: unknown = body.data ?? [];
+	if (!Array.isArray(schemaRaw) || !Array.isArray(dataRaw)) throw new Error("databend returned a malformed response");
+	const schema = schemaRaw;
 	const columns = schema.map((column) => asPlainRecord(column)?.name).filter((name): name is string => typeof name === "string");
-	const data = Array.isArray(body.data) ? body.data : [];
+	const data = dataRaw;
 	return data.map((cells) => {
 		const row: Record<string, unknown> = {};
 		const values: ReadonlyArray<unknown> = Array.isArray(cells) ? cells : [];
@@ -1033,6 +994,48 @@ async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array
 		});
 		return row;
 	});
+}
+
+/** The hosted twin's reach (XFD-25): needs the mode on and an accepted URL. Throws naming variables only. */
+export function databendCloudConfigFromEnv(env: Record<string, string | undefined> = process.env): DatabendConfig {
+	// Validate only the databend settings this sync uses: stripping the index-cloud variable keeps an unrelated index setting from refusing a warehouse-only run.
+	const hosted = loadCloudPlaneSettings({ ...env, SUBSTRATE_INDEX_CLOUD_URL: undefined }, parseCloudSuffixes(env.SUBSTRATE_DB_CLOUD_SUFFIXES), { allowEnforceWithoutLocal: true }).databend;
+	if (hosted === null) throw new Error("--target=cloud writes nothing while SUBSTRATE_DATABEND is off; set it to shadow or enforce, or add --dry-run");
+	const { database, timeoutMs } = databendReachFromEnv(env);
+	return { ...databendCloudConfig(hosted, { database, timeoutMs }), password: hosted.password };
+}
+
+/** One schema statement as the plan names it, with its digest under a neutral database name. */
+export interface DdlStatement {
+	statement: string;
+	sha256: string;
+}
+export interface DdlDiffRow {
+	statement: string;
+	target: "cloud";
+	recorded: "same" | "changed" | "new" | "removed";
+}
+
+/** Every statement the sync's schema step would send, in order: `create table wh_events`, `alter table wh_events hash`, `create view wh_v_...`. */
+export function schemaStatements(database: string = DEFAULT_DATABEND_DATABASE): DdlStatement[] {
+	return buildSchemaSql(database).map((sql) => {
+		const sha256 = createHash("sha256").update(sql).digest("hex");
+		const match = /^(CREATE|ALTER) (?:OR REPLACE )?(DATABASE|TABLE|VIEW) (?:IF NOT EXISTS )?(?:\w+\.)?(\w+)(?: ADD COLUMN IF NOT EXISTS (\w+))?/.exec(sql);
+		// An unnameable shape becomes an opaque row instead of escaping printSummary/main as a stack trace (F-10);
+		// it still diffs by digest against the recorded DDL.
+		if (match === null) throw new Error(`unparsed DDL statement cannot be planned: ${sha256.slice(0, 8)}`);
+		const [, verb = "", kind = "", object = "", column] = match;
+		return { statement: [verb, kind, object, column].filter((part) => part !== undefined).join(" ").replace(/^\w+ \w+/, (words) => words.toLowerCase()), sha256 };
+	});
+}
+
+/** The plan: every current statement, each compared with the recorded DDL, then the recorded ones that no longer exist. Pure. */
+export function diffSchemaDdl(current: readonly DdlStatement[], recorded: Readonly<Record<string, string>>): DdlDiffRow[] {
+	const names = new Set(current.map((row) => row.statement));
+	return [
+		...current.map(({ statement, sha256 }): DdlDiffRow => ({ statement, target: "cloud", recorded: recorded[statement] === undefined ? "new" : recorded[statement] === sha256 ? "same" : "changed" })),
+		...Object.keys(recorded).filter((statement) => !names.has(statement)).map((statement): DdlDiffRow => ({ statement, target: "cloud", recorded: "removed" })),
+	];
 }
 
 async function ensureSchema(config: DatabendConfig): Promise<void> {
@@ -1044,7 +1047,7 @@ async function ensureSchema(config: DatabendConfig): Promise<void> {
 // except the initial Databend reachability probe in main().
 // ---------------------------------------------------------------------------
 
-interface SyncState {
+export interface SyncState {
 	config: DatabendConfig | null;
 	dryRun: boolean;
 	ingestedAt: string;
@@ -1082,6 +1085,68 @@ async function loadExisting(state: SyncState, table: string): Promise<Set<string
 	}
 	state.existingByTable.set(table, existing);
 	return existing;
+}
+
+/**
+ * Mirror pass for the warehouse state tables (W5-F8 graph, W5-F11 memory):
+ * delete warehouse rows whose natural key is absent from the source's
+ * current set. Callers run it only when pruneSkipReason clears the source
+ * read. Every distinct warehouse key is read with keyset pagination (each
+ * page starts after the previous page's last key), so no stale key hides
+ * past the first DEDUPE_LIMIT rows and no page re-sorts the keys already
+ * read. An empty-string key is a key like any other: absent from the source
+ * set, it is deleted too. The database, table and key column are checked
+ * as bare identifiers before any SQL is built. Fail-open like the rest of
+ * the sync: a failed key read or delete batch is DLQ'd and counted, never
+ * fatal; a failed key read deletes nothing. Returns the number of stale
+ * keys deleted.
+ */
+export async function deleteStaleRows(state: SyncState, table: string, keyColumn: string, current: ReadonlySet<string>): Promise<number> {
+	if (!state.config || state.dryRun) return 0;
+	const qualified = qualifiedTable(`${state.config.database}.${table}`);
+	assertIdentifier(keyColumn, "column");
+	const existing: string[] = [];
+	try {
+		for (let after: string | null = null; ; ) {
+			const where = after === null ? "" : ` WHERE ${keyColumn} > '${escapeSqlString(after)}'`;
+			const rows = await queryDatabend(state.config, `SELECT DISTINCT ${keyColumn} FROM ${qualified}${where} ORDER BY ${keyColumn} LIMIT ${DEDUPE_LIMIT}`);
+			for (const row of rows) {
+				const key = row[keyColumn];
+				if (typeof key === "string") existing.push(key);
+			}
+			const last = rows[rows.length - 1]?.[keyColumn];
+			if (rows.length < DEDUPE_LIMIT || typeof last !== "string") break;
+			after = last;
+		}
+	} catch (cause) {
+		state.totals.failed++;
+		writeDlq(state, { source: "mirror", table, error: `mirror key read failed: ${errorText(cause)}` });
+		return 0;
+	}
+	const stale = staleKeys(current, existing);
+	const statements = buildStaleDeleteSql(qualified, keyColumn, stale);
+	let deleted = 0;
+	for (let index = 0; index < statements.length; index++) {
+		try {
+			await queryDatabend(state.config, statements[index] as string);
+			deleted += Math.min(INSERT_BATCH_ROWS, stale.length - index * INSERT_BATCH_ROWS);
+		} catch (cause) {
+			state.totals.failed++;
+			writeDlq(state, { source: "mirror", table, error: `mirror delete failed: ${errorText(cause)}` });
+		}
+	}
+	return deleted;
+}
+
+/**
+ * Record why a mirror prune was skipped: in the run details, and on stderr,
+ * so a prune that never clears its completeness guard (a read that keeps
+ * missing its source count) is visible in the run log rather than only in a
+ * detail string.
+ */
+function notePruneSkip(state: SyncState, detailKey: string, reason: string): void {
+	state.details[detailKey] = reason;
+	process.stderr.write(`databend-sync: ${detailKey} ${reason}\n`);
 }
 
 /**
@@ -1320,6 +1385,18 @@ async function syncMemory(state: SyncState, options: SyncOptions): Promise<void>
 	});
 	state.totals.seen += memoryRows.length;
 	await insertRows(state, "memory", "wh_memory", memoryRows);
+	// W5-F11: mirror wh_memory to the governed store's current population,
+	// but only when the read above is provably complete — the source read
+	// is bounded by options.limit, so a full page means the store may hold
+	// more than was read, and a read whose size differs from the store count
+	// over the same row set raced a writer; either could delete live rows.
+	const memorySkip = await pruneSkipReason(entries.length, options.limit, () => countSourceRows(pgUrl, "memory_entries"));
+	if (memorySkip === null) {
+		const prunedMemory = await deleteStaleRows(state, "wh_memory", "entry_id", new Set(memoryRows.map((row) => String(row.entry_id))));
+		if (prunedMemory > 0) state.details.memory_pruned = String(prunedMemory);
+	} else {
+		notePruneSkip(state, "memory_prune", memorySkip);
+	}
 
 	// Graph rows: title/status/surface/updated_at are mapped from the graph
 	// table's own columns (linear identifier else node id, state, claimed_by,
@@ -1360,6 +1437,213 @@ async function syncGraph(state: SyncState, options: SyncOptions) {
 	const stepRows: WarehouseRow[] = steps.map((row) => graphStepWarehouseRow(row, ingestedAt));
 	state.totals.seen += stepRows.length;
 	await insertRows(state, "graph", "wh_graph_steps", stepRows);
+	// W5-F8: mirror the two state tables — prune warehouse rows whose keys
+	// the source no longer holds (see staleKeys). readAllPages reads every
+	// page (a failed page throws before this pass); the read must match a
+	// count over the same row set the read selects before it may prune (an
+	// empty or short read never does). Event tables are never pruned here; they
+	// are append-only by design.
+	const edgesSkip = await pruneSkipReason(edgeRows.length, null, () => countSourceRows(pgUrl, "graph_edges"));
+	if (edgesSkip === null) {
+		const prunedEdges = await deleteStaleRows(state, "wh_graph_edges", "edge_id", new Set(edgeRows.map((row) => String(row.edge_id))));
+		if (prunedEdges > 0) state.details.graph_edges_pruned = String(prunedEdges);
+	} else {
+		notePruneSkip(state, "graph_edges_prune", edgesSkip);
+	}
+	const stepsSkip = await pruneSkipReason(stepRows.length, null, () => countSourceRows(pgUrl, "graph_steps"));
+	if (stepsSkip === null) {
+		const prunedSteps = await deleteStaleRows(state, "wh_graph_steps", "step_id", new Set(stepRows.map((row) => String(row.step_id))));
+		if (prunedSteps > 0) state.details.graph_steps_pruned = String(prunedSteps);
+	} else {
+		notePruneSkip(state, "graph_steps_prune", stepsSkip);
+	}
+}
+
+const TOOL_RECEIPTS_TABLE = "wh_tool_call_receipts";
+/** How far behind the newest copied receipt a run reads again: `recorded_at` is a transaction's start, so a slower writer can commit an earlier one. */
+const RECEIPT_OVERLAP_MS = 5 * 60_000;
+
+/** The reads of the authoritative receipt table: whether it exists, and its rows from `since` on in (recorded_at, receipt_id) order. */
+export interface ToolReceiptsSource {
+	present(): Promise<boolean>;
+	read(since: string | null, limit: number, offset: number): Promise<readonly WarehouseRow[]>;
+}
+
+export function toolReceiptWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const receiptId = String(row.receipt_id ?? "");
+	return {
+		receipt_id: receiptId,
+		call_id: String(row.call_id ?? ""),
+		tool: scrubCapped(String(row.tool ?? "")),
+		member: String(row.member ?? ""),
+		outcome: String(row.outcome ?? ""),
+		started_at: toIsoTimestamp(row.started_at),
+		duration_ms: Number(row.duration_ms ?? 0) || 0,
+		args_digest: String(row.args_digest ?? ""),
+		args_keys: scrubCapped(String(row.args_keys ?? "")),
+		result_digest: String(row.result_digest ?? ""),
+		summary: scrubCapped(String(row.summary ?? "")),
+		surface: String(row.surface ?? ""),
+		session_id: String(row.session_id ?? ""),
+		repo: String(row.repo ?? ""),
+		graph_id: String(row.graph_id ?? ""),
+		node_id: String(row.node_id ?? ""),
+		event_id: String(row.event_id ?? ""),
+		event_hash: String(row.event_hash ?? ""),
+		recorded_at: toIsoTimestamp(row.recorded_at),
+		content_hash: contentHashOf(TOOL_RECEIPTS_TABLE, [receiptId]),
+		ingested_at: ingestedAt,
+	};
+}
+
+/**
+ * CDP-164-01: copies receipts into the warehouse from the newest copied `recorded_at` on, oldest first, one row per
+ * receipt id. The ids already held in that window are read first, so a re-run adds nothing. A failed batch ends the
+ * run: inserting anything later would move the watermark past the rows it lost.
+ */
+export async function syncToolReceipts(state: SyncState, limit: number, source: ToolReceiptsSource): Promise<void> {
+	if (!(await source.present())) {
+		state.details.receipts = "skipped:no-tool-receipts-table";
+		return;
+	}
+	let since: string | null = null;
+	const held = new Set<string>();
+	if (state.config && !state.dryRun) {
+		const table = `${state.config.database}.${TOOL_RECEIPTS_TABLE}`;
+		const [row] = await queryDatabend(state.config, `SELECT to_unix_timestamp(max(recorded_at)) AS newest FROM ${table}`);
+		if (row?.newest !== null && row?.newest !== undefined) {
+			since = new Date(Number(row.newest) * 1000 - RECEIPT_OVERLAP_MS).toISOString();
+			for (const known of await queryDatabend(state.config, `SELECT content_hash FROM ${table} WHERE recorded_at >= '${since}'`)) held.add(String(known.content_hash));
+		}
+	}
+	state.existingByTable.set(TOOL_RECEIPTS_TABLE, held);
+	// One insert statement per page, so no later batch lands after a failed one.
+	const pageSize = Math.min(limit, INSERT_BATCH_ROWS);
+	for (let offset = 0; ; offset += pageSize) {
+		const page = await source.read(since, pageSize, offset);
+		state.totals.seen += page.length;
+		const failed = state.totals.failed;
+		await insertRows(state, "receipts", TOOL_RECEIPTS_TABLE, page.map((row) => toolReceiptWarehouseRow(row, state.ingestedAt)));
+		if (state.totals.failed > failed || page.length < pageSize) return;
+	}
+}
+
+/**
+ * One steering audit row as a wh_events row (F7 warehouse coverage fix): the
+ * audit's transitions are the steering lifecycle wh_v_steering counts, and
+ * until this leg they never reached the warehouse — the ledger events leg
+ * carries session notes (kind `note`: the delivery module's queued summary,
+ * docs-steering state notes), never an applied/declined/timeout transition,
+ * and the ordered event log the audit store also writes has no warehouse
+ * reader. The event id is the ordered event id the audit store itself
+ * derives (`steering:<code-point length>:<directiveId>:<transition>`, see
+ * orderedEventOf in steering-store.ts), so a warehouse row and an ordered-log
+ * row name the same transition; the surface keeps the ordered log's
+ * namespaces (keyed:<surface> for a claimed idempotency surface,
+ * author:<kind> for an unkeyed queue, bare `steering` for an unkeyed
+ * acknowledgement). The acknowledgement outcome — and the timeout reason,
+ * which is what separates an expiry from a considered decline — rides in
+ * the summary, because the view's columns carry no outcome field:
+ * `steering directive acknowledged applied`, `... declined`,
+ * `... declined timeout`.
+ */
+export function steeringEventRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const directiveId = String(row.directive_id ?? "");
+	// The transition names the event kind, so it is clamped to the two
+	// transitions the audit store writes (the same closed set
+	// parseOrderedEventId accepts): anything else lands as steering.unknown
+	// rather than minting a warehouse kind from a stored string.
+	const transition = row.transition === "queued" || row.transition === "acknowledged" ? row.transition : "unknown";
+	// The outcome and reason ride in the summary text (the view has no column
+	// for them), so they are clamped to the audit's own closed vocabularies
+	// (outcomes: applied | declined; the only recorded reason is the sweeper's
+	// timeout): a value outside the set can never smuggle an outcome token
+	// into a summary a warehouse consumer parses.
+	const outcome = row.outcome === "applied" || row.outcome === "declined" ? row.outcome : "unknown";
+	const reason = row.reason === "timeout" ? "timeout" : "";
+	const summary =
+		transition === "queued"
+			? "steering directive queued"
+			: transition === "acknowledged"
+				? `steering directive acknowledged ${outcome}${reason ? ` ${reason}` : ""}`.trim()
+				: `steering directive ${transition}`;
+	const idempotencySurface = row.idempotency_surface === null || row.idempotency_surface === undefined ? "" : scrubCapped(String(row.idempotency_surface));
+	// Author kinds are the audit's closed set (human | agent); anything else
+	// falls back to the bare steering surface instead of a stored string.
+	const authorKind = row.author_kind === "human" || row.author_kind === "agent" ? row.author_kind : "";
+	return eventWarehouseRow(
+		{
+			id: `steering:${[...directiveId].length}:${directiveId}:${transition}`,
+			ts: row.recorded_at ?? null,
+			kind: `steering.${transition}`,
+			surface: idempotencySurface ? `keyed:${idempotencySurface}` : authorKind ? `author:${authorKind}` : "steering",
+			repo: "",
+			graph_id: String(row.target_session_id ?? ""),
+			summary,
+			session_id: String(row.target_session_id ?? ""),
+			actor: String(row.author_principal ?? ""),
+			hash: "",
+			prev: "",
+		},
+		ingestedAt,
+	);
+}
+
+/** The steering audit source a steering sync reads: presence plus one page, receipts-shaped. */
+export interface SteeringAuditSource {
+	present(): Promise<boolean>;
+	read(limit: number, offset: number): Promise<readonly WarehouseRow[]>;
+}
+
+/**
+ * F7: copies steering audit transitions into wh_events, oldest first, one
+ * row per (directive_id, transition). The audit is small and append-only, so
+ * each pass re-reads it whole in pages; insertRows dedupes against the
+ * content hashes the warehouse already holds, so a re-run adds nothing. A
+ * failed batch ends the run: inserting anything later would move past the
+ * rows it lost (the receipts leg's discipline).
+ */
+export async function syncSteeringAudit(state: SyncState, limit: number, source: SteeringAuditSource): Promise<void> {
+	if (!(await source.present())) {
+		state.details.steering = "skipped:no-steering-audit-table";
+		return;
+	}
+	const pageSize = Math.min(limit, INSERT_BATCH_ROWS);
+	if (!(pageSize >= 1)) {
+		state.details.steering = "skipped:invalid-limit";
+		return;
+	}
+	for (let offset = 0; ; offset += pageSize) {
+		const page = await source.read(pageSize, offset);
+		state.totals.seen += page.length;
+		const failed = state.totals.failed;
+		await insertRows(state, "steering", "wh_events", page.map((row) => steeringEventRow(row, state.ingestedAt)));
+		if (state.totals.failed > failed || page.length < pageSize) return;
+	}
+}
+
+async function syncSteering(state: SyncState, options: SyncOptions): Promise<void> {
+	const pgUrl = process.env.SUBSTRATE_PG_URL?.trim();
+	if (!pgUrl) {
+		state.details.steering = "skipped:no-substrate-pg-url";
+		return;
+	}
+	await syncSteeringAudit(state, options.limit, {
+		present: () => hasSteeringAuditSource(pgUrl),
+		read: (limit, offset) => readSteeringAuditSource(pgUrl, limit, offset),
+	});
+}
+
+async function syncReceipts(state: SyncState, options: SyncOptions): Promise<void> {
+	const pgUrl = process.env.SUBSTRATE_PG_URL?.trim();
+	if (!pgUrl) {
+		state.details.receipts = "skipped:no-substrate-pg-url";
+		return;
+	}
+	await syncToolReceipts(state, options.limit, {
+		present: () => hasToolReceiptsSource(pgUrl),
+		read: (since, limit, offset) => readToolReceiptsSource(pgUrl, since, limit, offset),
+	});
 }
 
 async function syncEvents(state: SyncState, options: SyncOptions): Promise<void> {
@@ -1704,20 +1988,28 @@ async function runPrune(state: SyncState, options: SyncOptions) {
 
 async function main(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
 	let options: SyncOptions;
+	let config: DatabendConfig | null = null;
 	try {
 		options = parseSyncArgs(argv);
+		if (!options.help) {
+			if (options.target === "local") config = databendConfigFromEnv();
+			else if (!options.dryRun) {
+				// A dry run needs no account and sends nothing, so it must not require SUBSTRATE_DATABEND or a cloud URL; only a real run validates them.
+				config = databendCloudConfigFromEnv();
+			}
+		}
 	} catch (cause) {
 		process.stderr.write(`${errorText(cause)}\n`);
 		return 2;
 	}
 	if (options.help) {
-		process.stdout.write("usage: bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
+		process.stdout.write("usage: bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|receipts|steering|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
 		return 0;
 	}
 
 	const totals: Totals = { seen: 0, written: 0, skipped: 0, failed: 0 };
 	const state: SyncState = {
-		config: databendConfigFromEnv(),
+		config,
 		dryRun: options.dryRun,
 		ingestedAt: new Date().toISOString(),
 		dlqPath: process.env.SUBSTRATE_DATABEND_DLQ_PATH?.trim() || "/tmp/substrate-databend-dlq.jsonl",
@@ -1728,7 +2020,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 	const startedAt = state.ingestedAt;
 	let pruneCounts: { [table: string]: number | null } = {};
 	const printSummary = (): void => {
-		process.stdout.write(`${JSON.stringify({ source: options.source, seen: totals.seen, written: totals.written, skipped: totals.skipped, failed: totals.failed, dryRun: options.dryRun, details: state.details, ...(options.pruneOlderThanDays === null ? {} : { prune: { days: options.pruneOlderThanDays, applied: options.apply && !options.dryRun, counts: pruneCounts } }) })}\n`);
+		process.stdout.write(`${JSON.stringify({ source: options.source, seen: totals.seen, written: totals.written, skipped: totals.skipped, failed: totals.failed, dryRun: options.dryRun, details: state.details, ...(options.target === "cloud" ? { target: options.target, ...(options.dryRun ? { ddl: diffSchemaDdl(schemaStatements(), recordedDdl) } : {}) } : {}), ...(options.pruneOlderThanDays === null ? {} : { prune: { days: options.pruneOlderThanDays, applied: options.apply && !options.dryRun, counts: pruneCounts } }) })}\n`);
 	};
 
 	// The one hard failure: Databend unreachable (or unconfigured) in a real run.
@@ -1759,6 +2051,8 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 	if (options.source === "hindsight" || options.source === "all") runs.push({ label: "hindsight", run: () => syncHindsight(state, options) });
 	if (options.source === "cache" || options.source === "all") runs.push({ label: "cache", run: () => syncCache(state) });
 	if (options.source === "dlq" || options.source === "all") runs.push({ label: "dlq", run: () => syncDlq(state) });
+	if (options.source === "receipts" || options.source === "all") runs.push({ label: "receipts", run: () => syncReceipts(state, options) });
+	if (options.source === "steering" || options.source === "all") runs.push({ label: "steering", run: () => syncSteering(state, options) });
 	for (const { label, run } of runs) {
 		try {
 			await run();

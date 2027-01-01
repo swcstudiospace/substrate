@@ -8,6 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { merkleRootHex, type GraphHeadRecord } from "@substrate/ledger";
 import { z } from "zod";
+import { envFlag } from "./env-flag.ts";
 import { redact, redactValue } from "./redact.ts";
 // phase-G5:begin
 import { withSeq } from "./event-seq.ts";
@@ -31,9 +32,9 @@ export function canonicalJson(value: unknown): string {
 /** Payload key stamped at ingest when typed-field promotion ran; readers derive typed fields only when it is present, so pre-promotion rows hash and read exactly as before. */
 export const TYPED_FIELDS_MARKER = "_typed_v2";
 
-/** `SUBSTRATE_EVENT_TYPED_FIELDS`: `on` enables typed-field promotion at ingest; anything else is off. */
+/** `SUBSTRATE_EVENT_TYPED_FIELDS`: a truthy switch (1, true, yes, on) enables typed-field promotion at ingest; anything else is off. */
 export function eventTypedFieldsFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 export interface TypedEventFields {
@@ -85,7 +86,12 @@ export function sha256Hex(input: string): string {
  * without detection.
  */
 export function eventHash(event: Omit<SubstrateEvent, "hash">): string {
-	return sha256Hex(canonicalJson(event));
+	return hashRecord(event);
+}
+
+/** `eventHash` over a record whose shape is not proven, for verifying a stored line: the same bytes, no claim that it is an event. */
+export function hashRecord(record: Readonly<Record<string, unknown>>): string {
+	return sha256Hex(canonicalJson(record));
 }
 
 // phase-G4:begin
@@ -411,7 +417,7 @@ export class LoopTransitionRefusal extends InvalidEventError {
 }
 
 /** Whether this event names the loop transition action. */
-export function isLoopTransition(input: EventInput): boolean {
+export function isLoopTransition(input: Pick<EventInput, "payload">): boolean {
 	const payload = input?.payload;
 	return payload !== null && typeof payload === "object" && !Array.isArray(payload) && payload["action"] === LOOP_TRANSITION_ACTION;
 }

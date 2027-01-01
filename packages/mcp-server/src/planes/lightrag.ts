@@ -76,7 +76,7 @@ export function isGraphMode(mode: LightragQueryMode): boolean {
  */
 export function lightragOp(method: string, url: string): string {
 	const path = url.replace(/^[a-z]+:\/\/[^/]+/i, "").replace(/\?.*$/, "");
-	if (path === "/query") return "query";
+	if (path === "/query" || path === "/query/data") return "query";
 	if (path === "/health") return "health";
 	if (path === "/documents/upload" || path === "/documents/text" || path === "/documents/texts") return "upload";
 	if (path === "/documents/scan") return "scan";
@@ -95,7 +95,7 @@ export const LIGHTRAG_CIRCUIT_OPEN = "lightrag circuit open";
 /** The reason a transport failure becomes; an open breaker is named as such. */
 function unreachable(cause: unknown): string {
 	if (cause instanceof Error && cause.name === "BreakerOpenError") return LIGHTRAG_CIRCUIT_OPEN;
-	return `lightrag unreachable: ${String(cause instanceof Error ? cause.message : cause).slice(0, 200)}`;
+	return `lightrag unreachable: ${redact(String(cause instanceof Error ? cause.message : cause)).slice(0, 200)}`;
 }
 
 /**
@@ -828,13 +828,14 @@ function readPipeline(body: unknown): PipelineReading {
 	if (body === null || typeof body !== "object" || Array.isArray(body)) return { kind: "unknown" };
 	const record = body as Record<string, unknown>;
 	if (record.recovery_required === true) {
-		const message =
+		const raw =
 			typeof record.recovery_message === "string" && record.recovery_message.length > 0
 				? record.recovery_message
 				: typeof record.recovery_kind === "string" && record.recovery_kind.length > 0
 					? record.recovery_kind
 					: "unspecified";
-		return { kind: "recovery", message };
+		// Redact here, where the untrusted message enters, not only at interpolation: no caller of readPipeline can receive the raw recovery_message.
+		return { kind: "recovery", message: redact(raw).slice(0, 200) };
 	}
 	if (typeof record.busy === "boolean") {
 		const pending = typeof record.pending_enqueues === "number" && record.pending_enqueues > 0;
@@ -848,7 +849,7 @@ function readPipeline(body: unknown): PipelineReading {
 	if (lower === "idle" || lower === "done" || lower === "completed" || lower === "success") return { kind: "idle" };
 	if (lower === "failed" || lower === "failure" || lower === "error") {
 		const message = readString(data, "message", "progress_msg", "error") ?? "";
-		return { kind: "failed", detail: `${lower}${message ? ` ${message.slice(0, 200)}` : ""}` };
+		return { kind: "failed", detail: `${lower}${message ? ` ${redact(message).slice(0, 200)}` : ""}` };
 	}
 	return { kind: "busy" };
 }
@@ -1181,7 +1182,7 @@ export async function probeLightrag(
 export const LIGHTRAG_SNIPPET_CAP = 1200;
 
 export type LightragToolOutcome =
-	| { ok: true; chunks: RagLightragChunk[]; mode: LightragQueryMode; fingerprint?: LightragQueryFingerprint }
+	| { ok: true; chunks: RagLightragChunk[]; mode: LightragQueryMode; fingerprint?: LightragQueryFingerprint; /** Why the answer is partial, when it is (the document index without its semantic ranking). */ partial?: string }
 	| { ok: false; reason: string; detail?: string; fingerprint?: LightragQueryFingerprint; timedOut?: boolean };
 
 /** E25: provenance counts of one successful tool query, for the fabric's recall rules. */

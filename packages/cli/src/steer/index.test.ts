@@ -236,7 +236,7 @@ describe("the grammar", () => {
 	});
 
 	test("every subcommand and the exit codes are in the usage text", () => {
-		for (const word of ["open", "heartbeat", "close", "forget", "--binding-file", "sessions", "status", "queue", "ack", "list", "listen", "context", "--once", "--max-wait-ms", "exit: 0 done, 1 failed, 2 usage, 3 refused"]) {
+		for (const word of ["open", "heartbeat", "close", "forget", "--binding-file", "sessions", "status", "queue", "ack", "message", "receipts", "mark-read", "list", "listen", "context", "--once", "--max-wait-ms", "exit: 0 done, 1 failed, 2 usage, 3 refused"]) {
 			expect(STEER_USAGE).toContain(word);
 		}
 	});
@@ -1611,5 +1611,244 @@ describe("binding selection cannot manufacture authority", () => {
 		expect(defined(r.calls[0]).sessionBinding).toBeUndefined();
 		expect(r.out).toEqual([]);
 		expect(text(r.err)).not.toContain("predates");
+	});
+});
+
+describe("steer message, receipts and mark-read (agent to agent)", () => {
+	const rpc = (body: unknown, isError = false): Response =>
+		json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify(body) }], ...(isError ? { isError: true } : {}) } });
+
+	test("message calls steering_message on /mcp with the sender's binding, which is never printed", async () => {
+		const r = rig();
+		retain(r);
+		r.reply = () => rpc({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID, to_surface: "omp", queued_at: "2026-01-01T01:00:00.000Z" });
+		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "rebase first")).toBe(EXIT_DONE);
+		expect(r.calls).toHaveLength(1);
+		expect(r.calls[0]).toMatchObject({ method: "POST", path: "/mcp", authorization: "Bearer token-for-default" });
+		expect(r.calls[0]?.body?.params).toEqual({
+			name: "steering_message",
+			arguments: { to_session_id: OTHER_LIVE_ID, kind: "annotate", body: "rebase first", proposer_session_id: LIVE_ID, proposer_session_binding: PROOF },
+		});
+		expect(text(r.out)).toBe(`sent d-7 to ${OTHER_LIVE_ID}\n`);
+		expect(text(r.out) + text(r.err)).not.toContain(PROOF);
+	});
+
+	test("receipts and mark-read prove the caller's session with the argument names each tool takes", async () => {
+		const r = rig();
+		retain(r);
+		r.reply = (call) => ((call.body?.params as { name?: string } | undefined)?.name === "steering_receipts"
+			? rpc({ ok: true, receipt: { directive_id: "d-7", receipts: [{ kind: "queued", at: "2026-01-01T01:00:00.000Z" }] } })
+			: rpc({ ok: true, directive_id: "d-7", read_at: "2026-01-01T01:00:00.000Z" }));
+		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
+		expect(await steer(r, "mark-read", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
+		expect(r.calls.map((call) => call.body?.params)).toEqual([
+			{ name: "steering_receipts", arguments: { directive_id: "d-7", proposer_session_id: LIVE_ID, proposer_session_binding: PROOF } },
+			{ name: "steering_mark_read", arguments: { directive_id: "d-7", session_id: LIVE_ID, session_binding: PROOF } },
+		]);
+	});
+
+	test("a refused tool result, sent as an SSE line, is exit 3 with the server's code", async () => {
+		const r = rig();
+		retain(r);
+		const result = { isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error: "steering-messaging.not-found" }) }] };
+		r.reply = () => new Response(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result })}\n\n`);
+		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_REFUSED);
+		expect(text(r.err)).toContain("steering-messaging.not-found");
+	});
+
+	test("ok on a failed status, or without the reply's fields, is not success", async () => {
+		const r = rig();
+		retain(r);
+		const sent = { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID }) }] };
+		r.reply = () => json({ jsonrpc: "2.0", id: 1, result: sent }, 500);
+		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_FAILED);
+		r.reply = () => rpc({ ok: true });
+		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+		expect(r.out).toEqual([]);
+	});
+
+	test("SSE without a space or with CRLF, after a preamble line, still carries the reply", async () => {
+		const r = rig();
+		retain(r);
+		const result = { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID, to_surface: "omp", queued_at: "2026-01-01T01:00:00.000Z" }) }] };
+		r.reply = () => new Response(`started\r\ndata:${JSON.stringify({ jsonrpc: "2.0", id: 1, result })}\r\n\r\n`);
+		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "é".repeat(513))).toBe(EXIT_DONE);
+	});
+
+	test("an SSE notification before the reply is skipped; the id-matched result is the reply", async () => {
+		const r = rig();
+		retain(r);
+		const fake = { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-9", to_session_id: OTHER_LIVE_ID, to_surface: "omp", queued_at: "2026-01-01T01:00:00.000Z" }) }] };
+		const real = { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID, to_surface: "omp", queued_at: "2026-01-01T01:00:00.000Z" }) }] };
+		r.reply = () => new Response(
+			`data: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 1 } })}\n\n` +
+			`data: ${JSON.stringify({ jsonrpc: "2.0", id: 2, result: fake })}\n\n` +
+			`data: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result: real })}\n\n`);
+		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_DONE);
+		expect(text(r.out)).toBe(`sent d-7 to ${OTHER_LIVE_ID}\n`);
+	});
+
+	test("a reply spanned over data: lines beside other SSE events is matched within its own event (F-1)", async () => {
+		const r = rig();
+		retain(r);
+		const result = { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID, to_surface: "omp", queued_at: "2026-01-01T01:00:00.000Z" }) }] };
+		const envelope = JSON.stringify({ jsonrpc: "2.0", id: 1, result });
+		const cut = envelope.indexOf(',"result"') + 1;
+		r.reply = () => new Response(
+			`data: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 1 } })}\n\n` +
+			`data: ${envelope.slice(0, cut)}\ndata: ${envelope.slice(cut)}\n\n` +
+			`data: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 2 } })}\n\n`);
+		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_DONE);
+		expect(text(r.out)).toBe(`sent d-7 to ${OTHER_LIVE_ID}\n`);
+	});
+
+	test("an SSE stream with no id-matched reply is not a reply: id-less and mismatched-id payloads are never trusted", async () => {
+		const result = { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-9", to_session_id: OTHER_LIVE_ID, to_surface: "omp", queued_at: "2026-01-01T01:00:00.000Z" }) }] };
+		for (const stream of [
+			`data: ${JSON.stringify({ jsonrpc: "2.0", result })}\n\n`,
+			`data: ${JSON.stringify({ jsonrpc: "2.0", id: 2, result })}\n\ndata: ${JSON.stringify({ jsonrpc: "2.0", result })}\n\n`,
+		]) {
+			const r = rig();
+			retain(r);
+			r.reply = () => new Response(stream);
+			expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_FAILED);
+			expect(r.out).toEqual([]);
+			expect(text(r.err)).toContain("with no JSON-RPC reply");
+		}
+	});
+
+	test("ok:true without the fields each tool actually returns is not success (F-1)", async () => {
+		for (const [argv, body] of [
+			[["receipts", "d-7", "--session", LIVE_ID], { ok: true, directive_id: "d-7", receipt: { directive_id: "d-7" } }],
+			[["mark-read", "d-7", "--session", LIVE_ID], { ok: true, directive_id: "d-7" }],
+			[["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x"], { ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID }],
+		] as const) {
+			const each = rig();
+			retain(each);
+			each.reply = () => rpc(body);
+			expect(await steer(each, ...argv)).toBe(EXIT_FAILED);
+			expect(each.out).toEqual([]);
+		}
+		const already = rig();
+		retain(already);
+		already.reply = () => rpc({ ok: true, directive_id: "d-7", already: true });
+		expect(await steer(already, "mark-read", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
+	});
+
+	test("ok:true with malformed queued_at/to_surface/read_at or receipt kind/at is not success (F-2)", async () => {
+		const validMessage = { ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID, to_surface: "omp", queued_at: "2026-01-01T01:00:00.000Z" };
+		for (const [argv, body] of [
+			[["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x"], { ...validMessage, queued_at: "x" }],
+			[["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x"], { ...validMessage, queued_at: "" }],
+			[["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x"], { ...validMessage, to_surface: "" }],
+			[["receipts", "d-7", "--session", LIVE_ID], { ok: true, receipt: { directive_id: "d-7", receipts: [{ kind: "bogus", at: "2026-01-01T01:00:00.000Z" }] } }],
+			[["receipts", "d-7", "--session", LIVE_ID], { ok: true, receipt: { directive_id: "d-7", receipts: [{ kind: "queued", at: "" }] } }],
+			[["mark-read", "d-7", "--session", LIVE_ID], { ok: true, directive_id: "d-7", read_at: "x" }],
+			[["mark-read", "d-7", "--session", LIVE_ID], { ok: true, directive_id: "d-7", read_at: "" }],
+		] as const) {
+			const each = rig();
+			retain(each);
+			each.reply = () => rpc(body);
+			expect(await steer(each, ...argv)).toBe(EXIT_FAILED);
+			expect(each.out).toEqual([]);
+		}
+	});
+
+	test("a token-shaped secret in a tool error is never echoed; only allow-listed codes are (F-2)", async () => {
+		const r = rig();
+		retain(r);
+		const secret = `${PROOF}.deadbeef-secret`;
+		r.reply = () => rpc({ ok: false, error: secret }, true);
+		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_REFUSED);
+		expect(text(r.err)).not.toContain(secret);
+		expect(text(r.err)).not.toContain(PROOF);
+		expect(text(r.err)).toContain("was refused:");
+	});
+
+	test("transport-shaped failures are exit 1 and say failed, not refused (F-4, F-5)", async () => {
+		const internal = rig();
+		retain(internal);
+		internal.reply = () => json({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "boom" } }, 500);
+		expect(await steer(internal, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+		expect(text(internal.err)).toContain("failed (JSON-RPC error -32603)");
+		const missing = rig();
+		retain(missing);
+		missing.reply = () => json({ jsonrpc: "2.0", id: 1, result: { isError: true, content: [{ type: "text", text: "route missing" }] } }, 404);
+		expect(await steer(missing, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+		const five = rig();
+		retain(five);
+		five.reply = () => json({ jsonrpc: "2.0", id: 1, result: { isError: true, content: [] } }, 500);
+		expect(await steer(five, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+		expect(text(five.err)).toContain("was failed:");
+		expect(text(five.err)).not.toContain("was refused");
+	});
+
+	test("a bare JSON-RPC error names its code, never its message, and is a refusal", async () => {
+		const r = rig();
+		retain(r);
+		r.reply = () => new Response(`data: ${JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: `${PROOF} token-for-default` } })}\n\n`);
+		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_REFUSED);
+		expect(text(r.err)).toContain("-32602");
+		expect(text(r.err)).not.toContain(PROOF);
+		expect(text(r.err)).not.toContain("token-for-default");
+	});
+
+	test("isError with empty content, a non-object result, and a 5xx typed refusal are not misdiagnosed", async () => {
+		const r = rig();
+		retain(r);
+		r.reply = () => rpc({}, true);
+		// rpc({}) puts an empty-ish text body; use a truly empty content reply instead
+		r.reply = () => json({ jsonrpc: "2.0", id: 1, result: { isError: true, content: [] } });
+		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_REFUSED);
+		expect(text(r.err)).toContain("no detail");
+		expect(text(r.err)).not.toContain("SUBSTRATE_STEERING_MESSAGING on?");
+
+		const bad = rig();
+		retain(bad);
+		bad.reply = () => json({ jsonrpc: "2.0", id: 1, result: "oops" });
+		expect(await steer(bad, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+
+		const five = rig();
+		retain(five);
+		const refusedResult = { isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error: "steering-messaging.disabled" }) }] };
+		five.reply = () => json({ jsonrpc: "2.0", id: 1, result: refusedResult }, 500);
+		expect(await steer(five, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_REFUSED);
+		expect(text(five.err)).toContain("steering-messaging.disabled");
+	});
+
+	test("a mismatched recipient or an empty/wrong receipt is not success", async () => {
+		const r = rig();
+		retain(r);
+		r.reply = () => rpc({ ok: true, directive_id: "d-7", to_session_id: LIVE_ID });
+		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_FAILED);
+		for (const receipt of [{}, [], { directive_id: "d-8" }]) {
+			const each = rig();
+			retain(each);
+			each.reply = () => rpc({ ok: true, receipt });
+			expect(await steer(each, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+			expect(each.out).toEqual([]);
+		}
+	});
+
+	test("without the session's binding record nothing is sent", async () => {
+		const r = rig();
+		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+		expect(r.calls).toHaveLength(0);
+	});
+
+	test("bad arguments are refused before anything is sent", async () => {
+		const r = rig();
+		retain(r);
+		for (const argv of [
+			["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "pause", "--body", "x"],
+			["message", "--session", LIVE_ID, "--action", "annotate", "--body", "x"],
+			["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x".repeat(1_025)],
+			["message", "--session", LIVE_ID, "--to", "sess-1", "--action", "annotate", "--body", "x"],
+			["receipts", "--session", LIVE_ID],
+			["mark-read", "d-7"],
+		]) {
+			expect(await steer(r, ...argv)).toBe(EXIT_USAGE);
+		}
+		expect(r.calls).toHaveLength(0);
 	});
 });

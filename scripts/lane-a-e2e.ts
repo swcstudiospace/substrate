@@ -28,6 +28,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isRecord } from "../packages/corpus/src/guards.ts";
 import { commit, gitPush, prCreate } from "../packages/host/src/hostfns.ts";
 import { parseRoute } from "../packages/host/src/options.ts";
 import { LeaseStore } from "../packages/host/src/substrate.ts";
@@ -68,15 +69,16 @@ type FetchCall = { method: string; params: Record<string, unknown> };
 
 function scriptedFetch(): { fetchImpl: typeof fetch; calls: FetchCall[] } {
 	const calls: FetchCall[] = [];
-	const fetchImpl = (async (input: unknown, init?: { body?: unknown }) => {
+	const fake = async (input: unknown, init?: { body?: unknown }): Promise<Response> => {
 		const url = String(input);
 		const method = url.split("/").pop() ?? "";
-		const params = JSON.parse(String((init?.body as string) ?? "{}")) as Record<string, unknown>;
+		const params: unknown = JSON.parse(String(init?.body ?? "{}"));
+		if (!isRecord(params)) throw new Error(`telegram ${method} body is not a JSON object`);
 		calls.push({ method, params });
 		if (method === "sendMessage") return new Response(JSON.stringify({ ok: true, result: { message_id: 42 } }));
 		return new Response(JSON.stringify({ ok: true, result: true }));
-	}) as unknown as typeof fetch;
-	return { fetchImpl, calls };
+	};
+	return { fetchImpl: Object.assign(fake, { preconnect: fetch.preconnect }), calls };
 }
 
 /**
@@ -112,14 +114,12 @@ function tapUpdate(data: string, id: string): unknown {
 	};
 }
 
-type InlineKeyboard = { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> };
-
 function approveData(calls: FetchCall[]): string {
-	const sent = calls.find((c) => c.method === "sendMessage");
-	// scriptedFetch posts this shape for sendMessage; named const per the unchecked-cast rule.
-	const keyboard = sent?.params.reply_markup as unknown as InlineKeyboard | undefined;
-	const row = keyboard?.inline_keyboard[0] ?? [];
-	const approve = row.find((b) => b.text === "Approve")?.callback_data ?? "";
+	const markup = calls.find((c) => c.method === "sendMessage")?.params.reply_markup;
+	const rows: unknown[] = isRecord(markup) && Array.isArray(markup.inline_keyboard) ? markup.inline_keyboard : [];
+	const row: unknown[] = Array.isArray(rows[0]) ? rows[0] : [];
+	const button = row.filter(isRecord).find((b) => b.text === "Approve");
+	const approve = typeof button?.callback_data === "string" ? button.callback_data : "";
 	if (!approve || decodeCallback(approve)?.index !== 0) throw new Error("no Approve button posted");
 	return approve;
 }
@@ -163,12 +163,13 @@ function chainVm(actor: ChainActor): VmHandle {
 			readHistory: async () => ({ events: [1] }),
 			cancelPrompt: async () => ({ status: "cancelled" }),
 			unload: async () => undefined,
+			delete: async () => undefined,
 		},
 		respondPermission: async () => {
 			actor.permissionCalls += 1;
 			return { status: "accepted" };
 		},
-	} as unknown as VmHandle;
+	};
 }
 
 function newActor(): ChainActor {
@@ -250,7 +251,7 @@ function helperSource(repoRoot: string): string {
 		"    out['claimed'] = reg.get(issue_id) is not None and reg.get(issue_id).claimed_at == 4000.0",
 		"    host['exit'] = 0",
 		"    reg.reap(4001.0, mcp=mcp, linear=linear, log=lines.append)",
-		"    out['success'] = reg.active_issue_ids() == set() and issue_id not in reg.given_up",
+		"    out['success'] = reg.active_issue_ids() == set() and issue_id not in reg.held",
 		"    out['log'] = lines",
 		"    if out['success']:",
 		"        labels = ['agent:claude-code']",
@@ -265,7 +266,7 @@ function helperSource(repoRoot: string): string {
 		"            env_file=env_file, environ={}, dry_run=False, log=lines.append)",
 		"    out['comments'] = list(world.comments.get(issue_id, []))",
 		"    out['events'] = [e for evts in world.events.values() for e in evts]",
-		"    out['given_up'] = sorted(reg.given_up)",
+		"    out['given_up'] = sorted(reg.held)",
 		"    out['removals'] = list(world.label_removals)",
 		"out['requests'] = len(host['posts'])",
 		"print(json.dumps(out))",
@@ -286,7 +287,9 @@ async function runHelper(py: string, helper: string, runDir: string, mode: strin
 	});
 	const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 	if (code !== 0) throw new Error(`helper ${mode} exited ${code}: ${err.slice(-500)}`);
-	return JSON.parse(out) as Record<string, unknown>;
+	const parsed: unknown = JSON.parse(out);
+	if (!isRecord(parsed)) throw new Error(`helper ${mode} printed no JSON object: ${out.slice(0, 200)}`);
+	return parsed;
 }
 
 async function main(argv: string[]): Promise<number> {

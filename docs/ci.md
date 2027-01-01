@@ -8,7 +8,7 @@ The gate is six checks, run in this order. `bun run verify` runs them locally; `
 | `types` | `bunx tsc --noEmit` | the whole workspace typechecks |
 | `lint` | `bunx biome lint --reporter=summary .` | Biome reports no error and no warning: every rule that used to warn is an error now, and the tree has none left |
 | `tests` | `bun test` | the full suite passes |
-| `python` | `uv run --no-project --with httpx==0.28.1 --with pytest==9.1.1 python -m pytest packages/miner/tests packages/dispatcher/tests` | the miner and dispatcher Python suites pass, in an ephemeral environment pinned to the versions they were verified with |
+| `python` | `uv run --no-project --with httpx==0.28.1 --with pytest==9.1.1 python -m pytest packages/miner/tests packages/dispatcher/tests infra/vps/embed-standby` | the miner, dispatcher and embed standby bridge Python suites pass, in an ephemeral environment pinned to the versions they were verified with |
 | `locks` | `bun run check:phase-close` | the event vocabulary, store lock, audit policy and redaction locks hold |
 | `audit` (opt-in) | `bun scripts/audit-gate.ts` | no high or critical advisory in the lockfile, except the accepted risks below; needs the network |
 
@@ -38,6 +38,8 @@ bun test packages/mcp-server/src/index-store.lease.test.ts
 bun run test-stack stop
 ```
 
+The Superset query smoke runs in `bun test` when `SUBSTRATE_TEST_SUPERSET=on` and the `SUBSTRATE_SUPERSET_*` variables name a scratch twin ([runbook](runbooks/superset-twin.md)). Without them it skips.
+
 For an end-to-end proof against a booted twin instead (server plus scratch ledger), use the rehearsal twin ([`rehearsal.md`](rehearsal.md)), which writes an env file that exports the variable:
 
 ```sh
@@ -47,6 +49,21 @@ bun run rehearsal down --name local
 ```
 
 Nothing in the suite needs GreptimeDB; the real-store proofs are the rehearsal smokes (`bun run rehearsal smoke`, `bun run smoke:vocabulary`). `bun run parity:check` and the other production checks read the operator's host and are never run by CI.
+
+### Live twin tests
+
+These run only when their variable names a scratch service, and skip with a printed line otherwise. CI sets none of them. Never point one at production: each writes test data.
+
+| Variable | Service | Proves |
+|---|---|---|
+| `SUBSTRATE_TEST_NATS_URL` | NATS with JetStream | publish, dedupe and pull on the `FABRIC` stream |
+| `SUBSTRATE_TEST_QDRANT_URL` | Qdrant REST | the in-memory fake and the server agree (`planes/qdrant.twin.test.ts`) |
+| `SUBSTRATE_TEST_CLICKHOUSE_URL` | ClickHouse HTTP; its default user may create databases | migration round trip and the telemetry rows (`clickhouse-twin.test.ts`), in a database it drops |
+| `SUBSTRATE_TEST_REDPANDA_PROXY_URL` | Redpanda HTTP Proxy, with the topic `fabric-telemetry.recall` created | redelivery and commit (`planes/redpanda.twin.test.ts`), and the telemetry test through a real broker |
+| `SUBSTRATE_TEST_ICEBERG_CATALOG_URL` with `SUBSTRATE_TEST_ICEBERG_S3_URL` | the catalog and bucket of `infra/iceberg-twin` (`http://127.0.0.1:18181`, `http://127.0.0.1:18333`) | write, read back, maintenance and the restore drill (`iceberg-lakehouse.twin.test.ts`), in a namespace of its own |
+| `SUBSTRATE_TEST_DATABEND_URL` | the twin's Databend (`http://127.0.0.1:18000`) | the ledger chain over Iceberg matches the warehouse table; the twin's ClickHouse (`http://127.0.0.1:18123`) does the same for recall telemetry |
+
+`bun packages/mcp-server/src/dataplane/callability-run.ts` is run by hand: it calls every data plane feature on a database it creates on `SUBSTRATE_TEST_PG_URL` and drops, with a ledger when `SUBSTRATE_TEST_GREPTIME_URL` names a scratch GreptimeDB, and exits 1 on any internal error.
 
 ### Code ratchet
 
@@ -71,6 +88,7 @@ A CLI entrypoint may call `process.exit`. A file counts as one when it has a she
 | `verify` ("Typecheck, lint, tests and repo locks") | `ubuntu-latest` | same-repo pull request, push to `main`, on demand (never on the schedule) | the six steps above, with a scratch Postgres 16 (the local `scratch-postgres` action) and a full-history checkout (`check:phase-close` diffs against a baseline commit) |
 | `dependency-audit` ("Known-vulnerability audit") | `ubuntu-latest` | push to `main`, Mondays 03:17 UTC, on demand (never on a pull request) | `bun install --frozen-lockfile --ignore-scripts`, `bun scripts/audit-gate.ts` |
 | `boot-gate` ("Boot and prove (report-only)") | `ubuntu-latest` | same-repo pull request, push to `main`, on demand (never on the schedule); only when `BOOT_GATE` is `true` | `bun install --frozen-lockfile`, `bun run gate:boot` |
+| `live-stores` ("Continuum SQL and subjects on live stores") | `ubuntu-latest` | same-repo pull request, push to `main`, on demand (never on the schedule) | `bun install --frozen-lockfile`, a throwaway digest-pinned Databend and NATS container, `bun test packages/mcp-server/src/gpc/live.test.ts`; the containers are removed afterwards |
 
 Fork pull requests run none of these jobs: each job's `if:` skips a pull request whose head repository is not this repository, because a fork's code would otherwise run on this repository's runners.
 
@@ -107,8 +125,6 @@ Accepted by the owner (SomeRandmGuyy, decision of 2026-10-21, review by 2027-01-
 | Advisory | Package@version | Severity | Reason | Owner | Review by | Removal condition |
 |---|---|---|---|---|---|---|
 | GHSA-jfgx-wxx8-mp94 (CVE-2026-54328) | `@mariozechner/pi-coding-agent`@0.60.0 | high | Predictable temporary extension install paths allow local privilege escalation on shared Linux hosts. No patched version. Pulled in by `@agentos-software/pi`. | SomeRandmGuyy | 2027-01-19 | the advisory stops appearing in `bun audit` (a fixed release is installed, or the package is removed) |
-| GHSA-c475-qrg2-pj4r | `basic-ftp`@5.3.1 | high | Patched in 6.2.1, with no in-range fix. Reached only through the pi-ai and proxy-agent chain (`get-uri`). | SomeRandmGuyy | 2027-01-19 | the chain moves to basic-ftp 6.2.1 or later, or the package is removed |
-| GHSA-gpj5-g38j-94v9 | `drizzle-orm`@0.44.7 | high | Patched in 0.45.2. Reached through `rivetkit` 2.3.10, which `agentos` 0.2.21 pins. | SomeRandmGuyy | 2027-01-19 | `rivetkit` and `agentos` accept drizzle-orm 0.45.2 or later |
 | GHSA-jmr9-qjv8-65gv | `extract-zip`@2.0.1 | high | No patched version. | SomeRandmGuyy | 2027-01-19 | the advisory stops appearing in `bun audit` |
 | GHSA-7pqw-9j4j-h8q3 | `extract-zip`@2.0.1 | high | No patched version. | SomeRandmGuyy | 2027-01-19 | the advisory stops appearing in `bun audit` |
 
@@ -158,4 +174,4 @@ The 2026-10-09 status (under Switching it on) is history. On 2026-11-07 the repo
 - Keep `permissions: contents: read` and `persist-credentials: false`. No secrets belong in this file; the database password is a scratch value for a container that lives for one job.
 - Change a gate command in `scripts/verify.ts` and in the workflow together; the drift test names whichever one you forgot.
 - The job and step names are stable on purpose: they are what a branch-protection rule would require.
-- The Python suites in `packages/miner/tests` and `packages/dispatcher/tests` run in the `python` step of `verify` and in the `verify` job. Their dependencies come from `uv run --no-project` with exact pins; keep those pins in sync with the packages' declared `httpx>=0.27` and `pytest>=8.0`.
+- The Python suites in `packages/miner/tests`, `packages/dispatcher/tests` and `infra/vps/embed-standby` run in the `python` step of `verify` and in the `verify` job. Their dependencies come from `uv run --no-project` with exact pins; keep those pins in sync with the packages' declared `httpx>=0.27` and `pytest>=8.0`.

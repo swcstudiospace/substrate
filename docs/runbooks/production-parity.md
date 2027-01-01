@@ -346,7 +346,7 @@ equal to memory = no swap) and `dragonfly --logtostderr
 redis PING healthcheck on 6379 in-container. This shape is pinned in the
 repo twice: the staged unit `infra/vps/substrate-prod-dragonfly.service`
 (operator-gated install, image
-`docker.dragonflydb.io/dragonflydb/dragonfly:v2.1`) and the installer
+`docker.dragonflydb.io/dragonflydb/dragonfly`, v2.1 pinned by digest) and the installer
 compose block in `scripts/substrate-install.sh` (`mem_limit: 1073741824`,
 same command), so a fresh install or a unit-driven recreate cannot fall
 back to 64MiB. Parity note: the live container's image reference is
@@ -361,6 +361,8 @@ keeps serving with the cache breaker open, exactly as it did while the
 plane was down.
 
 ### LightRAG (lightrag plane) — deliberate standby, owner-directed restore
+
+> **Retired (ADR 0029).** The operator removed the LightRAG service; this repository ships no LightRAG unit, probe or bridge. Kept as a record: do not run the steps below. Docs are served by the document index ([docs-search-ingest.md](../docs-search-ingest.md#document-index)); remove leftovers with `infra/vps/remove-lightrag.sh --dry-run`.
 
 Container `substrate-prod-lightrag` was `Exited (137)` since 2026-11-29:
 the deliberate Phase 94 / ADR 0012 standby stop, not a crash. Its

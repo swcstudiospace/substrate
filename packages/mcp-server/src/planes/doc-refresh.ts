@@ -23,7 +23,10 @@ import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { canonicalJson } from "../event.ts";
 import type { DeadLetterStore } from "../event-dead-letter.ts";
+import { EVENT_COLUMN_LIST } from "../greptime.ts";
 import { outboxBackoffMs } from "../outbox-file.ts";
+import { redact } from "../redact.ts";
+import { quote } from "../sql-literal.ts";
 import type { SubstrateEvent } from "../types.ts";
 
 /** Greptime `agent_events` kinds that name a file/doc change. Everything else is ignored. */
@@ -33,6 +36,8 @@ export const FILE_CHANGE_KINDS = ["file.edit", "file-change"] as const;
 export const DEFAULT_DEBOUNCE_WINDOW_MS = 60_000;
 /** Bounded ingest attempts per doc before the DLQ record. */
 export const DEFAULT_REFRESH_MAX_ATTEMPTS = 5;
+/** The longest one ingest attempt may take before it counts as failed. */
+export const DEFAULT_REFRESH_ATTEMPT_TIMEOUT_MS = 120_000;
 /** Retry pacing, mirroring the phase-76 event buffer discipline (`event-buffer.ts`). */
 export const REFRESH_BACKOFF = { base: 2_000, cap: 300_000 } as const;
 /** The longest failure reason kept on a DLQ record: enough to read, never a dump. */
@@ -75,7 +80,7 @@ export interface SingleDocRefreshPlan {
  * (`packages/cli/src/corpus/ingest.ts`) adapted to a single-doc plan; it is
  * the single writer — this module performs no other ingest-shaped write.
  */
-export type IngestFn = (plan: SingleDocRefreshPlan) => Promise<void>;
+export type IngestFn = (plan: SingleDocRefreshPlan, signal?: AbortSignal) => Promise<void>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
@@ -138,28 +143,122 @@ export function filterFileChangeKinds(rows: Array<Record<string, unknown>>): Doc
 	return events;
 }
 
+/** Rows one poll window page reads from `event_ingest` before it stops: the bound every ledger read carries. */
+export const POLL_WINDOW_LIMIT = 500;
+
+/** Pages one poll reads before it stops, so one poll is bounded at POLL_WINDOW_LIMIT × POLL_WINDOW_PAGES rows. */
+export const POLL_WINDOW_PAGES = 10;
+
 /**
- * Poll `agent_events` for file/change rows after `since`.
- * Fail-open: a throwing query resolves to `{ events: [], cursor: since, held: true }`.
+ * Poll for file/change events after `since`, in first-ingest order.
+ *
+ * The durable cursor is an ingestion timestamp, and ingestion order lives in
+ * `event_ingest` — `agent_events` carries no `ingested_at` (the Phase-102
+ * poll read it there and Greptime refused the plan). The poll is therefore a
+ * two-step client join, the shape the Greptime client's `readHourLeaves`
+ * already uses: a window over `event_ingest` in (ingested_at, event_id)
+ * order, an anti-join dropping any event with a record at or before the
+ * cursor (first-ingest semantics, D27-10 — a retry after the cursor never
+ * re-delivers an event first ingested before it), then the surviving
+ * events' rows fetched by id in page-sized chunks. Each fetched row is
+ * stamped with its first `ingested_at`,
+ * which the existing mapping reads as the event's cursor, and the stamped
+ * rows are sorted by (ingested_at, id) so delivery order is deterministic
+ * even inside one millisecond.
+ *
+ * The window pages forward by keyset, up to POLL_WINDOW_PAGES pages: a
+ * burst larger than one page is read through, not truncated. The cursor
+ * advances to the newest `ingested_at` SEEN — including non-file and
+ * dropped-retry records, so non-file volume can never head-of-line block
+ * the poll. When the page cap stops the read mid-stream the cursor stores
+ * one below that maximum, so the boundary millisecond is re-polled (a
+ * duplicate observation, never a loss); the one corner that makes no
+ * cursor progress is a single millisecond holding more than the whole
+ * per-poll bound at the cursor itself — its events are still delivered
+ * every cycle, and the pin is visible in the stored cursor. A window row
+ * whose `event_id` is unreadable is skipped and counted as seen (it can
+ * never be fetched or mapped); a row whose `ingested_at` is unreadable
+ * makes the read itself untrustworthy, so the poll holds. Fail-open: any
+ * failed read resolves to `{ events: [], cursor: since, held: true }`.
  */
 export async function pollAgentEvents(query: GreptimeQuery, opts: { since: number }): Promise<PollResult> {
-	const kinds = FILE_CHANGE_KINDS.map((kind) => `'${kind}'`).join(", ");
-	const sql =
-		`SELECT * FROM "agent_events" WHERE "kind" IN (${kinds}) AND "ingested_at" > ${opts.since} ` +
-		`ORDER BY "ingested_at" ASC LIMIT 500`;
-	let rows: Array<Record<string, unknown>>;
 	try {
-		rows = await query(sql, { since: opts.since });
+		const sinceIso = quote(new Date(opts.since).toISOString());
+		const firstById = new Map<string, { ingestedAt: number; eventTs: number | null }>();
+		let maxSeen: number | null = null;
+		let complete = false;
+		let after: { ingestedAt: number; id: string } | null = null;
+		for (let page = 0; page < POLL_WINDOW_PAGES && !complete; page += 1) {
+			const where =
+				after === null
+					? `"ingested_at" > ${sinceIso}`
+					: `("ingested_at" > ${quote(new Date(after.ingestedAt).toISOString())} OR ` +
+						`("ingested_at" = ${quote(new Date(after.ingestedAt).toISOString())} AND "event_id" > ${quote(after.id)}))`;
+			const pageRows = await query(
+				`SELECT "event_id", "ingested_at", "event_ts" FROM "event_ingest" ` +
+					`WHERE ${where} ORDER BY "ingested_at" ASC, "event_id" ASC LIMIT ${POLL_WINDOW_LIMIT}`,
+				{ since: opts.since },
+			);
+			if (pageRows.length < POLL_WINDOW_LIMIT) complete = true;
+			for (const row of pageRows) {
+				const ingestedAt = numericField(row, "ingested_at");
+				if (ingestedAt === null) {
+					throw new Error("doc-refresh poll: an event_ingest row names no readable ingested_at");
+				}
+				if (maxSeen === null || ingestedAt > maxSeen) maxSeen = ingestedAt;
+				const id = stringField(row, "event_id");
+				if (id === null) {
+					process.stderr.write("[substrate] doc-refresh poll: an event_ingest row names no readable event_id; skipped\n");
+					// The row still marks the page boundary (F-4): advance the keyset
+					// to its millisecond with an empty id bound, so the next page does
+					// not restart from the previous good row and re-read this page.
+					after = { ingestedAt, id: "" };
+					continue;
+				}
+				if (!firstById.has(id)) firstById.set(id, { ingestedAt, eventTs: numericField(row, "event_ts") });
+				after = { ingestedAt, id };
+			}
+		}
+		let cursor = opts.since;
+		if (maxSeen !== null) cursor = Math.max(opts.since, complete ? maxSeen : maxSeen - 1);
+		if (firstById.size === 0) return { events: [], cursor, held: false };
+
+		const ids = [...firstById.keys()];
+		const list = ids.map((id) => quote(id)).join(", ");
+		const earlierRows = await query(
+			`SELECT "event_id" FROM "event_ingest" WHERE "ingested_at" <= ${sinceIso} AND "event_id" IN (${list})`,
+			{ since: opts.since },
+		);
+		const earlier = new Set<string>();
+		for (const row of earlierRows) {
+			const id = stringField(row, "event_id");
+			if (id !== null) earlier.add(id);
+		}
+		const survivors = ids.filter((id) => !earlier.has(id));
+		if (survivors.length === 0) return { events: [], cursor, held: false };
+
+		const eventRows: Array<Record<string, unknown>> = [];
+		for (let at = 0; at < survivors.length; at += POLL_WINDOW_LIMIT) {
+			const chunk = survivors.slice(at, at + POLL_WINDOW_LIMIT).map((id) => quote(id)).join(", ");
+			eventRows.push(
+				...(await query(`SELECT ${EVENT_COLUMN_LIST} FROM "agent_events" WHERE "id" IN (${chunk})`, { since: opts.since })),
+			);
+		}
+		const rows: Array<Record<string, unknown>> = [];
+		for (const row of eventRows) {
+			const id = stringField(row, "id");
+			const first = id === null ? undefined : firstById.get(id);
+			if (first !== undefined) rows.push({ ...row, ingested_at: first.ingestedAt });
+		}
+		rows.sort((a, b) => {
+			const byIngest = (a["ingested_at"] as number) - (b["ingested_at"] as number);
+			return byIngest !== 0 ? byIngest : String(a["id"]) < String(b["id"]) ? -1 : 1;
+		});
+		return { events: filterFileChangeKinds(rows), cursor, held: false };
 	} catch (cause) {
 		process.stderr.write(`[substrate] doc-refresh poll held: ${reasonOf(cause)}\n`);
 		return { events: [], cursor: opts.since, held: true };
 	}
-	const events = filterFileChangeKinds(rows);
-	let cursor = opts.since;
-	for (const event of events) {
-		if (event.cursor > cursor) cursor = event.cursor;
-	}
-	return { events, cursor, held: false };
 }
 
 /** Load the durable offset. Missing, unreadable, or malformed files fall back fail-open. */
@@ -256,7 +355,8 @@ export class DebounceCoalescer {
 }
 
 function reasonOf(cause: unknown): string {
-	const text = cause instanceof Error ? cause.message : String(cause);
+	// Redacted before it is capped: a cut through a secret would leave a prefix no rule matches.
+	const text = redact(cause instanceof Error ? cause.message : String(cause));
 	return text.length > REASON_MAX ? text.slice(0, REASON_MAX) : text;
 }
 
@@ -286,6 +386,7 @@ export interface RefresherOptions {
 	ingest: IngestFn;
 	deadLetter: DeadLetterStore;
 	maxAttempts?: number;
+	attemptTimeoutMs?: number;
 	backoff?: { base: number; cap: number };
 	sleep?: (ms: number) => Promise<void>;
 	now?: () => number;
@@ -297,13 +398,16 @@ export interface RefresherOptions {
  * Backoff follows the `event-buffer.ts` discipline (`outboxBackoffMs`); when
  * the budget is spent the doc is recorded to the reused `DeadLetterStore`
  * with reason `exhausted`, carrying doc key, cursor, attempts, and the last
- * reason for replay. Never throws for ingest failures: every doc ends
- * `refreshed` or `dead-lettered`.
+ * reason for replay. An attempt that outlives `attemptTimeoutMs` has its
+ * signal aborted and counts as failed, so a hung ingest cannot stall later
+ * docs. Never throws for ingest failures: every doc ends `refreshed` or
+ * `dead-lettered`.
  */
 export class DocRefresher {
 	private readonly ingest: IngestFn;
 	private readonly deadLetter: DeadLetterStore;
 	private readonly maxAttempts: number;
+	private readonly attemptTimeoutMs: number;
 	private readonly backoff: { base: number; cap: number };
 	private readonly sleep: (ms: number) => Promise<void>;
 	private readonly now: () => number;
@@ -313,6 +417,7 @@ export class DocRefresher {
 		this.ingest = options.ingest;
 		this.deadLetter = options.deadLetter;
 		this.maxAttempts = options.maxAttempts ?? DEFAULT_REFRESH_MAX_ATTEMPTS;
+		this.attemptTimeoutMs = options.attemptTimeoutMs ?? DEFAULT_REFRESH_ATTEMPT_TIMEOUT_MS;
 		this.backoff = options.backoff ?? { base: REFRESH_BACKOFF.base, cap: REFRESH_BACKOFF.cap };
 		this.sleep = options.sleep ?? (async (ms: number) => {
 			const { promise, resolve } = Promise.withResolvers<void>();
@@ -323,6 +428,21 @@ export class DocRefresher {
 		this.random = options.random ?? Math.random;
 	}
 
+	private async attempt(plan: SingleDocRefreshPlan): Promise<void> {
+		const abort = new AbortController();
+		const { promise: expired, reject } = Promise.withResolvers<never>();
+		const timer = setTimeout(() => {
+			const cause = new Error(`ingest exceeded ${this.attemptTimeoutMs} ms`);
+			reject(cause);
+			abort.abort(cause);
+		}, this.attemptTimeoutMs);
+		try {
+			await Promise.race([this.ingest(plan, abort.signal), expired]);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
 	async refreshDoc(docKey: string, cursor: number): Promise<RefreshOutcome> {
 		const enqueuedAt = this.now();
 		let attempts = 0;
@@ -330,7 +450,7 @@ export class DocRefresher {
 		for (;;) {
 			attempts += 1;
 			try {
-				await this.ingest({ docKey, cursor });
+				await this.attempt({ docKey, cursor });
 				return { docKey, outcome: "refreshed", cursor, attempts };
 			} catch (cause) {
 				lastReason = reasonOf(cause);

@@ -1,5 +1,5 @@
 /**
- * Shared docs-plane wire types. These shapes are what search and ingest exchange with the LightRAG backend.
+ * Shared docs-plane wire types. These shapes are what search and ingest exchange with a docs backend (LightRAG or the document index).
  */
 export interface DocsChunk {
 	content: string;
@@ -9,6 +9,10 @@ export interface DocsChunk {
 	heading_path?: string;
 	source_url?: string;
 	score?: number;
+	/** The dataset the chunk was ingested under, when the backend knows it (the document index does; LightRAG does not). */
+	dataset?: string;
+	/** The commit the chunk's own document was ingested at, when the backend keeps it: null when the ingest named none. */
+	commit?: string | null;
 }
 
 export interface RetrievalKnobs {

@@ -166,8 +166,9 @@ export interface IngestLagResult {
  * One steering directive as the board and the brief read it.
  *
  * This is the injected directive-list interface this module consumes: the
- * directive store itself lives in the steering lane (`loop-steering.ts`,
- * lane S5Directives) and is described here but not implemented here. This
+ * directive store itself lives in the steering lane (the loop-directive
+ * model folded into `planning/steering.ts`, F1-R) and is described here but
+ * not implemented here. This
  * module only projects the injected list — it never writes directive
  * state, advances delivery, or drops a directive silently.
  *

@@ -73,12 +73,13 @@ interface World {
 	clock: { now: number };
 }
 
-function world(env: Record<string, string>, answer: PlaneChunk[], options: { reflect?: FakeReflectStore | null } = {}): World {
+function world(env: Record<string, string>, answer: PlaneChunk[], options: { reflect?: FakeReflectStore | null; down?: boolean } = {}): World {
 	const queries: string[] = [];
 	const fetch: FetchLike = async (input, init) => {
 		const url = new URL(String(input));
 		if (init?.method !== "POST" || url.pathname !== "/query") return Response.json({ detail: "no route" }, { status: 404 });
 		queries.push(String(init.body));
+		if (options.down) return Response.json({ detail: "busy" }, { status: 503 });
 		return Response.json({ status: "success", data: { chunks: answer } });
 	};
 	const store = new FakeStore();
@@ -238,6 +239,14 @@ describe("SUBSTRATE_DOCS_TELEMETRY", () => {
 		// No snippet and no citation text is ever part of a row.
 		expect(JSON.stringify(stored)).not.toContain("Notes in");
 		expect(built.substrate.reflectCounters().telemetry).toEqual({ written: 1, failed: 0, timedOut: 0, dropped: 0 });
+	});
+
+	test("a search no backend answered is attributed to the configured backend", async () => {
+		const built = world({ SUBSTRATE_DOCS_TELEMETRY: "on" }, MIXED, { down: true });
+		const reply = await ask(built);
+		await settle();
+		expect(reply.backend).toBe("none");
+		expect(defined(built.reflect.retrievals[0], "the telemetry row").row.backend).toBe("lightrag");
 	});
 
 	test("a question holding a credential keeps no text at all, only its hash", async () => {

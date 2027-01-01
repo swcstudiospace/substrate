@@ -17,6 +17,7 @@ export type EmbedTarget =
 const REMOTE_GATE_VAR = "SUBSTRATE_TEI_REMOTE";
 /** The raw gate: on only when the flag names exactly `on` (case/space-insensitive). */
 export function isRemoteTeiGateOn(env: Record<string, string | undefined>): boolean {
+	// Exact, not envFlag: this switch enables data egress to a remote endpoint.
 	return env[REMOTE_GATE_VAR]?.trim().toLowerCase() === "on";
 }
 
@@ -25,8 +26,7 @@ export function resolveEmbedTarget(
   env: Record<string, string | undefined>,
   parsed: RemoteTeiResult,
 ): EmbedTarget {
-  const gate = env[REMOTE_GATE_VAR]?.trim().toLowerCase();
-  if (gate === "on" && parsed.ok) {
+  if (isRemoteTeiGateOn(env) && parsed.ok) {
     return { kind: "remote", config: parsed.config };
   }
   return { kind: "default" };

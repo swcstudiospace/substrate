@@ -1,0 +1,41 @@
+table_name: memory_tool_events
+description: "One row per MCP tool call: time, surface, tool, outcome and latency."
+main_dttm_col: at
+schema: default
+sql: "SELECT at, surface, tool, outcome, latency_ms FROM substrate_tool_events FINAL"
+uuid: 4394c8aa-84eb-4779-a230-a2144bde1de3
+database_uuid: a188c589-c8c1-4d91-ba7c-2ab4466aa6d0
+version: "1.0.0"
+columns:
+  - column_name: at
+    type: TIMESTAMP
+    is_dttm: true
+    groupby: true
+    filterable: true
+  - column_name: surface
+    type: VARCHAR
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: tool
+    type: VARCHAR
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: outcome
+    type: VARCHAR
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: latency_ms
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+metrics:
+  - metric_name: calls
+    expression: "count()"
+  - metric_name: error_rate
+    expression: "countIf(outcome = 'error') / count()"
+  - metric_name: p95_ms
+    expression: "quantile(0.95)(latency_ms)"

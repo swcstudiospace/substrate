@@ -1,0 +1,276 @@
+dashboard_title: Memory fabric
+slug: memory-fabric
+published: true
+uuid: ead6a7f9-00ee-4fbd-82a9-75c1a952e8eb
+position:
+  DASHBOARD_VERSION_KEY: v2
+  ROOT_ID:
+    id: ROOT_ID
+    type: ROOT
+    children:
+      - GRID_ID
+  GRID_ID:
+    id: GRID_ID
+    type: GRID
+    children:
+      - ROW-1
+      - ROW-2
+      - ROW-3
+      - ROW-4
+      - ROW-5
+      - ROW-6
+      - ROW-7
+      - ROW-8
+      - ROW-9
+      - ROW-10
+    parents:
+      - ROOT_ID
+  HEADER_ID:
+    id: HEADER_ID
+    type: HEADER
+    meta:
+      text: Memory fabric
+  ROW-1:
+    id: ROW-1
+    type: ROW
+    children:
+      - CHART-1
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-1:
+    id: CHART-1
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-1
+    meta:
+      chartId: 1
+      uuid: 4d1c9ce1-c8a5-4760-afd3-685d6aef6f6d
+      sliceName: "Recall p50 and p95 by surface (ms)"
+      width: 12
+      height: 50
+  ROW-2:
+    id: ROW-2
+    type: ROW
+    children:
+      - CHART-2
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-2:
+    id: CHART-2
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-2
+    meta:
+      chartId: 2
+      uuid: 3d4a169a-6bcf-458a-80c3-28b531dcbbd4
+      sliceName: "Recall degraded rate by surface"
+      width: 12
+      height: 50
+  ROW-3:
+    id: ROW-3
+    type: ROW
+    children:
+      - CHART-3
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-3:
+    id: CHART-3
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-3
+    meta:
+      chartId: 3
+      uuid: 8630797b-9fae-4a7e-a247-2d7bf7697b1d
+      sliceName: "Tool calls, error rate and p95 by tool"
+      width: 12
+      height: 50
+  ROW-4:
+    id: ROW-4
+    type: ROW
+    children:
+      - CHART-4
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-4:
+    id: CHART-4
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-4
+    meta:
+      chartId: 4
+      uuid: 4076d0fa-d392-4360-b77b-7cc121ce56b3
+      sliceName: "Tool calls, error rate and p95 by surface"
+      width: 12
+      height: 50
+  ROW-5:
+    id: ROW-5
+    type: ROW
+    children:
+      - CHART-5
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-5:
+    id: CHART-5
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-5
+    meta:
+      chartId: 5
+      uuid: b65e7cf3-7371-4afe-a432-7133ff12cdb5
+      sliceName: "Plane p95 per hour (ms)"
+      width: 12
+      height: 50
+  ROW-6:
+    id: ROW-6
+    type: ROW
+    children:
+      - CHART-6
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-6:
+    id: CHART-6
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-6
+    meta:
+      chartId: 6
+      uuid: 8cfeff75-9a90-4075-84b6-e470ca42c764
+      sliceName: "Plane calls per hour"
+      width: 12
+      height: 50
+  ROW-7:
+    id: ROW-7
+    type: ROW
+    children:
+      - CHART-7
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-7:
+    id: CHART-7
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-7
+    meta:
+      chartId: 7
+      uuid: 029f3be3-bdea-4509-b3be-79a3abd739eb
+      sliceName: "Plane errors per hour"
+      width: 12
+      height: 50
+  ROW-8:
+    id: ROW-8
+    type: ROW
+    children:
+      - CHART-8
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-8:
+    id: CHART-8
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-8
+    meta:
+      chartId: 8
+      uuid: e1fa7ab0-6650-51ce-81d1-bf0d56b7337f
+      sliceName: "Recall latency per day (ms)"
+      width: 12
+      height: 50
+  ROW-9:
+    id: ROW-9
+    type: ROW
+    children:
+      - CHART-9
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-9:
+    id: CHART-9
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-9
+    meta:
+      chartId: 9
+      uuid: 13de2624-9979-5fb1-a90e-5adef103bb48
+      sliceName: "Recall runs by source set"
+      width: 12
+      height: 50
+  ROW-10:
+    id: ROW-10
+    type: ROW
+    children:
+      - CHART-10
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-10:
+    id: CHART-10
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-10
+    meta:
+      chartId: 10
+      uuid: 9bea9671-093a-51a6-b908-30388b6d182e
+      sliceName: "Warehouse sync lag by table"
+      width: 12
+      height: 50
+metadata:
+  color_scheme: supersetColors
+  refresh_frequency: 0
+version: "1.0.0"

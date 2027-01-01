@@ -201,8 +201,63 @@ comes from the ledger and the index alone:
 first command); `breaker` is `null` when `SUBSTRATE_BREAKER=0`. Hindsight and
 LightRAG are probed once each, bounded to 1 s, only when configured; the index is
 pinged with the same bound and asked for its size (`capacity.index`, `null` when
-it does not answer in time); the cache is never pinged. `/healthz` therefore costs
-at most one round trip per configured plane.
+it does not answer in time); the cache is never pinged. TEI, Anda and Databend are
+probed the same way for `planeRoster`, and so are ClickHouse, Superset and the
+Iceberg catalog. A TEI probe reads `/health`, then `/info` when `/health` answers,
+so it records at most one failure per member. Each member has 750 ms, inside the
+1 s bound, so a standby that does not answer does not mark TEI down while another
+member does.
+
+`docs` reports how the last docs search in this process was served, without a
+probe of its own:
+
+```json
+"docs": { "backend": "index", "state": "degraded", "served_by": "hindsight", "reason": "timeout", "at": "2026-01-02T03:04:05.000Z" }
+```
+
+`backend` is the configured docs backend. `state` is `off` (that backend is not
+set up), `unknown` (no search since boot), `ok` or `degraded`. `served_by` is
+`index`, `lightrag`, `hindsight` or `none`; `reason` is one of `lexical-only`,
+`timeout`, `breaker-open`, `unavailable` or `backend-error`, since `/healthz` is
+unauthenticated (the full reason is in the search reply). Answers read from the cache do not change it, and it never changes
+the status code.
+
+`planeRoster` lists all 14 data planes, always in this order: `greptime`, `index`,
+`cache`, `hindsight`, `lightrag`, `tei`, `anda`, `databend`, `nats`, `redpanda`,
+`clickhouse`, `superset`, `iceberg`, `spacetime` (`qdrant` is retired and has no row;
+`redpanda` was deployed again on 2026-12-28 and holds only derived analytics
+copies, recall telemetry on its way to ClickHouse `substrate_recall_events`, never
+the queue (NATS) or the ledger). A row is `{ "name", "state" }`
+plus `breaker` (`closed`, `open` or `half-open`) where the plane has one:
+
+```json
+"planeRoster": [
+  { "name": "greptime", "state": "up", "breaker": "closed" },
+  { "name": "lightrag", "state": "down", "breaker": "open" },
+  { "name": "nats", "state": "off" }
+]
+```
+
+| `state` | Meaning |
+|---|---|
+| `off` | not configured, or disabled |
+| `unknown` | configured, but nothing has been observed since boot |
+| `down` | the breaker is open, or the last observation failed |
+| `up` | the last observation succeeded |
+
+The first five planes read the same result as `planes`. `tei`, `anda` and
+`databend` are probed by `/healthz` itself, only when configured, and `/healthz`
+reuses each verdict for 30 s (the fabric keeps its own 2 s window): `up` or
+`down` follows that probe, and an open breaker is `down`. `anda` with every mode
+off reads `off`; with only a recall or ledger mode on it is not probed and reads
+`unknown`. A breaker failure count below the threshold does not make a plane
+`down`. `clickhouse`, `superset` and `iceberg` are probed when `/healthz` is read,
+only when configured, and read `up` or `down` from that probe. `nats` reports what
+earlier traffic left behind, so it reads `unknown` until something has called it.
+`spacetime` is the live board mirror (`SUBSTRATE_SPACETIME`): like `nats` it is not probed and reports what its last
+write left behind. While a write has failed or been dropped and none has landed since, the row also carries
+`staleSince` (ISO time of the first such loss): the board is behind the ledger.
+A row carries no URL, host or error text.
 
 ## Brief headers and the memoised `/healthz` (uplift-2 R1)
 
@@ -346,6 +401,12 @@ the per-class limits are the `SUBSTRATE_BUDGET_*` variables below.
 The row carries an error `budget`: `total` events judged, `good` stored in time, `bad` (refused, or slower than the bound), `allowed_bad` (`total × (1 − target)`), `consumed` (`bad / allowed_bad`; 1 is the whole budget) and `remaining`.
 
 What it does and does not measure: "published" is *accepted and stored in the ledger*, from the start of the emit (refused events, `substrate.emit.total` outcome `dropped`, count as bad). How long a consumer takes to see a stored event is its lag (`consumer_lag`, G17), not this. The window is this process's counting lifetime, continued across restarts by the SLO checkpoint (below; `history.since` says from when). It is **not** a rolling 30 days: that needs a persisted good/bad series, which does not exist, and the row says `window: "process-lifetime"` rather than claim it. The other half of G20, anchoring the ledger head to Solana devnet, is not new work: it is the existing hourly anchor job (`SOLANA_ANCHOR_KEYPAIR`, ADR 0006 memo-only anchoring) with divergence checking behind `SUBSTRATE_LEDGER_DIVERGENCE`.
+
+### Consistency budgets per data class (XFD-40)
+
+`GET /slo` also carries a `consistency` array: one row per dataplane-router class (`vector-recall`, `cdc-stream`, `telemetry-olap`, `event-queue`, `ledger`, `cache`). Each row has two error budgets. `mismatch` counts rows compared across stores and how many differed (99.9 % must agree for `ledger`, `event-queue` and `cdc-stream`, 99 % for the rebuildable classes). `lag` counts readings of the derived planes' lag rows and how many were over the plane's freshness budget (99 % within it). Lag readings are sampled at most once a minute, shared across `/slo` reads, one per configured plane.
+
+`budget_remaining` is the worse budget's unspent share, and `burn` is `healthy`, `burning` (half spent), `exhausted` or `unknown`. `availability` repeats the class's plane objective, or is null where none covers it. The rows are report-only and never folded into `breached`. Below 20 readings a budget is `insufficient-data`. The counters cover this process's lifetime, not a rolling window: the outbox sweep feeds `event-queue`, and the in-process reconcile feeds `ledger` and `cache`.
 
 ### Docs search latency (uplift-3 N5)
 
@@ -832,9 +893,15 @@ chosen to be alarming rather than measured, and `SUBSTRATE_SLO_LEASE_STEAL` /
 
 The counters are cumulative totals — process-lifetime, and since uplift-3 N2
 across restarts too when the SLO checkpoint is on (`history.since` says how far
-back) — so an outage stays visible in `/slo` after it ends. A rolling window is
-the collector's job; an SLO that healed itself the moment the outage stopped
-would hide the outage from anyone who looked afterwards.
+back). The latency objectives are judged over those totals. The ratio objectives
+(`emit.success`, `lease.steal_rate`, `quarantine.rate`,
+`admission.limited_rate`) are judged over the **rolling window**
+`SUBSTRATE_SLO_WINDOW_S` (86400 s, sampled a minute at a time), so an outage
+stays visible for that long after it ends rather than for ever; each row's
+`detail` names the window and how much of it has been sampled. The window is
+carried in the checkpoint. Without a restored window (a fresh start, or an older
+checkpoint) it starts at boot: earlier counts are undated and are not judged.
+`0` judges the cumulative totals.
 
 ## Fail open, fail closed
 
@@ -984,6 +1051,7 @@ substrate-specific spelling.
 | `SUBSTRATE_SLO_LEASE_STEAL` | `0.005` | Provisional. |
 | `SUBSTRATE_SLO_QUARANTINE` | `0.01` | Provisional. |
 | `SUBSTRATE_SLO_MIN_SAMPLES` | `20` | Below this an objective is `insufficient-data`. |
+| `SUBSTRATE_SLO_WINDOW_S` | `86400` | Rolling window the ratio objectives are judged over; `0` judges the cumulative totals. |
 | `SUBSTRATE_SLO_PLANE_AVAILABILITY` | `0.99` | Floor for every `plane.<name>.availability` over the rolling hour. |
 | `SUBSTRATE_SLO_RUNWAY_DAYS` | `14` | Floor for `capacity.index.runway_days`. |
 | `SUBSTRATE_INDEX_VOLUME_BYTES` | — | The index volume's size; unset leaves the runway `insufficient-data` with the reason. |

@@ -19,12 +19,14 @@
  */
 import { join } from "node:path";
 
-export type StepId = "install" | "types" | "lint" | "tests" | "python" | "locks" | "audit";
+export type StepId = "install" | "types" | "lint" | "tests" | "spacetime" | "live-board" | "python" | "locks" | "audit";
 
 export interface GateStep {
 	readonly id: StepId;
 	readonly label: string;
 	readonly argv: readonly string[];
+	/** Environment the step needs beyond the caller's; CI sets the same on its workflow step. */
+	readonly env?: Readonly<Record<string, string>>;
 	/** Skipped unless asked for with `--audit` or named by `--only`. */
 	readonly optIn?: boolean;
 }
@@ -32,13 +34,16 @@ export interface GateStep {
 /** The gate, in run order. CI runs the same `argv` as separate workflow steps. */
 export const GATE_STEPS: readonly GateStep[] = [
 	{ id: "install", label: "Frozen-lockfile install", argv: ["bun", "install", "--frozen-lockfile"] },
-	{ id: "types", label: "Typecheck", argv: ["bunx", "tsc", "--noEmit"] },
+	// The program outgrew Node's default 4 GB heap.
+	{ id: "types", label: "Typecheck", argv: ["bunx", "tsc", "--noEmit"], env: { NODE_OPTIONS: "--max-old-space-size=8192" } },
 	{ id: "lint", label: "Lint (Biome)", argv: ["bunx", "biome", "lint", "--reporter=summary", "."] },
 	{ id: "tests", label: "Test suite", argv: ["bun", "test"] },
+	{ id: "spacetime", label: "SpacetimeDB control-plane module", argv: ["bun", "run", "--cwd", "infra/spacetime-control-plane", "verify"] },
+	{ id: "live-board", label: "SpacetimeDB live board module", argv: ["bun", "run", "--cwd", "infra/spacetime-live-board", "verify"] },
 	{
 		id: "python",
-		label: "Python suites (miner, dispatcher)",
-		argv: ["uv", "run", "--no-project", "--with", "httpx==0.28.1", "--with", "pytest==9.1.1", "python", "-m", "pytest", "packages/miner/tests", "packages/dispatcher/tests"],
+		label: "Python suites (miner, dispatcher, embed standby bridge)",
+		argv: ["uv", "run", "--no-project", "--with", "httpx==0.28.1", "--with", "pytest==9.1.1", "python", "-m", "pytest", "packages/miner/tests", "packages/dispatcher/tests", "infra/vps/embed-standby"],
 	},
 	{ id: "locks", label: "Repo locks", argv: ["bun", "run", "check:phase-close"] },
 	{ id: "audit", label: "Dependency audit", argv: ["bun", "scripts/audit-gate.ts"], optIn: true },
@@ -160,12 +165,39 @@ export function parseLintCounts(output: string): LintCounts {
 	return { warnings: read("warning"), infos: read("info") };
 }
 
-/** A reminder when tests were skipped because no scratch database was configured; null otherwise. */
+/**
+ * The environment variables that gate live suites, with the suites each one
+ * explains. A suite skips cleanly when its gate is unset (`describe.skip`);
+ * the note below names every unset gate so a skip is summarised, never
+ * silently counted as a pass. Blank counts as unset: the live suites trim
+ * the value before they decide to skip.
+ */
+export const SKIP_GATE_ENV_VARS: readonly string[] = [
+	"SUBSTRATE_TEST_PG_URL",
+	"SUBSTRATE_TEST_NATS_URL",
+	"SUBSTRATE_TEST_SUPERSET",
+	"SUBSTRATE_TEST_QDRANT_URL",
+	"SUBSTRATE_TEST_CLICKHOUSE_URL",
+	"SUBSTRATE_TEST_REDPANDA_PROXY_URL",
+	"SUBSTRATE_TEST_ICEBERG_CATALOG_URL",
+	"SUBSTRATE_TEST_ICEBERG_S3_URL",
+	"SUBSTRATE_TEST_DATABEND_URL",
+	"SUBSTRATE_CONFORMANCE_REDIS_URL",
+	"SUBSTRATE_CONFORMANCE_DRAGONFLY_URL",
+	"SUBSTRATE_REHEARSAL_NAME",
+];
+
+/**
+ * A reminder naming the unset gate env var(s) that explain skipped tests;
+ * null when nothing skipped or every gate is set. Skips from non-env guards
+ * (a missing binary, running as root) are not named here — they carry no
+ * gate variable — but the counts line still prints the skip total.
+ */
 export function skipNote(counts: TestCounts | null, env: Readonly<Record<string, string | undefined>>): string | null {
 	if (counts === null || counts.skip === 0) return null;
-	// The live suites trim the variable before they decide to skip, so a blank value counts as unset.
-	if (env.SUBSTRATE_TEST_PG_URL?.trim()) return null;
-	return `${counts.skip} tests skipped because SUBSTRATE_TEST_PG_URL is unset; CI runs them against a scratch Postgres (see docs/ci.md).`;
+	const unset = SKIP_GATE_ENV_VARS.filter((name) => !env[name]?.trim());
+	if (unset.length === 0) return null;
+	return `${counts.skip} tests skipped; unset gate env var(s) that explain skips: ${unset.join(", ")} (a skip is not a pass; CI runs the live suites against a scratch Postgres — see docs/ci.md).`;
 }
 
 /** The last `count` non-empty lines of `output`, indented for display under a failed step. */
@@ -188,14 +220,14 @@ export interface StepResult {
 
 /** Run one step to completion with output captured (stdout then stderr), never throwing for a failing command. */
 export async function runStep(
-	step: Pick<GateStep, "label" | "argv">,
+	step: Pick<GateStep, "label" | "argv" | "env">,
 	cwd: string,
 	env: Record<string, string | undefined> = process.env,
 	timeoutMs: number = STEP_TIMEOUT_MS,
 ): Promise<StepResult> {
 	const started = performance.now();
 	try {
-		const proc = Bun.spawn([...step.argv], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
+		const proc = Bun.spawn([...step.argv], { cwd, env: step.env === undefined ? env : { ...env, ...step.env }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
 		const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 		const killed = proc.signalCode !== null;
 		return { label: step.label, ok: code === 0 && !killed, code: killed ? null : code, ms: performance.now() - started, output: out + err };

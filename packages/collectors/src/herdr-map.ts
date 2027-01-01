@@ -113,9 +113,17 @@ export function isRelease(data: unknown): boolean {
 	return typeof data === "object" && data !== null && (data as { released?: unknown }).released === true;
 }
 
+/** Mappings an operator approved (CF-COLLECTORS-14), over the built-in table. */
+let approvedAgents: ReadonlyMap<string, string> = new Map();
+export function setApprovedAgents(mappings: ReadonlyMap<string, string>): void {
+	approvedAgents = mappings;
+}
+
 /** The substrate surface for a herdr agent id, or null when it is not emitted. */
 export function surfaceForHerdrAgent(agent: string | null | undefined): Surface | null {
 	if (!agent) return null;
+	const approved = approvedAgents.get(agent);
+	if (approved !== undefined) return approved as Surface;
 	const table: Record<string, Surface> = HERDR_AGENT_SURFACES;
 	return Object.hasOwn(table, agent) ? (table[agent] ?? null) : null;
 }

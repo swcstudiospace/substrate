@@ -16,10 +16,15 @@
  * `planCacheIndexRepair` / `applyCacheIndexRepair` for the cache -> index pair (both run from `cross-layer-reconcile-repair-run.ts`).
  * This tick never plans or applies either.
  *
+ * It also reports what each plane holds (XFD-34): count, dead-letter depth and oldest unsynced change, one row per plane. A plane
+ * that is configured and could not be read is a `consistency.finding` event and makes the run not clean. The events go to the
+ * journal; only with `SUBSTRATE_CONSISTENCY_EVENTS=on` are they also appended to the ledger, the one thing this tick can write.
+ *
  * Exit codes: 0 every judged note matched and the read was complete; 3 the run found mismatches (named on stdout, and they
  * outrank an incomplete read); 1 the run was not clean and found no mismatch: a layer could not be read, or the read was
  * incomplete (stderr names why); 2 usage: `GREPTIME_URL` or `SUBSTRATE_PG_URL` is not set, or an unknown argument.
  */
+import { SQL } from "bun";
 import { createReadThroughCache, forgetMarkTtlS } from "./cache.ts";
 import { type SubstrateConfig, loadConfig } from "./config.ts";
 import {
@@ -49,8 +54,14 @@ import {
 	ledgerFromSubstrate,
 	runScheduledReconcile,
 } from "./cross-layer-reconcile.ts";
+import { directNoteWriter } from "./direct-note-writer.ts";
+import { ExtraPlanes } from "./extra-planes.ts";
+import { consistencyEventsOn, publishConsistencyEvents } from "./fabric/consistency-events.ts";
+import { planeReaders } from "./fabric/consistency-live.ts";
+import { type PlaneReaders, planeReport, renderPlaneReport } from "./fabric/reconcile-rows.ts";
 import { GreptimeClient, INGEST_LAG_MS } from "./greptime.ts";
 import { IndexStore } from "./index-store.ts";
+import { createDatabendClient } from "./planes/databend.ts";
 
 /** A day and an hour: the timer runs daily, so the hour overlaps the previous run and a late tick still judges every note. */
 export const RECONCILE_WINDOW_MS = 25 * 3_600_000;
@@ -179,10 +190,23 @@ export function renderPairs(outcome: PairsOutcome): string {
 	return outcome.reports.flatMap((pair) => [pair.indexLedger, pair.cacheIndex]).map(renderPairLine).join("");
 }
 
-/** The exit code of a tick that ran the forget pair and the graph pairs. Mismatches outrank an incomplete read, as in `runTick`. */
-export function combineExit(forget: TickResult, pairs: PairsOutcome | null): number {
+/** The per-plane rows (XFD-34). A failed plane, a degraded-skew stamp, or an event the ledger did not take, makes the run not clean. */
+export async function runPlanesTick(readers: PlaneReaders, writer: NoteWriter | null, options: { nowMs: number; json: boolean; deadlineMs?: number }): Promise<TickResult> {
+	const report = await planeReport(readers, options.nowMs, options.deadlineMs);
+	const said = await publishConsistencyEvents(report.events, writer, options.json);
+	const failed = report.rows.filter((row) => row.state === "failed").map((row) => row.plane);
+	const skewed = report.rows.filter((row) => row.clock === "degraded-skew").map((row) => row.plane);
+	return {
+		code: failed.length > 0 || skewed.length > 0 || said.failed > 0 ? EXIT.failed : EXIT.clean,
+		stdout: options.json ? `${JSON.stringify({ planes: report })}\n` : `${renderPlaneReport(report)}${said.stdout}`,
+		stderr: `${failed.length > 0 ? `[cross-layer-reconcile] planes not read: ${failed.join(", ")}\n` : ""}${said.stderr}`,
+	};
+}
+
+/** The exit code of a tick that ran the forget pair, the graph pairs and the plane rows. Mismatches outrank an incomplete read, as in `runTick`. */
+export function combineExit(forget: TickResult, pairs: PairsOutcome | null, planes: TickResult | null = null): number {
 	if (forget.code === EXIT.mismatch || (pairs !== null && pairs.mismatches > 0)) return EXIT.mismatch;
-	if (forget.code !== EXIT.clean || (pairs !== null && pairs.incomplete.length > 0)) return EXIT.failed;
+	if (forget.code !== EXIT.clean || (pairs !== null && pairs.incomplete.length > 0) || (planes !== null && planes.code !== EXIT.clean)) return EXIT.failed;
 	return EXIT.clean;
 }
 
@@ -259,6 +283,8 @@ async function main(argv: string[]): Promise<number> {
 	const index = new IndexStore(config.postgresUrl);
 	// With the cache off the mark reads `disabled` and the cache layer is reported as not checked, never as drift.
 	const cache = createReadThroughCache(config);
+	const sql = new SQL(config.postgresUrl, { max: 2 });
+	let extra: ExtraPlanes | null = null;
 	try {
 		const deps = scheduledDeps({ reads: greptime, index, cache }, () => Date.now());
 		const options = reconcileOptionsFor(config);
@@ -266,13 +292,38 @@ async function main(argv: string[]): Promise<number> {
 		const json = argv.includes("--json");
 		const forget = await runTick(deps, options, json);
 		const pairs = graphs.ids.length === 0 ? null : await runPairsTick(pairDeps, graphs.ids, { settleMs: options.settleMs });
-		process.stdout.write(forget.stdout);
 		process.stderr.write(forget.stderr);
 		if (pairs === null) process.stderr.write(`[cross-layer-reconcile] pairs not run: ${RECONCILE_GRAPHS_ENV} is unset\n`);
-		else if (json) process.stdout.write(`${JSON.stringify({ pairs: pairs.reports, mismatches: pairs.mismatches, incomplete: pairs.incomplete })}\n`);
-		else process.stdout.write(renderPairs(pairs));
-		return combineExit(forget, pairs);
+		extra = await ExtraPlanes.start(config.extraPlanes);
+		const readers = planeReaders({ greptime, sql, databend: createDatabendClient(config.databend), planes: extra, cdcRelay: config.extraPlanes.cdcRelay });
+		const planes = await runPlanesTick(readers, consistencyEventsOn() ? directNoteWriter(greptime, config.allowDeduplicatingLedger) : null, { nowMs: Date.now(), json });
+		process.stderr.write(planes.stderr);
+		let jsonFailed = false;
+		if (json) {
+			// One JSON document on stdout. Parse defensively: a malformed payload must not throw after the work ran, and the forget report's own pairs/planes keys must not be silently overwritten.
+			const parseObject = (text: string): Record<string, unknown> | null => {
+				if (text.trim() === "") return null;
+				try {
+					const parsed: unknown = JSON.parse(text);
+					if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) { jsonFailed = true; return null; }
+					return parsed as Record<string, unknown>;
+				} catch { jsonFailed = true; return null; }
+			};
+			const report = parseObject(forget.stdout);
+			const planesObj = parseObject(planes.stdout);
+			const planesReport = planesObj?.planes ?? null;
+			const clash = report !== null && ("pairs" in report || "planes" in report);
+			process.stdout.write(`${JSON.stringify({ ...(report ?? {}), ...(report === null ? { report: null } : {}), ...(clash ? { forget: report } : {}), pairs: pairs === null ? null : { reports: pairs.reports, mismatches: pairs.mismatches, incomplete: pairs.incomplete }, planes: planesReport })}\n`);
+			if (jsonFailed) process.stderr.write("[cross-layer-reconcile] json output could not be merged\n");
+		} else {
+			process.stdout.write(forget.stdout);
+			if (pairs !== null) process.stdout.write(renderPairs(pairs));
+			process.stdout.write(planes.stdout);
+		}
+		return jsonFailed ? EXIT.failed : combineExit(forget, pairs, planes);
 	} finally {
+		await extra?.stop().catch(() => undefined);
+		await sql.close({ timeout: 1 }).catch(() => undefined);
 		await index.close().catch(() => undefined);
 	}
 }

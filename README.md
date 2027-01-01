@@ -9,8 +9,10 @@ that `claude-ultrathink` already mints for every uplifted prompt
 Graph-of-Thought node and one sub-issue per Chain-of-Thought step.
 
 Notion and Linear are the source of truth. TimescaleDB is the index and queue, GreptimeDB is the
-event log, DragonflyDB is a cache, Hindsight is memory and LightRAG is documents — five Railway
-services in two projects, reached over Tailscale. See [`docs/data-planes.md`](docs/data-planes.md)
+event log, DragonflyDB is a cache, Hindsight is memory and the Postgres document index is
+documents (ADR 0029: LightRAG is retired as the docs backend) — the data planes run as the
+`substrate-prod-*` containers on the estate's Texas server, not as Railway services,
+reached over Tailscale. See [`docs/data-planes.md`](docs/data-planes.md)
 and [`docs/railway-tailscale.md`](docs/railway-tailscale.md).
 
 ## Store lock
@@ -68,14 +70,18 @@ packages/mcp-server/     substrate-mcp on 127.0.0.1:7410      (TS)
 packages/cli/            substrate brief|emit|run|verify|evidence|lessons (TS)
 packages/host/           rivet-agentos host, openTask         (TS)
 packages/dispatcher/     Linear label → session               (Py)
-packages/collectors/     grok, herdr and muse collectors, cursor stop hook, git hook  (TS)
+packages/collectors/     grok, herdr, muse and claude-mem collectors, hooks       (TS)
+packages/continuum-kernel/ Graph Phase Continuum kernel (SPEC 1.0.0)  (TS)
+packages/corpus/         docs corpus discovery, classification and eval (TS)
 packages/projector/      substrate.yaml → per-agent config    (TS)
 packages/ledger/         pure Merkle root, memo and Solana    (TS)
 packages/observability/  OTLP metrics and traces, the SLOs    (TS)
 packages/audit/          hash-chained MCP audit, claim policy (TS)
 packages/evidence/       per-graph evidence bundle, JSON/HTML (TS)
-packages/connector-ext/  grok-hermes-connector v0.4 tools     (Py)
+packages/fleet/          checkout fleet inventory, claims and guards (TS)
+packages/graph/          loop-graph frontier computation          (TS)
 packages/miner/          Hermes cron, skill → PR watcher      (Py)
+packages/worktree-snapshot/ worktree file-state snapshots, journaled restore (TS)
 ```
 
 What each collector emits, which variables it reads, and where it keeps state:
@@ -151,7 +157,7 @@ Two more planes, both reached only through `substrate-mcp` and neither of them i
 `substrate evidence --graph ut-… [--format json|html] [--out evidence.html]` puts both chains' verdicts, each hour's devnet
 anchor (with its transaction and explorer link), the graph's teachable moments, the SLO results and the
 allowed/denied tally into one self-contained document. It exits 1 when an hour devnet cannot verify. It is
-a stub and says so: Phase 2's Linear/Notion cross-check and the reconciliation of model spend are named in
+partial and says so: Phase 2's Linear/Notion cross-check and the reconciliation of model spend are named in
 its own `pending` list rather than left to read as nothing to report. `substrate evidence --graph ut-… --node N [--out evidence.json]`
 adds that node's claim, Linear, Notion and DoD artifact as `node`; it is JSON only, so `--format html` and an `.html` `--out` are refused with exit 2.
 

@@ -172,8 +172,11 @@ describe("parsing", () => {
 	test("parseHealthz reads planes, breaker state, cache and the anchors row", () => {
 		const health = parseHealthz(healthFixture(false));
 		expect(health).not.toBeNull();
-		expect(health?.planes.greptime).toEqual({ ok: true, breaker: "closed" });
-		expect(health?.planes.lightrag).toEqual({ ok: false, breaker: "open" });
+		expect(health?.planes).toEqual([
+			{ name: "greptime", state: "up", breaker: "closed" },
+			{ name: "index", state: "up", breaker: "closed" },
+			{ name: "lightrag", state: "down", breaker: "open" },
+		]);
 		expect(health?.cacheHits).toBe(74);
 		expect(health?.cacheMisses).toBe(471);
 		expect(health?.ledgerRows).toBe(27914);
@@ -214,7 +217,7 @@ describe("usage, coverage and /substrate", () => {
 
 	test("a known client with no counters is NOT_INSTRUMENTED; one with counters is not", () => {
 		const state = createState("session-1");
-		state.known = ["omp", "grok-bot", "codex"];
+		state.tokenNames = ["omp", "grok-bot", "codex"];
 		applySnapshot(state, snapshot(1_000, STARTED, { req: 10, emit: 4, tool: 3 }), 1_000);
 		const coverage = Object.fromEntries(coverageRows(state, 1_000).map((row) => [row.name, row.coverage]));
 		expect(coverage.codex).toBe("NOT_INSTRUMENTED");
@@ -224,7 +227,7 @@ describe("usage, coverage and /substrate", () => {
 
 	test("a client with a change in the window is OBSERVED, and NO_ACTIVITY_IN_WINDOW after five minutes", () => {
 		const state = createState("session-1");
-		state.known = ["omp", "grok-bot"];
+		state.tokenNames = ["omp", "grok-bot"];
 		applySnapshot(state, countsBySurface(1_000, { omp: 10, "grok-bot": 7 }), 1_000);
 		applySnapshot(state, countsBySurface(2_000, { omp: 10, "grok-bot": 9 }), 2_000);
 		const grokAt = (now: number) => coverageRows(state, now).find((row) => row.name === "grok-bot")?.coverage;
@@ -234,7 +237,7 @@ describe("usage, coverage and /substrate", () => {
 
 	test("a counted surface outside the known list is flagged, not dropped", () => {
 		const state = createState("session-1");
-		state.known = ["omp"];
+		state.tokenNames = ["omp"];
 		applySnapshot(state, snapshot(1_000, STARTED, { req: 10, emit: 4, tool: 3 }), 1_000);
 		const flagged = coverageRows(state, 1_000).find((row) => row.name === "grok-bot");
 		expect(flagged?.coverage).toBe("UNREGISTERED_CLIENT");
@@ -242,7 +245,7 @@ describe("usage, coverage and /substrate", () => {
 
 	test("partial coverage names the NOT_INSTRUMENTED clients", () => {
 		const state = createState("session-1");
-		state.known = ["omp", "codex"];
+		state.tokenNames = ["omp", "codex"];
 		applySnapshot(state, snapshot(1_000, STARTED, { req: 10, emit: 4, tool: 3 }), 1_000);
 		const text = formatSummary(state, 1_000).join("\n");
 		expect(text).toContain("NOT_INSTRUMENTED: codex");
@@ -251,7 +254,7 @@ describe("usage, coverage and /substrate", () => {
 
 	test("control characters in a surface name are not printed", () => {
 		const state = createState("session-1");
-		state.known = ["omp"];
+		state.tokenNames = ["omp"];
 		applySnapshot(state, countsBySurface(1_000, { omp: 10, "ev\u001b[2Jil": 3 }), 1_000);
 		const text = formatSummary(state, 1_000).join("\n");
 		expect(text).not.toContain("\u001b");
@@ -302,14 +305,14 @@ describe("usage, coverage and /substrate", () => {
 
 	test("a counted surface outside the known list keeps its counters in the summary", () => {
 		const state = createState("session-1");
-		state.known = ["omp"];
+		state.tokenNames = ["omp"];
 		applySnapshot(state, snapshot(1_000, STARTED, { req: 10, emit: 4, tool: 3 }), 1_000);
 		expect(formatSummary(state, 1_000).join("\n")).toContain("grok-bot req 7, emit 0, tool 0");
 	});
 
 	test("after a failed poll, each client's coverage stays as it was at the last good poll", async () => {
 		const state = createState("session-1");
-		state.known = ["omp"];
+		state.tokenNames = ["omp"];
 		applySnapshot(state, snapshot(1_000, STARTED, { req: 10, emit: 4, tool: 3 }), 1_000);
 		applySnapshot(state, snapshot(2_000, STARTED, { req: 12, emit: 4, tool: 3 }), 2_000);
 		const later = 2_000 + 10 * 60_000;
@@ -320,14 +323,38 @@ describe("usage, coverage and /substrate", () => {
 
 describe("known clients and terminal text", () => {
 	test("token file names are the known list, omp first, and names that are not plain are left out", () => {
-		const names = knownClients({ SUBSTRATE_TOKENS_DIR: "/tokens" }, (dir) =>
-			dir === "/tokens" ? ["codex", "omp", "bad name!", "grok-bot"] : null,
-		);
+		const names = knownClients(["codex", "omp", "bad name!", "grok-bot"], null);
 		expect(names).toEqual(["omp", "codex", "grok-bot"]);
 	});
 
-	test("an unreadable tokens dir leaves omp as the only known client", () => {
-		expect(knownClients({}, () => null)).toEqual(["omp"]);
+	test("an unreadable tokens dir with no server list leaves the known clients unavailable, never 1 of 1", () => {
+		const state = createState("session-1");
+		applySnapshot(state, snapshot(1_000, STARTED, { req: 10, emit: 4, tool: 3 }), 1_000);
+		expect(busStatus(state, 1_000).coverage).toBeNull();
+		const text = formatSummary(state, 1_000).join("\n");
+		expect(text).toContain("known clients unavailable");
+		expect(text).not.toContain("known clients observed");
+		expect(text).toContain("grok-bot req 7, emit 0, tool 0");
+	});
+
+	test("the server list alone gives the known clients on the first poll", () => {
+		const clients = ["claude", "codex", "cursor", "grok-bot", "hermes", "muse", "omp", "pi", "prime", "zed"];
+		const metrics = parseMetrics({ ...metricsFixture(STARTED, { req: 10, emit: 4, tool: 3 }), clients });
+		const health = parseHealthz(healthFixture());
+		if (!metrics || !health) throw new Error("fixture did not parse");
+		const state = createState("session-1");
+		applySnapshot(state, { at: 1_000, metrics, health }, 1_000);
+		expect(busStatus(state, 1_000).coverage).toEqual({ observed: 2, known: 10 });
+	});
+
+	test("the known clients are the union of the server list and the token names, omp first", () => {
+		expect(knownClients(["pi", "codex"], ["grok-bot", "codex", "omp"])).toEqual(["omp", "codex", "grok-bot", "pi"]);
+	});
+
+	test("parseMetrics keeps only plain client names, and null when the list is absent", () => {
+		const body = metricsFixture(STARTED, { req: 1, emit: 0, tool: 0 });
+		expect(parseMetrics({ ...body, clients: ["codex", "bad name!", 7] })?.clients).toEqual(["codex"]);
+		expect(parseMetrics(body)?.clients).toBeNull();
 	});
 
 	test("safeText drops control and bidi-override characters", () => {
@@ -464,6 +491,12 @@ describe("token resolution", () => {
 		expect(resolveToken({ SUBSTRATE_TOKENS_DIR: "/d" }, (path) => (path === "/d/omp" ? "dir-token" : null))).toBe("dir-token");
 		expect(resolveToken({}, () => null)).toBeNull();
 	});
+
+	test("with no tokens dir configured, ~/.config/substrate/omp.token is the last resort", () => {
+		const own = (path: string): string | null => (path === "/home/u/.config/substrate/omp.token" ? "own-token" : null);
+		expect(resolveToken({ HOME: "/home/u" }, own)).toBe("own-token");
+		expect(resolveToken({ HOME: "/home/u", SUBSTRATE_TOKENS_DIR: "/d" }, own)).toBeNull();
+	});
 });
 
 describe("Ultrathink bar status", () => {
@@ -475,29 +508,23 @@ describe("Ultrathink bar status", () => {
 		expect(status.usage).toBe("UNKNOWN");
 		expect(status.omp).toBeNull();
 		expect(status.coverage).toBeNull();
-		expect(status.planesDown).toBeNull();
+		expect(status.planes).toBeNull();
 		expect(status.updatedAt).toBe("");
 		expect(status.reason).toBeNull();
 	});
 
 	test("after a good snapshot the status is ok, with omp counts, coverage and planes", () => {
 		const state = createState("session-1");
-		state.known = ["omp", "codex"];
+		state.tokenNames = ["omp", "codex"];
 		applySnapshot(state, snapshot(1_000, STARTED, { req: 10, emit: 4, tool: 3 }), 1_000);
 		const status = busStatus(state, 1_000);
 		expect(status.state).toBe("ok");
 		expect(status.usage).toBe("NOT_OBSERVED_IN_WINDOW");
 		expect(status.omp).toEqual({ req: 10, emit: 4, tool: 3 });
 		expect(status.coverage).toEqual({ observed: 1, known: 2 });
-		expect(status.planesDown).toBe(0);
+		expect(status.planes).toEqual({ total: 3, up: 3, down: 0, off: 0, unknown: 0 });
 		expect(status.updatedAt).toMatch(HHMM);
 		expect(status.reason).toBeNull();
-	});
-
-	test("a plane reported down is counted in planesDown", () => {
-		const state = createState("session-1");
-		applySnapshot(state, snapshot(1_000, STARTED, { req: 10, emit: 4, tool: 3 }, false), 1_000);
-		expect(busStatus(state, 1_000).planesDown).toBe(1);
 	});
 
 	test("usage is NOT_OBSERVED_IN_WINDOW while omp is unchanged, and IN_USE after an omp change", () => {
@@ -515,7 +542,9 @@ describe("Ultrathink bar status", () => {
 		applySnapshot(state, snapshot(1_000, STARTED, { req: 10, emit: 4, tool: 3 }, false), 1_000);
 		applySnapshot(state, snapshot(2_000, STARTED, { req: 12, emit: 4, tool: 3 }, false), 2_000);
 		const status = busStatus(state, 2_500);
-		expect(status.planesDown).toBe(1);
+		expect(status.planes).toEqual({ total: 3, up: 2, down: 1, off: 0, unknown: 0 });
+		// A bar that reads only v1's planesDown keeps working.
+		expect({ v: status.v, planesDown: status.planesDown }).toEqual({ v: 1, planesDown: 1 });
 		expect(status.usage).toBe("IN_USE");
 	});
 
@@ -533,10 +562,10 @@ describe("Ultrathink bar status", () => {
 
 	test("a failed poll keeps the coverage of the last good poll, not the current known list", () => {
 		const state = createState("session-1");
-		state.known = ["omp", "codex"];
+		state.tokenNames = ["omp", "codex"];
 		applySnapshot(state, snapshot(1_000, STARTED, { req: 10, emit: 4, tool: 3 }), 1_000);
 		const good = busStatus(state, 1_000);
-		state.known = ["omp"];
+		state.tokenNames = ["omp"];
 		state.lastProbe = { ok: false, reason: "timeout", at: 2_000 };
 		const status = busStatus(state, 2_000);
 		expect(status.state).toBe("error");
@@ -554,6 +583,7 @@ describe("Ultrathink bar status", () => {
 			omp: null,
 			coverage: null,
 			planesDown: null,
+			planes: null,
 			updatedAt: "",
 			reason: "unreachable",
 		});
@@ -567,7 +597,7 @@ describe("Ultrathink bar status", () => {
 		expect(status.state).toBe("access-denied");
 		expect(status.omp).toBeNull();
 		expect(status.coverage).toBeNull();
-		expect(status.planesDown).toBeNull();
+		expect(status.planes).toBeNull();
 		expect(status.reason).toBe("auth required");
 	});
 
@@ -575,6 +605,63 @@ describe("Ultrathink bar status", () => {
 		const state = createState("session-1");
 		state.lastProbe = { ok: false, reason: "x".repeat(60), at: 2_000 };
 		expect(busStatus(state, 2_000).reason).toBe("x".repeat(40));
+	});
+});
+
+describe("plane roster", () => {
+	/** A state holding one good snapshot whose /healthz body is the fixture plus `extra`. */
+	function stateWith(extra: Record<string, unknown>): State {
+		const metrics = parseMetrics(metricsFixture(STARTED, { req: 10, emit: 4, tool: 3 }));
+		const health = parseHealthz({ ...healthFixture(), ...extra });
+		if (!metrics || !health) throw new Error("fixture did not parse");
+		const state = createState("session-1");
+		applySnapshot(state, { at: 1_000, metrics, health }, 1_000);
+		return state;
+	}
+
+	test("no plane in the roster or the legacy blocks publishes null planes, not 0/0", () => {
+		expect(busStatus(stateWith({ planes: {}, planeRoster: [] }), 1_000).planes).toBeNull();
+	});
+
+	test("planeRoster wins over the planes map; invalid entries are skipped", () => {
+		const state = stateWith({
+			planeRoster: [
+				{ name: "greptime", state: "up" },
+				{ name: "lightrag", state: "down", breaker: "open" },
+				{ name: "nats", state: "off" },
+				{ name: "anda", state: "unknown" },
+				{ name: "qdrant", state: "sideways" },
+				{ state: "up" },
+				null,
+			],
+		});
+		expect(busStatus(state, 1_000).planes).toEqual({ total: 4, up: 1, down: 1, off: 1, unknown: 1 });
+		expect(formatSummary(state, 1_000)).toContain("planes (1/4 up): greptime up, lightrag down (open), nats off, anda unknown");
+	});
+
+	test("without a roster, databend and anda are counted and a never-probed plane is not down", () => {
+		const state = stateWith({
+			planes: { greptime: { ok: true }, cache: { ok: null }, lightrag: { ok: false, breaker: { state: "open" } } },
+			databend: { configured: true, ok: false, version: null, breaker: null, lastErrorAt: null },
+			anda: { configured: true, ok: false, version: null, breaker: { state: "closed" }, lastErrorAt: null, lifecycle: "connecting" },
+		});
+		expect(busStatus(state, 1_000).planes).toEqual({ total: 5, up: 1, down: 1, off: 0, unknown: 3 });
+		expect(busStatus(state, 1_000).planesDown).toBe(1);
+	});
+
+	test("without a roster, a databend or anda failure is down and an unconfigured one is off", () => {
+		const failing = stateWith({
+			planes: {},
+			databend: { configured: true, ok: true, version: "1.2", breaker: { state: "open" }, lastErrorAt: 5 },
+			anda: { configured: true, ok: false, version: null, breaker: null, lastErrorAt: null, lifecycle: "failed" },
+		});
+		expect(busStatus(failing, 1_000).planes).toEqual({ total: 2, up: 0, down: 2, off: 0, unknown: 0 });
+		const unconfigured = stateWith({
+			planes: {},
+			databend: { configured: false, ok: null, version: null },
+			anda: { configured: true, ok: true, version: "0.4" },
+		});
+		expect(busStatus(unconfigured, 1_000).planes).toEqual({ total: 2, up: 1, down: 0, off: 1, unknown: 0 });
 	});
 });
 

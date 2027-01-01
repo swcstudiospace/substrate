@@ -5,6 +5,7 @@
  *   substrate brief [--repo R] [--branch B] [--graph G] [--surface S] [--write]
  *   substrate emit --kind K --summary S [--repo R] [--branch B] [--session I] ...
  *   substrate run <surface> [args...]        launch an agent with the brief on disk
+ *   substrate insights [id]                  crossover insights over the other planes (docs/insights.md)
  *   substrate verify <graph_id>              recompute the hash chain for a graph
  *   substrate drift [--repo R] [--path P]    compare git, the ledger and the claims
  *   substrate handoff --to S --goal G ...    record a signed handoff packet
@@ -26,7 +27,8 @@
  *   substrate spool status|flush             the collector event spool (docs/collectors.md, "Event spool")
  *   substrate session checkpoint|checkpoints|rollback|recover|sync   session checkpoints and rollback
  *       (exit 0 done, 1 failed, 2 usage, 3 refused, 4 files restored but the ledger commit is pending)
- *   substrate steer open|heartbeat|close|sessions|status|queue|ack|list|listen|context   Live Steering from a terminal (docs/live-steering.md)
+ *   substrate steer open|heartbeat|close|sessions|status|queue|ack|message|receipts|mark-read|list|listen|context
+ *                                                                        Live Steering from a terminal (docs/live-steering.md)
  *       (exit 0 done, 1 failed, 2 usage, 3 refused by the server: not an operator, rate limited, bad token)
  *   substrate corpus scan|plan|ingest|reflect|status|sync|watch|reconcile|hook|hint   the documentation corpus of every repository (docs/corpus.md, docs/corpus-watch.md, docs/corpus-reflect.md)
  *       (exit 0 done, 1 failed, 2 usage; ingest, reflect, sync and reconcile are dry runs until --execute; status --gaps lists unanswered queries)
@@ -75,6 +77,11 @@ import { requestTimeoutMs, substrateUrl, worktreeDeps } from "./worktree/deps.ts
 import { runSpool } from "./spool.ts";
 import { runMigrationHealth } from "./migration-health.ts";
 import { runWarehouse } from "./warehouse.ts";
+import { runEvents } from "./events.ts";
+// insights:begin
+import { runInsights } from "./insights.ts";
+// insights:end
+import { boundedGit } from "../../collectors/src/git-context.ts";
 import { spoolConfig } from "../../collectors/src/spool.ts";
 import { runSession } from "./session/command.ts";
 import { createSessionRegistryClient } from "./session/registry-client.ts";
@@ -125,8 +132,8 @@ function timeout(): number {
 }
 
 function git(args: string[], cwd = process.cwd()): string {
-	const result = spawnSync("git", args, { cwd, encoding: "utf8" });
-	return result.status === 0 ? result.stdout.trim() : "";
+	// Single bounded attempt in interactive paths: the 2s+4s retry would block up to 6s per call.
+	return boundedGit(args, { cwd, attempts: 1 }).stdout?.trim() ?? "";
 }
 
 /** owner/name from the origin remote, matching what ultrathink records. */
@@ -731,6 +738,7 @@ switch (command) {
 				now: () => new Date(),
 				out: (text) => process.stdout.write(text),
 				err: (text) => process.stderr.write(text),
+				link: { surface: "claude-code", env: process.env, fetchImpl: fetch },
 			}),
 		);
 		break;
@@ -738,7 +746,7 @@ switch (command) {
 		process.exit(
 			await runSkills(rest, {
 				url: base(),
-				token: process.env.SUBSTRATE_TOKEN?.trim() || undefined,
+				token: resolveBearer("claude-code", process.env) ?? undefined,
 				timeoutMs: skillsTimeout(process.env.SUBSTRATE_SKILLS_TIMEOUT_MS),
 				cwd: process.cwd(),
 				out: (text) => process.stdout.write(text),
@@ -894,6 +902,26 @@ switch (command) {
 	case "plugins":
 		process.exit(runPlugins(rest, defaultPluginsDeps()));
 		break;
+	case "events":
+		process.exit(runEvents(rest, { env: process.env, err: (text) => process.stderr.write(text) }));
+		break;
+	// insights:begin
+	case "insights":
+		process.exit(
+			await runInsights(rest, {
+				get: async (path, surface) => {
+					try {
+						return await fetch(`${base()}${path}`, { headers: { ...headers(surface), accept: "application/json" }, signal: AbortSignal.timeout(Math.max(timeout(), 20_000)) });
+					} catch {
+						return null;
+					}
+				},
+				out: (text) => process.stdout.write(text),
+				err: (text) => process.stderr.write(text),
+			}),
+		);
+		break;
+	// insights:end
 	case "warehouse":
 		process.exit(
 			await runWarehouse(rest, {
@@ -910,6 +938,7 @@ switch (command) {
 			"substrate brief [--repo R] [--branch B] [--graph G] [--surface S] [--write]\n" +
 				"substrate emit --kind K --summary S [--repo R] [--session I] [--graph G] [--payload JSON]\n" +
 				"substrate run <surface> [args...]\n" +
+				"substrate insights [id] [--repo R] [--limit N] [--json]   (docs/insights.md; needs SUBSTRATE_INSIGHTS=on on the server)\n" +
 				"substrate verify <graph_id>\n" +
 				"substrate drift [--repo R] [--path P] [--idle SECONDS] [--json]\n" +
 				"substrate handoff --to S --goal G [--files a,b] [--dod 'x;y'] [--blockers 'z']\n" +
@@ -934,6 +963,7 @@ switch (command) {
 				"substrate reconcile [--plan] | --apply PLAN_ID --confirm   (exit 0 nothing to repair or applied, 1 failed or refused, 2 usage, 3 a plan printed; docs/greptime-ledger.md)\n" +
 				"substrate memory capsule export --out FILE [--session S] [--repo R] [--since ISO] [--limit N] [--store DIR]\n" +
 				"                         | verify FILE [--anchors] | redact FILE --ids a,b --reason TEXT --out FILE2   (substrate memory capsule for the flags)\n" +
+				"substrate events replay --from N --to M [--dry-run] [--json]   (dry run only: counts per subject family from the FABRIC stream, nothing published; needs SUBSTRATE_NATS_URL)\n" +
 				"substrate plugins [--json]   (read-only per-agent compat status: registry, token presence, MCP entry, hook; token values never printed)\n" +
 				"substrate spool status [--json] | flush [--json] [--budget-ms N]   (the event spool needs SUBSTRATE_EVENT_SPOOL=on)\n" +
 				"substrate worktree list|status|scan|prune|conflicts|provision|disk|guard ...   (substrate worktree --help; roots from SUBSTRATE_WORKTREE_ROOTS)\n" +

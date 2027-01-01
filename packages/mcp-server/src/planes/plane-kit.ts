@@ -4,8 +4,10 @@
  * deliberately not refactored here; the conformance suite (NF9) holds all four to one behavior.
  *
  * Rules every plane built on this kit keeps: off sends nothing and opens nothing; every network call runs under a
- * deadline and a breaker; a plane client never rejects on a transport fault (it settles to a closed outcome).
+ * deadline, an in-flight cap and a breaker; a plane client never rejects on a transport fault (it settles to a closed outcome).
  */
+
+import type { PlaneCallSample } from "@substrate/observability";
 
 export const PLANE_MODES = ["off", "shadow", "enforce"] as const;
 export type PlaneMode = (typeof PLANE_MODES)[number];
@@ -26,8 +28,8 @@ export function parsePlaneMode(flag: string, raw: string | undefined): PlaneMode
 	throw new PlaneConfigError(`${flag} must be off, shadow or enforce`);
 }
 
-/** Why a call that reached the plane did not succeed. `breaker-open` means the port was not called at all. */
-export type PlaneFailure = "timeout" | "error" | "breaker-open";
+/** Why a call that reached the plane did not succeed. `breaker-open` and `overloaded` mean the port was not called at all. */
+export type PlaneFailure = "timeout" | "error" | "breaker-open" | "overloaded";
 
 export type PlaneBreakerState = "closed" | "open" | "half-open";
 
@@ -35,13 +37,18 @@ export type Settled<T> = { ok: true; value: T } | { ok: false; reason: "timeout"
 
 /**
  * Runs `work` and settles within `ms`. A synchronous throw, a rejection and a hang all resolve; the late result of a
- * hung call is dropped, and its own rejection is absorbed so it never surfaces as an unhandled rejection.
+ * hung call is dropped, and its own rejection is absorbed so it never surfaces as an unhandled rejection. The signal handed
+ * to `work` aborts (with a `TimeoutError`) when the deadline passes, so work that honours it stops running.
  */
-export async function bounded<T>(work: () => Promise<T>, ms: number): Promise<Settled<T>> {
+export async function bounded<T>(work: (signal: AbortSignal) => Promise<T>, ms: number): Promise<Settled<T>> {
 	const { promise: deadline, resolve: expire } = Promise.withResolvers<Settled<T>>();
-	const timer = setTimeout(() => expire({ ok: false, reason: "timeout" }), ms);
+	const abort = new AbortController();
+	const timer = setTimeout(() => {
+		expire({ ok: false, reason: "timeout" });
+		abort.abort(new DOMException("plane deadline exceeded", "TimeoutError"));
+	}, ms);
 	const attempt = Promise.resolve()
-		.then(work)
+		.then(() => work(abort.signal))
 		.then(
 			(value): Settled<T> => ({ ok: true, value }),
 			(): Settled<T> => ({ ok: false, reason: "error" }),
@@ -50,6 +57,38 @@ export async function bounded<T>(work: () => Promise<T>, ms: number): Promise<Se
 		return await Promise.race([attempt, deadline]);
 	} finally {
 		clearTimeout(timer);
+	}
+}
+
+/** How many port calls one plane may have running before it refuses more. */
+export const PLANE_DEFAULT_MAX_IN_FLIGHT = 64;
+
+/**
+ * Counts the port calls still running on one plane. A call keeps its slot until the work itself settles, not until its
+ * deadline passes, so work that ignores its signal cannot stack up past the cap.
+ */
+export class PlaneInFlight {
+	private running = 0;
+	private readonly max: number;
+
+	constructor(max: number = PLANE_DEFAULT_MAX_IN_FLIGHT) {
+		this.max = max;
+	}
+
+	get full(): boolean {
+		return this.running >= this.max;
+	}
+
+	/** Takes a slot now and releases it when the returned work settles. The returned work must be run exactly once. */
+	hold<T>(work: (signal: AbortSignal) => Promise<T>): (signal: AbortSignal) => Promise<T> {
+		this.running += 1;
+		return async (signal) => {
+			try {
+				return await work(signal);
+			} finally {
+				this.running -= 1;
+			}
+		};
 	}
 }
 
@@ -116,7 +155,20 @@ export interface PlaneSnapshot {
 	succeeded: number;
 	failed: number;
 	skipped: number;
+	/** Payload bytes written into the plane by succeeded calls. Absent or null: not measured, never zero. */
+	bytesIn?: number | null;
+	/** Payload bytes read back from the plane by succeeded calls. Absent or null: not measured, never zero. */
+	bytesOut?: number | null;
 }
+
+/** The payload sizes of one call, where the plane knows them cheaply. `out` reads the answer. */
+export interface PlaneCallSizes<T> {
+	in?: number | undefined;
+	out?: ((value: T) => number) | undefined;
+}
+
+/** Told once how each call ended, so the caller can keep an audit record of it. */
+export type PlaneCallAuditor = (plane: string, result: PlaneCallResult<unknown> | PlaneProbeResult) => void;
 
 export type PlaneProbeResult =
 	| { ok: true; outcome: "probed" }
@@ -152,6 +204,9 @@ export function parsePlaneUrl(flag: string, raw: string | undefined): string {
 	throw new PlaneConfigError(`${flag} must be an https:// URL, or an http:// URL with a loopback host`);
 }
 
+/** One finished call: the plane, the label its method fixed, and how it ended. Never a payload, key, URL or error text. */
+export type PlaneCallObserver = (sample: PlaneCallSample) => void;
+
 /** What a plane call settles to. `skipped` means the plane is off and the port was not touched. */
 export type PlaneCallResult<T> =
 	| { ok: true; value: T }
@@ -162,12 +217,16 @@ export interface PlaneCoreOptions {
 	name: string;
 	mode: PlaneMode;
 	/** The plane's liveness check against its port. Only called when mode is not off. */
-	probePort: () => Promise<void>;
+	probePort: (signal: AbortSignal) => Promise<void>;
 	/** Releases the port. Only called when mode is not off. */
 	closePort: () => Promise<void>;
 	deadlineMs?: number | undefined;
 	breaker?: PlaneBreakerSettings | undefined;
+	/** Port calls that may run at once; {@link PLANE_DEFAULT_MAX_IN_FLIGHT} when absent. */
+	maxInFlight?: number | undefined;
 	now?: (() => number) | undefined;
+	observe?: PlaneCallObserver | undefined;
+	audit?: PlaneCallAuditor | undefined;
 }
 
 /** A caller passed an argument the plane can never send (empty key, size outside its range). Thrown before any mode check. */
@@ -179,7 +238,7 @@ export class PlaneArgumentError extends Error {
 }
 
 /**
- * The behavior every v1.18 plane shares: off touches nothing; every call runs under the breaker and a deadline; a
+ * The behavior every v1.18 plane shares: off touches nothing; every call runs under the cap, the breaker and a deadline; a
  * transport fault settles to a closed outcome and never rejects. A concrete plane extends this and adds its typed methods,
  * each as one `this.run(() => port.x(...))`.
  */
@@ -188,8 +247,13 @@ export class PlaneCore implements DataPlane {
 	protected readonly mode: PlaneMode;
 	protected readonly deadlineMs: number;
 	private readonly breaker: PlaneBreaker;
-	private readonly probePort: () => Promise<void>;
+	private readonly inFlight: PlaneInFlight;
+	private readonly probePort: (signal: AbortSignal) => Promise<void>;
 	private readonly closePort: () => Promise<void>;
+	private readonly observe: PlaneCallObserver | null;
+	private readonly audit: PlaneCallAuditor | null;
+	private bytesIn: number | null = null;
+	private bytesOut: number | null = null;
 	private probeOutcome: "ok" | "failed" | null = null;
 	private lastCall: "ok" | "failed" | null = null;
 	private succeeded = 0;
@@ -202,25 +266,47 @@ export class PlaneCore implements DataPlane {
 		this.deadlineMs = options.deadlineMs ?? PLANE_DEFAULT_DEADLINE_MS;
 		if (!(this.deadlineMs > 0)) throw new PlaneArgumentError(`${options.name} deadline must be a positive number of milliseconds`);
 		this.breaker = new PlaneBreaker(options.breaker ?? {}, options.now ?? Date.now);
+		const maxInFlight = options.maxInFlight ?? PLANE_DEFAULT_MAX_IN_FLIGHT;
+		if (!(Number.isInteger(maxInFlight) && maxInFlight > 0)) throw new PlaneArgumentError(`${options.name} in-flight cap must be a positive whole number`);
+		this.inFlight = new PlaneInFlight(maxInFlight);
 		this.probePort = options.probePort;
 		this.closePort = options.closePort;
+		this.observe = options.observe ?? null;
+		this.audit = options.audit ?? null;
 	}
 
-	/** Runs one port call under the mode, the breaker and the deadline, and records its outcome. */
-	protected async run<T>(work: () => Promise<T>, ms: number = this.deadlineMs): Promise<PlaneCallResult<T>> {
+	/** Runs one port call under the mode, the in-flight cap, the breaker and the deadline, and records its outcome. `op` is a fixed label for the span, never a caller's value. */
+	protected async run<T>(work: (signal: AbortSignal) => Promise<T>, ms: number = this.deadlineMs, op = "call", sizes?: PlaneCallSizes<T>): Promise<PlaneCallResult<T>> {
+		const result = await this.attempt(work, ms, op, sizes);
+		this.audit?.(this.name, op === "probe" && result.ok ? { ok: true, outcome: "probed" } : result);
+		return result;
+	}
+
+	private async attempt<T>(work: (signal: AbortSignal) => Promise<T>, ms: number, op: string, sizes: PlaneCallSizes<T> | undefined): Promise<PlaneCallResult<T>> {
 		if (this.mode === "off") {
 			this.skipped += 1;
 			return { ok: false, outcome: "skipped", reason: "off" };
 		}
+		// Checked before the breaker, so a refused call never takes the half-open probe or counts as a failure.
+		if (this.inFlight.full) {
+			this.failed += 1;
+			this.observe?.({ plane: this.name, op, outcome: "open", durationMs: 0 });
+			return { ok: false, outcome: "failed", reason: "overloaded" };
+		}
 		if (!this.breaker.allow()) {
 			this.failed += 1;
+			this.observe?.({ plane: this.name, op, outcome: "open", durationMs: 0 });
 			return { ok: false, outcome: "failed", reason: "breaker-open" };
 		}
-		const settled = await bounded(work, ms);
+		const started = performance.now();
+		const settled = await bounded(this.inFlight.hold(work), ms);
+		this.observe?.({ plane: this.name, op, outcome: settled.ok ? "ok" : settled.reason, durationMs: performance.now() - started });
 		if (settled.ok) {
 			this.breaker.onSuccess();
 			this.lastCall = "ok";
 			this.succeeded += 1;
+			if (sizes?.in !== undefined) this.bytesIn = (this.bytesIn ?? 0) + sizes.in;
+			if (sizes?.out !== undefined) this.bytesOut = (this.bytesOut ?? 0) + sizes.out(settled.value);
 			return { ok: true, value: settled.value };
 		}
 		this.breaker.onFailure();
@@ -230,7 +316,7 @@ export class PlaneCore implements DataPlane {
 	}
 
 	async probe(): Promise<PlaneProbeResult> {
-		const result = await this.run(this.probePort);
+		const result = await this.run(this.probePort, undefined, "probe");
 		if (result.ok) {
 			this.probeOutcome = "ok";
 			return { ok: true, outcome: "probed" };
@@ -253,6 +339,8 @@ export class PlaneCore implements DataPlane {
 			succeeded: this.succeeded,
 			failed: this.failed,
 			skipped: this.skipped,
+			...(this.bytesIn === null ? {} : { bytesIn: this.bytesIn }),
+			...(this.bytesOut === null ? {} : { bytesOut: this.bytesOut }),
 		};
 	}
 }

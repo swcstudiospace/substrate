@@ -14,7 +14,7 @@ Ming approves every operator step below separately, one at a time, and a read-on
 /opt/agent-substrate/previous  -> releases/<previous sha>
 ```
 
-The sha is the tag peeled to a commit. `bun install --frozen-lockfile` runs in that directory. `current` is replaced with `mv -T` on a new symlink, so readers see either the old target or the new one. A failed health check points `current` back at the previous target and restarts the units. After a successful health-checked deploy only the new release and one previous directory remain. A deploy with `SUBSTRATE_RELEASE_RESTART=0` does not delete release directories.
+The sha is the tag peeled to a commit. `bun install --frozen-lockfile` runs in that directory. `current` is replaced with `mv -T` on a new symlink, so readers see either the old target or the new one. A failed health check points `current` back at the previous target and restarts the units. After a successful health-checked deploy only the new release, one previous directory and any release that is still the working directory of a running process remain; `--dry-run` names the ones kept for that reason. A deploy with `SUBSTRATE_RELEASE_RESTART=0` does not delete release directories.
 
 Override the root with `SUBSTRATE_RELEASE_ROOT` (tests do; production uses the default). `SUBSTRATE_REPO` is the local git directory the tag is read from. `git archive` exports the commit, not a dirty worktree. `SUBSTRATE_RELEASE_RESTART=0` builds the tree, checks that each unit's entry file is in it, swaps `current`, and does not restart, health-check, or prune. A later deploy with restart enabled prunes down to `current` and one previous only after the units are active and the health check passes.
 
@@ -26,7 +26,7 @@ Two more gates, both on by default (uplift-2 R7). **Free disk:** before the tree
 
 `deploy-release.sh rollback` swaps `current` back to `previous` and health-checks again. It restores **code only**; see `docs/runbooks/rollback-compat.md` for what stays behind.
 
-The script restarts `substrate-mcp.service`, `substrate-collector-grok.service`, `substrate-collector-herdr.service` and `substrate-collector-muse.service`: every unit whose `WorkingDirectory` is the release, so no collector keeps running the old tree after a swap. Set `SUBSTRATE_RELEASE_UNITS` to override the list. The dispatcher and the skills timers are not restarted from here.
+The script restarts `substrate-mcp.service`, `substrate-collector-grok.service`, `substrate-collector-herdr.service` and `substrate-collector-muse.service`: every unit whose `WorkingDirectory` is the release, so no collector keeps running the old tree after a swap. `substrate-presence.service` runs from the release too: a deploy or rollback restarts it only when `systemctl is-active` says it is active, and never starts it otherwise. `substrate-dispatcher.service` is not restarted from here, because that would end the sessions it dispatched; the release it runs from is kept while it runs, so restart it by hand to move it forward. Set `SUBSTRATE_RELEASE_UNITS` to override the whole list, presence included. The skills timers are not restarted from here.
 
 ### Pre-swap preflight and release gate (uplift-5 U5-1)
 
@@ -72,6 +72,7 @@ All the units in this directory use `WorkingDirectory=/opt/agent-substrate/curre
 | `substrate-skills-sync.service` | `substrate-skills-sync.service` | `/etc/substrate/substrate-skills-sync.env` |
 | `substrate-skills-bridge.service` | `substrate-skills-bridge.service` | `/etc/substrate/substrate-bridge.env` |
 | `substrate-anchor.service` (+ `substrate-anchor.timer`) | `substrate-anchor.service.d/10-environment.conf` | `/etc/substrate/substrate.env` |
+| `substrate-zk.service` (+ `substrate-zk.timer`, staged: the verifier program, the prover binary and `/data/substrate-zk` come first; see `docs/dataplane/ledger-proofs.md`) | `substrate-zk.service.d/10-environment.conf` | `/etc/substrate/substrate.env` |
 | `substrate-index-sweep.service` (+ `substrate-index-sweep.timer`, staged: install and enable are operator steps after the dry-run report has been read for a few days) | `substrate-index-sweep.service.d/10-environment.conf` (also carries `Environment=SUBSTRATE_INDEX_SWEEP=dry-run`) | `/etc/substrate/substrate.env` |
 | `substrate-cross-layer-reconcile.service` (+ `substrate-cross-layer-reconcile.timer`, phase 78 cross-layer: scheduler wired via run+staged unit/timer, memory.forget pair complete; copying+enable --now are operator steps (gate noted); read-only reconcile for forget pair; entry packages/mcp-server/src/cross-layer-reconcile-run.ts) | none (env in unit) | `/etc/substrate/substrate.env` |
 | `substrate-ledger-archive.service` (+ `substrate-ledger-archive.timer`, staged: install and enable are operator steps after the off-box archive path is mounted; see *Daily ledger archive*) | `substrate-ledger-archive.service.d/10-environment.conf` (carries `SUBSTRATE_LEDGER_ARCHIVE_DIR` once the operator sets it) | `/etc/substrate/substrate.env` |
@@ -98,6 +99,7 @@ Every `substrate-*` unit carries `Slice=substrate.slice` and its own memory and 
 | `substrate-anchor.service`, `substrate-index-sweep.service`, `substrate-cross-layer-reconcile.service`, `substrate-skills-{sync,bridge}.service` (oneshots) | — | 1G | — | — |
 | `substrate-ledger-archive.service` (oneshot) | — | 512M | — | — |
 | `substrate-index-archive.service` (oneshot) | — | 512M | — | — |
+| `substrate-zk.service` (oneshot, `Nice=10`, `TimeoutStartSec=6h`) | — | 64G | — | 1600% |
 | `substrate-alert@.service`, `substrate-docs-canary.service`, `substrate-doctor.service` (oneshots) | — | 256M | 64 | — |
 
 `MemoryHigh` throttles; `MemoryMax` is where the kernel ends the process and `Restart=always` (or the timer's next tick, for a oneshot) brings it back. The dispatcher's and host's cgroups hold the sessions and VM lifecycle they launch, which is why theirs are the large ones. Read the live numbers with `systemctl status substrate.slice` and `systemd-cgtop -1 -k /substrate.slice`. Rollback: reinstall the previous unit files (no `Slice=` line) and `daemon-reload`; the slice file is inert without members.
@@ -128,6 +130,12 @@ Trigger it only through `systemctl start substrate-anchor.service`: systemd neve
 
 The production key is used by the production unit only. A memo for some hour signed by that key from any other ledger would make production alarm on that hour, so the rehearsal harness never carries `SOLANA_*` names — check `env`, not values, if a scratch run looks anchored. The doctor covers the anchor unit like the server: `bun scripts/doctor-units.ts --dry-run` must stay green.
 
+**Host paths and the CLI.** The base unit runs bun from `/root`, and the job signs with `/root/.local/share/solana/install/active_release/bin/solana` unless `SOLANA_CLI` says otherwise. A host that keeps them elsewhere installs `substrate-anchor.service.d/20-host-paths.conf.example` as `20-host-paths.conf` with its own paths. Install the CLI from the Agave release tarball of the version the ledger writes memos with (4.2.2), check it against the SHA-256 digest GitHub publishes for that asset, and keep only `solana` and `solana-keygen`. After the first run, check a signature from the journal: `getSignatureStatuses` reports it `finalized` with no error, and its memo reads `substrate:v1:<hour>:<root>:<events>`.
+
+### Zk proofs of anchored hours
+
+`substrate-zk.timer` runs `substrate-zk.service` ten minutes after its last run ended (`OnUnitInactiveSec`, so runs never overlap). Each run proves at most one hour anchored in the last 72 hours, newest first, and verifies it on devnet. It does nothing while `SUBSTRATE_ZK_PROOF` is off. Setup is in `docs/dataplane/ledger-proofs.md`; `HOME` and `TMPDIR` are under `/data/substrate-zk`, which must exist. A host that keeps bun elsewhere overrides `ExecStart=` in its own drop-in, as for the anchor job: copy `substrate-zk.service.d/20-host-paths.conf.example` to `/etc/systemd/system/substrate-zk.service.d/20-host-paths.conf`, check the path, then `systemctl daemon-reload`.
+
 ### Daily ledger archive
 
 `substrate-ledger-archive.timer` fires `substrate-ledger-archive.service` daily at 03:30 UTC (`Persistent=true`), after the 03:17 sweep and three hours after the day's last anchor tick. The service is `Type=oneshot` with no `Restart=` and runs `bun packages/cli/src/index.ts ledger archive --out ${SUBSTRATE_LEDGER_ARCHIVE_DIR}` from the pinned release: every closed UTC day up to yesterday that has no `manifest-<day>.json` in the directory yet is exported as `events-<day>.ndjson`, `ingest-<day>.ndjson`, `anchors-<day>.ndjson` and the manifest (counts, first/last `(ts, id)`, chain tip, per-hour RFC 6962 roots, SHA-256 of each file), written as `*.part` and renamed, and recorded in the ledger as one `note` per day. `docs/greptime-ledger.md` ("Coverage and archive") has the format, the verify procedure and why this must exist before `SUBSTRATE_LEDGER_TTL` is set.
@@ -155,6 +163,40 @@ Only once every day that a TTL would expire has a verified manifest is `SUBSTRAT
 4. `systemctl enable --now substrate-index-archive.timer`. `bun scripts/doctor-units.ts --dry-run` must stay green.
 
 Rollback: `systemctl disable --now substrate-index-archive.timer`, remove the unit files and drop-in, `daemon-reload`. Snapshots already written are left alone; the code never deletes one.
+
+### Steering exporter
+
+`substrate-steering-exporter.service` moves the SpacetimeDB control plane's `steering.export` seam rows (steering changes and finished dispatches) into the `live_facts` hypertable through CF-STEERING-05, once per request id. It needs the control-plane module published and `SUBSTRATE_DATAPLANE=on` on the server; do not install it before then. `deploy-release.sh` restarts it only while it is active.
+
+1. Create `/etc/substrate/substrate-steering-exporter.env` (root-owned, mode 0600) with `SUBSTRATE_URL`, `SUBSTRATE_TOKEN` (an operator surface token), `SUBSTRATE_SPACETIME_CONTROL_DB` and `SUBSTRATE_SPACETIME_EXPORTER_TOKEN` (an identity granted with `grant_operator`).
+2. `cp infra/vps/substrate-steering-exporter.service /etc/systemd/system/`, `install -m 0644 -D infra/vps/substrate-steering-exporter.service.d/40-on-failure.conf /etc/systemd/system/substrate-steering-exporter.service.d/40-on-failure.conf`, `systemctl daemon-reload`.
+3. `systemctl enable --now substrate-steering-exporter.service`, then `journalctl -u substrate-steering-exporter`.
+
+Rollback: `systemctl disable --now substrate-steering-exporter.service`. Unexported rows stay in the module.
+
+### Redpanda (recall telemetry)
+
+`substrate-prod-redpanda.service` runs one Redpanda broker (2 GiB, no extra swap, 1.5 CPUs, volume `substrate-prod-redpanda-data`) with the HTTP Proxy on `127.0.0.1:28082` and the admin API on `127.0.0.1:29644`. The owner redeployed it on 2026-12-28. It holds derived analytics copies only (recall telemetry on its way to ClickHouse `substrate_recall_events`), never the queue (NATS) or the ledger. Installing is an operator step.
+
+1. Install and start the unit, then wait until `docker inspect -f '{{.State.Health.Status}}' substrate-prod-redpanda` answers `healthy`.
+2. Create the topic (the HTTP Proxy creates none): `docker exec substrate-prod-redpanda rpk topic create fabric-telemetry.recall -p 3 -c retention.ms=604800000`.
+3. Make sure the ClickHouse table exists ([runbook](../../docs/runbooks/clickhouse-telemetry.md)).
+4. Set in `/etc/substrate/substrate.env` and restart `substrate-mcp`:
+
+```
+SUBSTRATE_REDPANDA=shadow
+SUBSTRATE_REDPANDA_PROXY_URL=http://127.0.0.1:28082
+SUBSTRATE_RECALL_TELEMETRY=on
+SUBSTRATE_TELEMETRY_SINK=on
+```
+
+`SUBSTRATE_CDC_RELAY` stays off: nothing consumes `fabric-cdc.*`.
+
+Rollback: set `SUBSTRATE_REDPANDA=off` (and `SUBSTRATE_RECALL_TELEMETRY`, `SUBSTRATE_TELEMETRY_SINK` off), restart `substrate-mcp`, then `systemctl disable --now substrate-prod-redpanda.service`. The volume stays; it holds nothing authoritative.
+
+### Postgres and Hindsight sizing
+
+`substrate-prod-pg` runs with 4 GiB of memory and these `ALTER SYSTEM` settings: `shared_buffers=1GB`, `effective_cache_size=3GB`, `work_mem=16MB`, `maintenance_work_mem=256MB`. `hindsight-api` and the Hindsight worker run with `HINDSIGHT_API_RERANKER_PROVIDER=rrf`.
 
 ### Root and ProtectHome=false
 
@@ -202,7 +244,7 @@ One row per check, status `ok`, `warn`, `drift` or `unknown`. Exit 0 when nothin
 - `units` — for every `substrate-*.service` here that is installed on the host: `Slice`, `MemoryMax`, `TasksMax` from `systemctl show` against the unit file plus its drop-ins, and the `Environment=` names the repo unit declares but the installed unit lacks. A staged unit that is not installed is `unknown`; one of the four release units not installed, or installed but not active, is `drift`.
 - `slice` — `substrate.slice` installed, active and at the declared `MemoryLow`.
 - `redis` — `redis-cli -h 127.0.0.1 config get` for `maxmemory`, `maxmemory-policy`, `save`, `appendonly` against `redis-substrate.conf`, and `redis-server.service`'s `MemoryMax` against `redis-server.service.d/10-substrate-limits.conf`. An unreachable redis is `unknown`, not drift.
-- `timers` — `substrate-anchor.timer`, `substrate-index-sweep.timer`, `substrate-doctor.timer`, `substrate-cross-layer-reconcile.timer`: installed, enabled, active, last fired within two periods. The anchor timer missing is `drift` (BP-7's hourly root is not scheduled); the opt-in timers missing are `unknown` and the hint says so.
+- `timers` — `substrate-anchor.timer`, `substrate-index-sweep.timer`, `substrate-zk.timer`, `substrate-doctor.timer`, `substrate-cross-layer-reconcile.timer`: installed, enabled, active, last fired within two periods. The anchor timer missing is `drift` (BP-7's hourly root is not scheduled); the opt-in timers missing are `unknown` and the hint says so.
 - `disk` — `df -Pk /opt/agent-substrate` against `SUBSTRATE_DEPLOY_MIN_FREE_GB` (default 5): below the floor `drift`, below twice the floor `warn`.
 - `swap` — pages swapped in or out between two reads of `/proc/vmstat` one second apart; any paging is `drift` (`SUBSTRATE_DOCTOR_SWAP_PAGES_PER_S` raises the threshold). Occupancy from `/proc/meminfo` is in the hint and is never alone a drift.
 - `units` (sandbox, uplift-5 U5-2) — for every installed unit, `<unit> exposure`: the overall score of `systemd-analyze security <unit> --no-pager`. Report-only (`ok`) while `SUBSTRATE_EXPOSURE_MAX` is unset; set to a number from 0 to 10 it makes a unit above it `drift`. When `/etc/systemd/system/<unit>.d/30-sandbox.conf` exists, `<unit> sandbox` compares its directives with `systemctl show` and is `drift` when the drop-in is on disk but not in force (no `daemon-reload`, or a later drop-in overrides it). A missing `systemd-analyze`, or one with no `security` verb, is one `unknown` row; a failed call on a later unit is that unit's own `unknown` row. A template unit has a sandbox row but no exposure row.
@@ -274,3 +316,9 @@ Each step is its own approved window. After each one, run the doctor read-only (
    **Later rollbacks.** Once a previous release exists, rollback is `deploy-release.sh rollback`, then the doctor again.
 
    When any `SUBSTRATE_TOKEN_*` is set, `/healthz` requires a bearer. Point `SUBSTRATE_HEALTH_TOKEN_FILE` at a root-only file that contains only one token, or set `SUBSTRATE_HEALTH_CMD` to an absolute executable. Do not put the token in the URL or on the command line.
+
+## Delta units
+
+`substrate-delta-app.service` keeps root's Delta app online for rooms and huddles (it replaces `delta-runner-substrate.service`).
+`delta-runner-resident.service` and `substrate-delta-waker.service` are the Delta runner resident, installed by `enable-delta-runner.sh`. Setup and
+rollback: [docs/delta-rooms.md](../../docs/delta-rooms.md#the-runner-resident).

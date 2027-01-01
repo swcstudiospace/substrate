@@ -84,8 +84,8 @@ describe("adviseStrictness", () => {
 });
 
 describe("settings", () => {
-	test("off unless exactly on", () => {
-		expect(diffRiskFromEnv(" ON ")).toBe(true);
-		expect(diffRiskFromEnv("true")).toBe(false);
+	test("on for 1/true/yes/on, off otherwise", () => {
+		for (const spelling of [" ON ", "1", "true", "yes"]) expect(diffRiskFromEnv(spelling)).toBe(true);
+		for (const other of ["onn", "enabled", "2", "", "off", "0"]) expect(diffRiskFromEnv(other)).toBe(false);
 	});
 });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createServer, type Server, type Socket } from "node:net";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EventInput } from "../../mcp-server/src/types.ts";
@@ -216,6 +216,40 @@ describe("transport", () => {
 		expect(entered).toBe(2);
 		expect(maxActive).toBe(1);
 		expect(posted.map((event) => event.kind)).toEqual(["note", "note"]);
+	});
+
+	test("a pass that throws is journalled and retried instead of rejecting unhandled", async () => {
+		const socketPath = await listen();
+		const statePath = join(mkdtempSync(join(tmpdir(), "herdr-state-")), "herdr-offsets.json");
+		const lines: string[] = [];
+		const original = process.stderr.write.bind(process.stderr);
+		process.stderr.write = ((chunk: string | Uint8Array) => {
+			lines.push(String(chunk));
+			return true;
+		}) as typeof process.stderr.write;
+		try {
+			let calls = 0;
+			collector = new HerdrCollector({
+				socketPath,
+				statePath,
+				pollMs: 60_000,
+				post: async () => ({ kind: "stored" }),
+				attribute: () => ({}),
+				now: () => {
+					calls += 1;
+					if (calls === 1) throw new Error("state i/o");
+					return "2026-10-09T00:00:00.000Z";
+				},
+			});
+			collector.startWatch();
+			for (let waited = 0; waited < 2000 && lines.length === 0; waited += 10) await wait(10);
+			expect(lines.join("")).toContain("pass failed: Error: state i/o");
+			expect(existsSync(statePath)).toBe(false);
+			await collector.flush();
+			expect(existsSync(statePath)).toBe(true);
+		} finally {
+			process.stderr.write = original;
+		}
 	});
 
 	test("failed posts are journalled with a counter summary", async () => {

@@ -1,7 +1,8 @@
 import { SQL, type TransactionSQL } from "bun";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
-import { IndexStore, MIGRATION_STEPS } from "../index-store.ts";
+import { MIGRATION_STEPS } from "../index-migrations.ts";
+import { IndexStore } from "../index-store.ts";
 import { defined } from "../test-support.ts";
 import { bunLiveSessionAuthority, EXPIRY_PASS_LIMIT, type LiveSessionAuthority, type LiveSessionCaller } from "./steering-sessions-store.ts";
 import { issueLiveSession } from "./live-session.test-support.ts";
@@ -204,6 +205,11 @@ describeLive("durable live-session authority against controlled PostgreSQL (two 
 		expect([...publicRows.sessions, ...page2.sessions].map((session) => session.session_id).sort()).toEqual([foreign.sessionId, owned.sessionId].sort());
 		expect(JSON.stringify(publicRows)).not.toContain("private");
 		expect(Object.keys(publicRows.sessions[0] ?? {}).sort()).toEqual(["expires_at", "repo_id", "session_id", "state", "surface", "updated_at"]);
+		// The room wake asks when each session was last seen; the public listing above stays without it.
+		const seen = await b.listMetadata({ repoId: scoped, limit: 2, seen: true });
+		if (!seen.ok) throw new Error("expected metadata with last seen");
+		expect(seen.sessions).toHaveLength(2);
+		for (const session of seen.sessions) expect(Date.parse(session.last_seen_at ?? "")).toBeGreaterThan(0);
 	});
 
 	test("legacy SQL rows cannot grant an unissued identity or revive a closed binding", async () => {

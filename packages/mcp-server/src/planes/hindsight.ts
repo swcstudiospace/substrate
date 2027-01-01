@@ -22,6 +22,8 @@
  * breaker surfaces here as a `network` error whose message says `circuit open`,
  * so every fail-open caller degrades exactly as it does for an unreachable plane.
  */
+import { redact } from "../redact.ts";
+
 export interface HindsightConfig {
 	url: string;
 	apiKey: string;
@@ -56,12 +58,16 @@ export function hindsightOp(method: string, url: string): string {
  * The desk gateway holds its own copies of the URL and key for its own paths;
  * agent-facing recall and retain through the substrate never touch them.
  */
+/** The configured bank prefix alone (`HINDSIGHT_BANK_PREFIX`, default `sub-`), for callers that derive bank names without a full plane config. */
+export function hindsightBankPrefixFromEnv(env: Record<string, string | undefined> = process.env): string {
+	return env.HINDSIGHT_BANK_PREFIX?.trim() || "sub-";
+}
+
 export function hindsightFromEnv(env: Record<string, string | undefined> = process.env): HindsightConfig | null {
 	const url = env.HINDSIGHT_URL?.trim();
 	const apiKey = env.HINDSIGHT_API_KEY?.trim();
 	if (!url || !apiKey) return null;
-	const prefix = env.HINDSIGHT_BANK_PREFIX?.trim() || "sub-";
-	return { url: url.replace(/\/+$/, ""), apiKey, bankPrefix: prefix };
+	return { url: url.replace(/\/+$/, ""), apiKey, bankPrefix: hindsightBankPrefixFromEnv(env) };
 }
 
 /**
@@ -83,10 +89,20 @@ export function hindsightBanksFromEnv(env: Record<string, string | undefined> = 
 	return banks.length > 0 ? banks : null;
 }
 
- /** The writer's bank on retain: `HINDSIGHT_BANK_PREFIX + surface` (D26-03). */
- export function bankForSurface(config: HindsightConfig, surface: string): string {
- 	return `${config.bankPrefix}${surface}`;
- }
+/**
+ * Surfaces whose bank is another surface's bank (SUBSTRATE-351). `muse` has no bank of its own: no
+ * `sub-muse` bank exists on Hindsight (verified against the live bank list, 2026-12-31), while the
+ * memory Muse sessions write and read lives in `sub-claude-code`. The alias lives here, at the one
+ * derivation every bank consumer shares (retain, recall, forget, consistency, the space registry),
+ * so a muse write and a muse read can never land in different banks. Every other surface keeps its
+ * own bank.
+ */
+export const BANK_SURFACE_ALIASES: Readonly<Record<string, string>> = { muse: "claude-code" };
+
+/** The writer's bank on retain: `HINDSIGHT_BANK_PREFIX + surface` (D26-03), through {@link BANK_SURFACE_ALIASES}. Takes the prefix alone so pure derivations (the space registry) call this real definition instead of inlining it. */
+export function bankForSurface(config: Pick<HindsightConfig, "bankPrefix">, surface: string): string {
+	return `${config.bankPrefix}${BANK_SURFACE_ALIASES[surface] ?? surface}`;
+}
 
 /**
  * Phase 101 F2: the surface that owns relation episodes. The relations bank
@@ -156,7 +172,7 @@ function statusKind(status: number): HindsightErrorKind {
  */
 function errorMessage(action: string, status: number, body: unknown): string {
 	if (body !== null && typeof body === "object" && "detail" in body && typeof body.detail === "string" && body.detail.length > 0) {
-		return `hindsight ${action}: ${body.detail.slice(0, 200)}`;
+		return `hindsight ${action}: ${redact(body.detail).slice(0, 200)}`;
 	}
 	return `hindsight ${action}: http ${status}`;
 }
@@ -179,7 +195,7 @@ function transportError(action: string, cause: unknown): HindsightError {
 		return { kind: "network", message: `hindsight ${action}: circuit open` };
 	}
 	const message = cause instanceof Error ? cause.message : String(cause);
-	return { kind: "network", message: `hindsight ${action}: unreachable (${message.slice(0, 120)})` };
+	return { kind: "network", message: `hindsight ${action}: unreachable (${redact(message).slice(0, 120)})` };
 }
 
 async function get(
@@ -469,6 +485,9 @@ export async function listBanks(
 export interface HindsightBankStats {
 	pending_operations: number | null;
 	failed_operations: number | null;
+	/** FR-27: memory units awaiting consolidation, and units marked permanently failed by it. */
+	pending_consolidation: number | null;
+	failed_consolidation: number | null;
 	last_write_at: string | null;
 }
 
@@ -498,9 +517,92 @@ export async function bankStats(
 		value: {
 			pending_operations: "pending_operations" in body ? numberOrNull(body.pending_operations) : null,
 			failed_operations: "failed_operations" in body ? numberOrNull(body.failed_operations) : null,
+			pending_consolidation: "pending_consolidation" in body ? numberOrNull(body.pending_consolidation) : null,
+			failed_consolidation: "failed_consolidation" in body ? numberOrNull(body.failed_consolidation) : null,
 			last_write_at: "last_memory_write_at" in body ? textOrNull(body.last_memory_write_at, 64) : null,
 		},
 	};
+}
+
+/**
+ * FR-27: POST {bank}/consolidation/recover — resets the units consolidation marked permanently
+ * failed so the next consolidation run picks them up. Answers the count it reset.
+ */
+export async function recoverConsolidation(
+	config: HindsightConfig,
+	bank: string,
+	fetchImpl: FetchLike = fetch,
+	timeoutMs = 8000,
+): Promise<HindsightResult<{ retried_count: number | null }>> {
+	const path = `${bankPath(bank)}/consolidation/recover`;
+	const sent = await send(config, "POST", path, {}, { fetchImpl, timeoutMs });
+	if (!sent.ok) return sent;
+	if (sent.value.status !== 200) {
+		return fail(statusKind(sent.value.status), errorMessage(`POST ${path}`, sent.value.status, sent.value.body), sent.value.status);
+	}
+	const body = sent.value.body;
+	return {
+		ok: true,
+		value: { retried_count: body !== null && typeof body === "object" && "retried_count" in body ? numberOrNull(body.retried_count) : null },
+	};
+}
+
+/** FR-27: POST {bank}/consolidate — triggers one consolidation run for the bank. */
+export async function triggerConsolidation(
+	config: HindsightConfig,
+	bank: string,
+	fetchImpl: FetchLike = fetch,
+	timeoutMs = 8000,
+): Promise<HindsightResult<{ status: number }>> {
+	const path = `${bankPath(bank)}/consolidate`;
+	const sent = await send(config, "POST", path, {}, { fetchImpl, timeoutMs });
+	if (!sent.ok) return sent;
+	if (sent.value.status !== 200 && sent.value.status !== 202) {
+		return fail(statusKind(sent.value.status), errorMessage(`POST ${path}`, sent.value.status, sent.value.body), sent.value.status);
+	}
+	return { ok: true, value: { status: sent.value.status } };
+}
+
+/** FR-27: the ids of a bank's failed async operations, newest first, capped at `limit`. */
+export async function listFailedOperationIds(
+	config: HindsightConfig,
+	bank: string,
+	fetchImpl: FetchLike = fetch,
+	options: { timeoutMs?: number; limit?: number } = {},
+): Promise<HindsightResult<string[]>> {
+	const limit = options.limit ?? 20;
+	const path = `${bankPath(bank)}/operations?status=failed&limit=${limit}`;
+	const got = await get(config, path, { authed: true, fetchImpl, timeoutMs: options.timeoutMs ?? 4000 });
+	if (!got.ok) return got;
+	if (got.value.status !== 200) {
+		return fail(statusKind(got.value.status), errorMessage(`GET ${path}`, got.value.status, got.value.body), got.value.status);
+	}
+	const body = got.value.body;
+	if (body === null || typeof body !== "object" || !("operations" in body) || !Array.isArray(body.operations)) {
+		return fail("invalid-response", `hindsight GET ${path}: unexpected response shape`, got.value.status);
+	}
+	const ids: string[] = [];
+	for (const op of body.operations) {
+		if (op !== null && typeof op === "object" && "id" in op && typeof op.id === "string") ids.push(op.id);
+	}
+	return { ok: true, value: ids };
+}
+
+/** FR-27: POST {bank}/operations/{id}/retry — re-queues one failed async operation. */
+export async function retryOperation(
+	config: HindsightConfig,
+	bank: string,
+	operationId: string,
+	fetchImpl: FetchLike = fetch,
+	timeoutMs = 8000,
+): Promise<HindsightResult<{ status: number }>> {
+	const path = `${bankPath(bank)}/operations/${encodeURIComponent(operationId)}/retry`;
+	const sent = await send(config, "POST", path, {}, { fetchImpl, timeoutMs });
+	if (!sent.ok) return sent;
+	if (sent.value.status !== 200 && sent.value.status !== 202) {
+		return fail(statusKind(sent.value.status), errorMessage(`POST ${path}`, sent.value.status, sent.value.body), sent.value.status);
+	}
+	return { ok: true, value: { status: sent.value.status } };
 }
 
 /** `GET {bank}/config`, read-only: the retain extraction mode the bank resolves to (null when the reply names none). */

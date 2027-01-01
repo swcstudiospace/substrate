@@ -5,7 +5,7 @@ import {
 	steeringSessionWithoutSecrets,
 	type LiveSessionAccess, type LiveSessionAuthority, type LiveSessionCaller, type LiveSessionCloseResult,
 	type LiveSessionFailure, type LiveSessionInput, type LiveSessionIssueResult, type LiveSessionListQuery,
-	type LiveSessionListResult, type LiveSessionMetadata, type LiveSessionOperation, type LiveSessionResult,
+	type LiveSessionListResult, type LiveSessionMetadata, type LiveSessionOperation, type LiveSessionOrigin, type LiveSessionResult,
 	type LiveSessionSnapshot, type LiveSessionTransitionResult,
 } from "./steering-sessions-store.ts";
 
@@ -16,7 +16,7 @@ const overrides: Partial<Record<LiveSessionOperation, true>> = { "private-read":
 
 /** Test-only deterministic model. No put/import/reset/transfer bypass exists; all grants originate in issue(). */
 export class TestLiveSessionAuthority implements LiveSessionAuthority {
-	private readonly rows = new Map<string, { snapshot: LiveSessionSnapshot; proofHash: Buffer; closedAt?: string }>();
+	private readonly rows = new Map<string, { snapshot: LiveSessionSnapshot; proofHash: Buffer; lastSeenAt: number; closedAt?: string }>();
 	private sequence = 0;
 	private clock: number;
 	readonly leaseSeconds: number;
@@ -48,7 +48,7 @@ export class TestLiveSessionAuthority implements LiveSessionAuthority {
 		if (!next.ok) return failed();
 		const snapshot: LiveSessionSnapshot = { session: steeringSessionWithoutSecrets(next.session), ownerSurface: input.caller.surface,
 			issuedAt: new Date(this.clock).toISOString(), expiresAt: new Date(this.clock + this.leaseSeconds * 1000).toISOString() };
-		this.rows.set(sessionId, { snapshot, proofHash: hash(sessionId, sessionBinding) });
+		this.rows.set(sessionId, { snapshot, proofHash: hash(sessionId, sessionBinding), lastSeenAt: this.clock });
 		return { ok: true, snapshot: structuredClone(snapshot), sessionBinding };
 	}
 	async read(access: LiveSessionAccess, operation: LiveSessionOperation): Promise<LiveSessionResult> {
@@ -73,13 +73,17 @@ export class TestLiveSessionAuthority implements LiveSessionAuthority {
 			...(planningHash === undefined ? {} : { planning_hash: planningHash }) }, this.clock);
 		if (!next.ok) return { ok: false, error: { code: "invalid-transition", reason: next.reason } };
 		row.snapshot.session = steeringSessionWithoutSecrets(next.session);
-		if (operation === "owner-transition") row.snapshot.expiresAt = new Date(this.clock + this.leaseSeconds * 1000).toISOString();
+		if (operation === "owner-transition") {
+			row.lastSeenAt = this.clock;
+			row.snapshot.expiresAt = new Date(this.clock + this.leaseSeconds * 1000).toISOString();
+		}
 		return { ok: true, snapshot: structuredClone(row.snapshot), ...(next.previous === undefined ? {} : { previous: next.previous }) };
 	}
 	async heartbeat(access: LiveSessionAccess): Promise<LiveSessionResult> {
 		if (this.unavailable) return failed();
 		const row = this.lookup(access, "heartbeat");
 		if (!row) return denied();
+		row.lastSeenAt = this.clock;
 		row.snapshot.expiresAt = new Date(this.clock + this.leaseSeconds * 1000).toISOString();
 		return { ok: true, snapshot: structuredClone(row.snapshot) };
 	}
@@ -92,7 +96,7 @@ export class TestLiveSessionAuthority implements LiveSessionAuthority {
 		delete row.snapshot.session.planning_hash;
 		return { ok: true, snapshot: structuredClone(row.snapshot), closedAt: row.closedAt };
 	}
-	private list(caller: LiveSessionCaller | null, query: LiveSessionListQuery): LiveSessionListResult {
+	private list(caller: LiveSessionCaller | null, query: LiveSessionListQuery & { seen?: boolean }): LiveSessionListResult {
 		if (this.unavailable) return failed();
 		if (caller !== null && (caller.surface === null || !SURFACES.includes(caller.surface))) return denied();
 		if (!Number.isSafeInteger(query.limit) || query.limit < 1 || query.limit > 200 || (query.cursor !== undefined && !/^ls_[a-f0-9]{64}$/.test(query.cursor))) return failed();
@@ -103,14 +107,20 @@ export class TestLiveSessionAuthority implements LiveSessionAuthority {
 			&& (repo === undefined || row.snapshot.session.repo_id === repo)
 			&& (query.cursor === undefined || row.snapshot.session.session_id > query.cursor))
 			.sort((a, b) => a.snapshot.session.session_id.localeCompare(b.snapshot.session.session_id));
-		const sessions: LiveSessionMetadata[] = visible.slice(0, query.limit).map(({ snapshot }) => ({ session_id: snapshot.session.session_id,
+		const sessions: LiveSessionMetadata[] = visible.slice(0, query.limit).map(({ snapshot, lastSeenAt }) => ({ session_id: snapshot.session.session_id,
 			surface: snapshot.ownerSurface, repo_id: snapshot.session.repo_id, state: snapshot.session.state,
-			updated_at: snapshot.session.updated_at, expires_at: snapshot.expiresAt }));
+			updated_at: snapshot.session.updated_at, expires_at: snapshot.expiresAt,
+			...(query.seen ? { last_seen_at: new Date(lastSeenAt).toISOString() } : {}) }));
 		const nextCursor = visible.length > query.limit ? sessions.at(-1)?.session_id : undefined;
 		return { ok: true, sessions, ...(nextCursor === undefined ? {} : { nextCursor }) };
 	}
 	async listVisible(caller: LiveSessionCaller, query: LiveSessionListQuery): Promise<LiveSessionListResult> { return this.list(caller, query); }
-	async listMetadata(query: LiveSessionListQuery & { repoId: string }): Promise<LiveSessionListResult> { return this.list(null, query); }
+	async listMetadata(query: LiveSessionListQuery & { repoId: string; seen?: boolean }): Promise<LiveSessionListResult> { return this.list(null, query); }
+	async originOf(sessionId: string): Promise<LiveSessionOrigin> {
+		if (this.unavailable) return failed();
+		const row = this.rows.get(sessionId);
+		return row ? { ok: true, ownerSurface: row.snapshot.ownerSurface, repoId: row.snapshot.session.repo_id } : denied();
+	}
 }
 
 export function createTestLiveSessionAuthority(options: { nowMs?: number; leaseSeconds?: number } = {}): TestLiveSessionAuthority {

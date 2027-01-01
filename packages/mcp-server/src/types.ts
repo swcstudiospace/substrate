@@ -44,6 +44,37 @@ export const SWARM_SURFACES = [
 ] as const;
 export type SwarmSurface = (typeof SWARM_SURFACES)[number];
 
+/**
+ * Guest seats: an outside operator's agents, one token each (docs/guest-tenants.md). A guest surface may do only what
+ * `guest-tenants.ts` allows, and nothing at all while no tenant in `SUBSTRATE_GUEST_TENANTS` holds it.
+ */
+export const GUEST_SURFACES = [
+	"guest-01",
+	"guest-02",
+	"guest-03",
+	"guest-04",
+	"guest-05",
+	"guest-06",
+	"guest-07",
+	"guest-08",
+	"guest-09",
+	"guest-10",
+	"guest-11",
+	"guest-12",
+	"guest-13",
+	"guest-14",
+	"guest-15",
+	"guest-16",
+] as const;
+export type GuestSurface = (typeof GUEST_SURFACES)[number];
+
+export function isGuestSurface(surface: string | null | undefined): surface is GuestSurface {
+	return typeof surface === "string" && (GUEST_SURFACES as readonly string[]).includes(surface);
+}
+
+/** A task's Graph ID as the ultrathink uplift mints it. */
+export const GRAPH_ID_PATTERN = /^ut-[a-z0-9]+-[0-9a-f]{8}$/;
+
 export const SURFACES = [
 	"claude-code",
 	"cursor",
@@ -58,12 +89,40 @@ export const SURFACES = [
 	"rivet-agentos",
 	"zcode",
 	...SWARM_SURFACES,
+	// Claude Duet, after the swarm block so earlier positions never move. See
+	// docs/duet-surface.md.
+	"duet",
+	// Rooms & huddles close-out W2 (2026-12-25 owner ruling): the corpus
+	// pipeline (substrate-corpus-sync) presents its own reviewed system
+	// surface instead of the omp agent bearer. corpus_ingest requires an
+	// operator surface, so SUBSTRATE_TOKEN_CORPUS is also carried in
+	// SUBSTRATE_OPERATOR_TOKENS. See docs/corpus-surface.md.
+	"corpus",
+	// The Delta runner resident (`delta-resident.ts`): an unprivileged
+	// surface that answers room and huddle notices with one Delta agent turn.
+	// After `corpus` so earlier positions never move. See docs/delta-rooms.md.
+	"delta",
 	// Phase 17 (2026-10-08 operator decision): host jobs (anchor, skills sync,
 	// dispatcher) emit under this reviewed system surface with payload.runtime
 	// naming the job. EVENT_KINDS is unchanged. See docs/event-vocabulary.md.
 	"substrate",
+	// Muse's dedicated agent surface for F2 agent-authored steering
+	// (2026-12-29 owner commission): agent-listed only, never human-listed,
+	// so a Muse session can propose annotate/redirect as an agent without
+	// borrowing the dual-listed human `muse` surface. The F2 record is
+	// P-SPE-31 P3 (PR #375). See docs/muse-agent-surface.md.
+	"muse-agent",
+	// The reserved surface of an agent with no token, admitted to Live Session
+	// Steering only (ADR 0036, 2026-12-29 owner instruction). It takes no token
+	// and is never an operator. See docs/live-steering.md and ADR 0036.
+	"anonymous",
+	// Guest seats, last so no earlier position moves. See docs/guest-tenants.md.
+	...GUEST_SURFACES,
 ] as const;
 export type Surface = (typeof SURFACES)[number];
+
+/** The surface an untokened live-steering caller acts as (ADR 0036). No bearer can name it. */
+export const ANONYMOUS_SURFACE = "anonymous" satisfies Surface;
 
 export function isSwarmSurface(surface: string | null | undefined): surface is SwarmSurface {
 	return typeof surface === "string" && (SWARM_SURFACES as readonly string[]).includes(surface);
@@ -655,14 +714,18 @@ export interface RagLightragChunk {
  * What `docs_lightrag_query` / `POST /docs/lightrag/query` answers: the
  * LightRAG REST JSON result with graph coverage, the serving state, and —
  * when the plane failed and Hindsight answered instead — `fallback:
- * "hindsight"`. `degraded` is set only when nothing could be served.
+ * "hindsight"`. `degraded` is always present (Phase 145): `true` when a
+ * fallback served or nothing could be served, `false` when the named
+ * backend served whole.
  */
 export interface RagLightragResult {
-	backend: "lightrag";
+	/** Who answered: the docs backend, `hindsight` in its place (with `fallback`), or `none` when neither did. */
+	backend: "lightrag" | "index" | "hindsight" | "none";
 	chunks: RagLightragChunk[];
 	graph: SearchGraphStats;
 	state: RagStateSnapshot;
-	degraded?: true;
+	/** Always present (Phase 145): `true` when a fallback served or nothing could be served, `false` when the named backend served whole. */
+	degraded: boolean;
 	reason?: string;
 	fallback?: "hindsight";
 }

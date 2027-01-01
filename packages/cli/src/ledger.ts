@@ -1,5 +1,5 @@
 /**
- * `substrate ledger coverage|archive|verify-archive` (uplift-3 N6).
+ * `substrate ledger coverage|hour-leaves|archive|verify-archive` (uplift-3 N6).
  *
  * Like `substrate index sweep`, the work runs in
  * `packages/mcp-server/src/ledger-run.ts` from this checkout (or the pinned
@@ -16,13 +16,15 @@ export const LEDGER_USAGE =
 	"usage: substrate ledger coverage [--json]\n" +
 	"       substrate ledger archive [--until YYYY-MM-DD] [--out DIR] [--page-size N] [--json]\n" +
 	"       substrate ledger verify-archive <dir> [--day YYYY-MM-DD] [--json]\n" +
+	"       substrate ledger hour-leaves <YYYY-MM-DDTHH:00:00Z>\n" +
 	"       substrate ledger export-period <YYYY-MM-DD> [--json]\n" +
 	"       substrate ledger verify-period <YYYY-MM-DD> [--json]\n" +
 	"  verify-period re-verifies the archive alone; the live comparison runs in the TTL gate.\n";
 
-const SUBCOMMANDS = ["coverage", "archive", "verify-archive", "export-period", "verify-period"] as const;
+const SUBCOMMANDS = ["coverage", "hour-leaves", "archive", "verify-archive", "export-period", "verify-period"] as const;
 const FLAGS: Record<(typeof SUBCOMMANDS)[number], readonly string[]> = {
 	coverage: ["json"],
+	"hour-leaves": [],
 	archive: ["json", "until", "out", "page-size"],
 	"verify-archive": ["json", "day"],
 	"export-period": ["json"],
@@ -56,7 +58,7 @@ export function ledgerRunnerArgs(argv: readonly string[], args: Args): string[] 
 		if (dir === undefined || dir.startsWith("--")) return null;
 		if (positionals.length !== 1) return null;
 		out.push(dir);
-	} else if (sub === "export-period" || sub === "verify-period") {
+	} else if (sub === "hour-leaves" || sub === "export-period" || sub === "verify-period") {
 		const period = argv[1];
 		if (period === undefined || period.startsWith("--")) return null;
 		if (positionals.length !== 1) return null;

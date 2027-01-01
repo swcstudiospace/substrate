@@ -2,10 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { announcement, eventDedupeKey, eventOutboxFromEnv, eventSubject, planSweep } from "./event-outbox.ts";
 
 describe("settings", () => {
-	test("off unless exactly on; the sweep defaults to 5 minutes, 0 turns it off and the rest is clamped", () => {
+	test("on for 1, true, yes or on; the sweep defaults to 5 minutes, 0 turns it off and the rest is clamped", () => {
 		expect(eventOutboxFromEnv({})).toEqual({ enabled: false, sweepS: 300 });
 		expect(eventOutboxFromEnv({ SUBSTRATE_EVENT_OUTBOX: " ON " }).enabled).toBe(true);
-		expect(eventOutboxFromEnv({ SUBSTRATE_EVENT_OUTBOX: "true" }).enabled).toBe(false);
+		for (const on of ["1", "true", "yes"]) expect(eventOutboxFromEnv({ SUBSTRATE_EVENT_OUTBOX: on }).enabled).toBe(true);
+		for (const off of ["onn", "enabled", "2", "", "off", "0"]) expect(eventOutboxFromEnv({ SUBSTRATE_EVENT_OUTBOX: off }).enabled).toBe(false);
 		expect(eventOutboxFromEnv({ SUBSTRATE_EVENT_OUTBOX_SWEEP_S: "0" }).sweepS).toBe(0);
 		expect(eventOutboxFromEnv({ SUBSTRATE_EVENT_OUTBOX_SWEEP_S: "5" }).sweepS).toBe(30);
 		expect(eventOutboxFromEnv({ SUBSTRATE_EVENT_OUTBOX_SWEEP_S: "999999" }).sweepS).toBe(86_400);

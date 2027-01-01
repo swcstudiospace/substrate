@@ -1,0 +1,8 @@
+slice_name: Hours since the newest anchor
+viz_type: big_number_total
+params:
+  viz_type: big_number_total
+  metric: gap_hours
+uuid: "3d7bba53-d161-5e84-a4ea-bcc23e8285b3"
+dataset_uuid: "25d687d4-dd7c-50f0-9764-bc95cb7bdefd"
+version: "1.0.0"

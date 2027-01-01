@@ -7,7 +7,8 @@
 import { describe, expect, test } from "bun:test";
 import type { PlaneFetch } from "@substrate/observability";
 import { AndaFake } from "../anda-fake.ts";
-import { createAndaClient } from "./anda.ts";
+import { createAndaClient, kipNamesWriteVerb, kipVerb, type AndaWriteEvent } from "./anda.ts";
+import { eventKind } from "../anda-write-journal.ts";
 
 const KEY = "anda-bearer-key-1";
 const SPACE = "sub-test";
@@ -47,7 +48,6 @@ describe("not configured", () => {
 		});
 		expect(await anda.probe(SPACE, "x")).toEqual({ ok: false, reason: "not-configured" });
 		expect(await anda.attention(SPACE)).toEqual({ ok: false, reason: "not-configured" });
-		expect(await anda.maintain(SPACE, "daydream")).toEqual({ ok: false, reason: "not-configured" });
 		expect(await anda.exportDigest(SPACE)).toEqual({ ok: false, reason: "not-configured" });
 		expect(fake.requests).toHaveLength(0);
 		expect(anda.snapshot()).toEqual({ version: null, lastLatencyMs: null, lifecycle: "unconfigured", operations: { success: 0, empty: 0, error: 0, degraded: 0, cancelled: 0 } });
@@ -166,7 +166,7 @@ describe("observe and recall", () => {
 		expect(recall.value.hits[0]?.text).toBe(text);
 	});
 
-	test("probe, revise, attention and the settlement read behave as the pinned server does", async () => {
+	test("probe, revise and attention behave as the pinned server does", async () => {
 		const fake = new AndaFake();
 		const anda = provisionedClient(fake);
 		const commitmentId = fake.seedCommitment(SPACE, {
@@ -197,10 +197,6 @@ describe("observe and recall", () => {
 		expect(attention.value[0]?.kind).toBe("commitment");
 		expect(attention.value[0]?.text).toBe("ship the nexus by friday");
 		expect(attention.value[0]?.dueAt).toBe("2027-01-15T00:00:00.000Z");
-
-		// The pinned primer carries no settlement counts, so the settlement read is an honest refusal.
-		expect(await anda.maintain(SPACE, "quick")).toEqual({ ok: false, reason: "bad-response" });
-		expect(JSON.stringify(fake.requests.map((request) => request.body))).toContain("DESCRIBE PRIMER");
 	});
 
 	test("the raw escape hatch returns the primer document as JSON text", async () => {
@@ -382,5 +378,160 @@ describe("operation outcome counts", () => {
 		const slow = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000 }, { fetch: timeoutFetch });
 		expect(await slow.recall({ space: SPACE, query: "x" })).toEqual({ ok: false, reason: "timeout" });
 		expect(slow.snapshot().operations).toMatchObject({ error: 2, success: 0 });
+	});
+});
+
+describe("exact read (MF16)", () => {
+	function readingClient(fake: AndaFake) {
+		return createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, exactRead: true }, { fetch: fake.fetch });
+	}
+
+	test("off (absent or false) answers not-configured and sends nothing", async () => {
+		const fake = new AndaFake();
+		const id = fake.seed(SPACE, "held");
+		for (const anda of [clientOver(fake), createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, exactRead: false }, { fetch: fake.fetch })]) {
+			expect(await anda.exactRead(SPACE, id)).toEqual({ ok: false, reason: "not-configured" });
+		}
+		expect(await createAndaClient(null, { fetch: fake.fetch }).exactRead(SPACE, id)).toEqual({ ok: false, reason: "not-configured" });
+		expect(fake.requests).toHaveLength(0);
+	});
+
+	test("an observation comes back verbatim, quotes, backslashes and newlines included", async () => {
+		const fake = new AndaFake();
+		const text = 'line one\r\nsay "hi" \\ done  ';
+		const id = fake.seed(SPACE, text);
+		expect(await readingClient(fake).exactRead(SPACE, id)).toEqual({ ok: true, value: { assertionId: id, text, concept: id } });
+		const envelope = fake.requests[0]?.body as { params: { space: { id: string }; operations: { language: string; command: string }[] } };
+		expect(envelope.params.space).toEqual({ id: SPACE });
+		expect(envelope.params.operations).toEqual([{ language: "KQL", command: `FIND(?x) WHERE { ?x EVIDENCE {id: "${id}"} }` }]);
+	});
+
+	test("a concept answers its summary, and its revised text once corrected", async () => {
+		const fake = new AndaFake();
+		const id = fake.seedCommitment(SPACE, { name: "ship", summary: "ship the slice" });
+		const anda = readingClient(fake);
+		expect(await anda.exactRead(SPACE, id)).toEqual({ ok: true, value: { assertionId: id, text: "ship the slice", concept: "ship" } });
+		await anda.revise({ space: SPACE, assertionId: id, text: "ship the slice, revised", idempotencyKey: "rev" });
+		expect(await anda.exactRead(SPACE, id)).toEqual({ ok: true, value: { assertionId: id, text: "ship the slice, revised", concept: "ship" } });
+	});
+
+	test("a missing or forgotten element is unavailable, never an empty success", async () => {
+		const fake = new AndaFake();
+		const id = fake.seed(SPACE, "to be forgotten");
+		const anda = readingClient(fake);
+		expect(await anda.exactRead(SPACE, "E-999")).toEqual({ ok: false, reason: "unavailable" });
+		await anda.forget({ space: SPACE, assertionId: id, dryRun: false });
+		expect(await anda.exactRead(SPACE, id)).toEqual({ ok: false, reason: "unavailable" });
+		expect(await anda.exactRead(SPACE, fake.seed(SPACE, ""))).toEqual({ ok: false, reason: "bad-response" });
+	});
+
+	test("an element is read only from the space that holds it", async () => {
+		const fake = new AndaFake();
+		const id = fake.seed(SPACE, "mine");
+		fake.provision("sub-other");
+		expect(await readingClient(fake).exactRead("sub-other", id)).toEqual({ ok: false, reason: "unavailable" });
+	});
+
+	test("a blank or unreadable id, or an unnameable space, is input-refused and sends nothing", async () => {
+		const fake = new AndaFake();
+		const anda = readingClient(fake);
+		for (const id of ["", "   ", "zzz", "P-1", " E-1", 'E-1"} }']) {
+			expect(await anda.exactRead(SPACE, id)).toEqual({ ok: false, reason: "input-refused" });
+		}
+		expect(await anda.exactRead("Not A Space", "E-1")).toEqual({ ok: false, reason: "input-refused" });
+		expect(fake.requests).toHaveLength(0);
+	});
+
+	test("a space the nexus does not hold is input-refused", async () => {
+		expect(await readingClient(new AndaFake()).exactRead("sub-ghost", "E-1")).toEqual({ ok: false, reason: "input-refused" });
+	});
+
+	test("a failing nexus keeps its closed reason", async () => {
+		const fake = new AndaFake();
+		const id = fake.seed(SPACE, "held");
+		const anda = readingClient(fake);
+		fake.failNext(1, "http500");
+		expect(await anda.exactRead(SPACE, id)).toEqual({ ok: false, reason: "unavailable" });
+		fake.failNext(1, "garbage");
+		expect(await anda.exactRead(SPACE, id)).toEqual({ ok: false, reason: "bad-response" });
+	});
+
+	test("an answer naming another element is bad-response", async () => {
+		const fetch: PlaneFetch = async () =>
+			Response.json({ kip: "2.0", status: "succeeded", results: [{ status: "succeeded", result: [{ id: "E-2", payload: { inline: "other" } }] }] });
+		const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, exactRead: true }, { fetch });
+		expect(await anda.exactRead(SPACE, "E-1")).toEqual({ ok: false, reason: "bad-response" });
+	});
+});
+
+describe("write attribution hook (FR-31b)", () => {
+	test("executeKip reports every command but a known read; reads reach the nexus without an event", async () => {
+		const fake = new AndaFake();
+		fake.provision(SPACE);
+		const events: AndaWriteEvent[] = [];
+		const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, onWrite: (event) => void events.push(event) }, { fetch: fake.fetch });
+		await anda.executeKip(SPACE, "DESCRIBE PRIMER");
+		await anda.executeKip(SPACE, "  find(?c) WHERE { ?c {type: \"Event\"} }");
+		await anda.executeKip(SPACE, "// a note\n/* and a block */ FIND(?c) WHERE { ?c {type: \"Event\"} }");
+		expect(events).toEqual([]);
+		await anda.executeKip(SPACE, "UPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
+		await anda.executeKip(SPACE, "// a note\nUPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
+		await anda.executeKip(SPACE, "-- unknown prefix\nUPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
+		await anda.executeKip(SPACE, "FIND(?c) WHERE { ?c {type: \"Event\"} }\nDELETE CONCEPT ?c DETACH WHERE { ?c {type: \"Event\"} }");
+		expect(events.map((event) => [event.method, event.verb, eventKind(event)])).toEqual([
+			["executeKip", "UPSERT", "write"],
+			["executeKip", "UPSERT", "write"],
+			["executeKip", null, "write"],
+			["executeKip", "FIND", "write"],
+		]);
+		expect(fake.requests).toHaveLength(7);
+	});
+
+	test("kipVerb skips leading whitespace and comments, and reads no verb past a prefix it does not know", () => {
+		expect(kipVerb("UPSERT{ }")).toBe("UPSERT");
+		expect(kipVerb("  /* c */\n// d\n delete(?x)")).toBe("DELETE");
+		expect(kipVerb("/* unterminated UPSERT")).toBeNull();
+		expect(kipVerb("// only a comment")).toBeNull();
+		expect(kipVerb("# UPSERT")).toBeNull();
+	});
+
+	test("kipNamesWriteVerb counts bare write verbs only, not ones inside strings, comments or identifiers", () => {
+		expect(kipNamesWriteVerb('FIND(?c) WHERE { ?c {name: "drop"} }')).toBe(false);
+		expect(kipNamesWriteVerb("FIND(?c) WHERE { ?c {name: 'it\\'s a delete'} }")).toBe(false);
+		expect(kipNamesWriteVerb("FIND(?drop) WHERE { ?drop.attributes.update {type: \"Event\"} }")).toBe(false);
+		expect(kipNamesWriteVerb("// DELETE later\nFIND(?c) /* UPSERT */ WHERE { ?c {drop_count: 1} }")).toBe(false);
+		expect(kipNamesWriteVerb('FIND(?c) WHERE { ?c {name: "x"} }\ndelete CONCEPT ?c DETACH')).toBe(true);
+		expect(kipNamesWriteVerb('FIND(?c) WHERE { ?c {name: "unterminated} } DROP')).toBe(true);
+	});
+
+	test("the declared language reads only the command's first word, as before the hook, with or without it", async () => {
+		const commands = [
+			"// a note\nDESCRIBE PRIMER",
+			"/* a block */ find(?c) WHERE { ?c {type: \"Event\"} }",
+			"// a note\nUPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }",
+			"-- unknown prefix\nFIND(?c) WHERE { ?c {type: \"Event\"} }",
+		];
+		for (const onWrite of [undefined, () => {}]) {
+			const fake = new AndaFake();
+			fake.provision(SPACE);
+			const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, ...(onWrite === undefined ? {} : { onWrite }) }, { fetch: fake.fetch });
+			for (const command of commands) await anda.executeKip(SPACE, command);
+			const languages = fake.requests.map((request) => /"language":"([A-Z]+)"/.exec(JSON.stringify(request.body))?.[1]);
+			expect(languages).toEqual(["KML", "KML", "KML", "KML"]);
+		}
+	});
+
+	test("a forget dry run reaches the nexus without an event; a real forget reports one", async () => {
+		const fake = new AndaFake();
+		fake.provision(SPACE);
+		const id = fake.seed(SPACE, "forget me not");
+		const events: AndaWriteEvent[] = [];
+		const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, onWrite: (event) => void events.push(event) }, { fetch: fake.fetch });
+		const before = fake.requests.length;
+		expect(await anda.forget({ space: SPACE, assertionId: id, dryRun: true })).toEqual({ ok: true, value: { forgotten: true, dryRun: true } });
+		expect(fake.requests.length).toBeGreaterThan(before);
+		expect(events).toEqual([]);
+		await anda.forget({ space: SPACE, assertionId: id, dryRun: false });
+		expect(events.map((event) => [event.method, event.outcome])).toEqual([["forget", "ok"]]);
 	});
 });

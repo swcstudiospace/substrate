@@ -18,6 +18,7 @@ import {
 	recordClaimWithdrawal,
 	recordToolDispatch,
 	renderEvidenceHtml,
+	startRequestSpan,
 	toolCallsIn,
 	toolLabel,
 	type Observability,
@@ -49,6 +50,15 @@ function failAllowedAppend(observed: Observability, failedTool = "graph_claim"):
 	});
 	return appended;
 }
+
+describe("startRequestSpan", () => {
+	test("never samples a health check or scrape, even under a sampled caller, and samples other routes", () => {
+		const observability = createObservability(loadConfig({}), {});
+		const request = { method: "GET", headers: { traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" } } as unknown as Parameters<typeof startRequestSpan>[1];
+		for (const route of ["/healthz", "/metrics"]) expect(startRequestSpan(observability, request, route, null).context.sampled).toBe(false);
+		expect(startRequestSpan(observability, request, "/events", null).context.sampled).toBe(true);
+	});
+});
 
 describe("normalizeRoute", () => {
 	test("keeps the routes that exist", () => {
@@ -123,6 +133,51 @@ describe("auditToolCalls", () => {
 			session_id: "sess-1",
 			transport: "mcp",
 		});
+	});
+
+	test("a fail-open record the sink refuses fires the unwritten alarm, and the call still proceeds (FR-24b)", async () => {
+		const observed = observability(null);
+		await observed.start();
+		const fired: { tool: string; surface: string }[] = [];
+		const fake = {
+			audit: {
+				append: async () => ({ written: false }),
+			},
+			instruments: observed.instruments,
+			onAuditUnwritten: (info: { tool: string; surface: string }) => {
+				fired.push(info);
+			},
+		};
+		const { denials } = await auditToolCalls(fake as never, "muse", [{ id: 1, tool: "memory_search", args: {} }]);
+		expect(denials.size).toBe(0);
+		expect(fired).toEqual([{ tool: "memory_search", surface: "muse" }]);
+	});
+
+	test("an unwritten batch correction is a fail-open record and fires the alarm with the corrected calls (FR-24b)", async () => {
+		const observed = observability(null);
+		await observed.start();
+		const fired: { tool: string; surface: string }[] = [];
+		const appended: AuditRecordInput[] = [];
+		const fake = {
+			audit: {
+				append: async (input: AuditRecordInput) => {
+					appended.push(input);
+					if (input.tool === "graph_claim" && input.decision === "allowed") throw new AuditUnavailableError(input.tool, "injected append failure");
+					return { written: input.tool !== "batch" };
+				},
+			},
+			instruments: observed.instruments,
+			onAuditUnwritten: (info: { tool: string; surface: string }) => {
+				fired.push(info);
+			},
+		};
+		const { denials } = await auditToolCalls(fake as never, "omp", [
+			{ id: 1, tool: "graph_register", args: {} },
+			{ id: 2, tool: "graph_claim", args: {} },
+		]);
+		expect(denials.size).toBe(1);
+		expect(appended.find((record) => record.tool === "batch")).toMatchObject({ decision: "denied", mode: "fail-open" });
+		expect(fired).toEqual([{ tool: "batch correction for graph_register", surface: "omp" }]);
 	});
 
 	test("keeps the argument names and a digest, never the values", async () => {
@@ -515,6 +570,30 @@ describe("createObservability", () => {
 		expect(sumCounter(defined(findCounter(snapshot, METRIC.tokens), "tokens counter"), { direction: "input" })).toBe(10);
 		expect(sumCounter(defined(findCounter(snapshot, METRIC.claims), "claims counter"), { outcome: "revoked" })).toBe(1);
 		expect(sumCounter(defined(findCounter(snapshot, METRIC.quarantines), "quarantines counter"), { reason: "unrecorded-claim" })).toBe(1);
+	});
+});
+
+describe("the SLO window across a restart", () => {
+	test("is restored from the checkpoint, and a checkpoint without one judges nothing it cannot date", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "substrate-slo-window-"));
+		const path = join(directory, "slo-checkpoint.json");
+		const config = loadConfig({ SUBSTRATE_SLO_CHECKPOINT: path });
+		const emitSuccess = (observed: Observability) => defined(observed.evaluate().find((result) => result.id === "emit.success"));
+		try {
+			const first = createObservability(config, {});
+			for (let i = 0; i < 30; i++) first.instruments.recordEmit({ surface: "omp", kind: "shell", stored: false, durationMs: 1 });
+			await first.flush();
+			expect(emitSuccess(createObservability(config, {}))).toMatchObject({ status: "breached", samples: 30 });
+
+			const { ratios: _ratios, ...old } = JSON.parse(readFileSync(path, "utf8"));
+			writeFileSync(path, JSON.stringify(old));
+			const upgraded = createObservability(config, {});
+			expect(upgraded.history().epoch).toBe(2);
+			expect(emitSuccess(upgraded)).toMatchObject({ status: "insufficient-data", samples: 0 });
+			expect(emitSuccess(createObservability(config, { SUBSTRATE_SLO_WINDOW_S: "0" }))).toMatchObject({ status: "breached", samples: 30 });
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
 	});
 });
 
@@ -1154,5 +1233,18 @@ describe("prepared live dispatch audit ownership", () => {
 			expect(heartbeat).toHaveBeenCalledTimes(2);
 			expect((await observed.audit.verify()).ok).toBe(true);
 		} finally { observed.stop(); }
+	});
+});
+
+describe("a guest's usage", () => {
+	test("its event is counted and its tokens are not", () => {
+		const observed = createObservability(loadConfig({}));
+		for (const [surface, input] of [["omp", 10], ["guest-01", 1000]] as const) {
+			observed.observer.emitted?.({ surface, graph_id: "ut-1", kind: "note", stored: true, durationMs: 1, payload: { usage: { input_tokens: input, model: "claimed" } } });
+		}
+		const snapshot = observed.snapshot();
+		expect(sumCounter(defined(findCounter(snapshot, METRIC.emitTotal), "emitTotal counter"), { outcome: "stored" })).toBe(2);
+		expect(sumCounter(defined(findCounter(snapshot, METRIC.tokens), "tokens counter"), { direction: "input" })).toBe(10);
+		observed.stop();
 	});
 });

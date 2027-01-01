@@ -23,12 +23,14 @@
  * 304 leaves `BRIEF.md` alone (counted `unchanged`) instead of fetching and
  * rewriting the same text every pass.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { isRecord } from "../../cli/src/guards.ts";
 import { redact } from "../../mcp-server/src/redact.ts";
-import { branchFor, repoSlug } from "./git-context.ts";
+import { CURSOR_ROOT } from "./cursor-stop.ts";
+import { boundedGit, branchFor, repoSlug } from "./git-context.ts";
 import { graphIdForWorktree } from "./worktree-graph.ts";
+import { attestHooks, collectorHost, httpPlane, parseManifest, reportBrief, submitManifest, type BriefOutcome, type InstalledHook, type Plane } from "./plane.ts";
 
 /** Briefs move slowly. `--watch` sleeps this long between passes. */
 export const POLL_MS = 300_000;
@@ -56,6 +58,8 @@ export interface RepoRecord {
 	last_failure?: string;
 	/** The `ETag` of the last 200, sent as `If-None-Match` on the next fetch. */
 	etag?: string;
+	/** The server's `x-substrate-brief` mark on the brief the file holds. */
+	quality?: "live" | "degraded" | "snapshot";
 }
 
 export interface MuseState {
@@ -81,19 +85,20 @@ export function stateFile(): string {
 export function loadState(path = stateFile()): MuseState {
 	const state = emptyState();
 	try {
-		const raw = JSON.parse(readFileSync(path, "utf8")) as { counters?: Record<string, unknown>; repos?: Record<string, unknown> };
-		if (raw.counters && typeof raw.counters === "object") {
+		const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+		if (!isRecord(raw)) return state;
+		if (isRecord(raw.counters)) {
 			for (const key of Object.keys(state.counters) as Array<keyof MuseCounters>) {
 				const value = raw.counters[key];
 				if (typeof value === "number" && Number.isFinite(value)) state.counters[key] = value;
 			}
 		}
-		if (raw.repos && typeof raw.repos === "object") {
-			for (const [repo, record] of Object.entries(raw.repos)) {
-				if (record === null || typeof record !== "object") continue;
-				const entry = record as Record<string, unknown>;
+		if (isRecord(raw.repos)) {
+			for (const [repo, entry] of Object.entries(raw.repos)) {
+				if (!isRecord(entry)) continue;
 				const next: RepoRecord = {};
 				if (typeof entry.last_success === "string") next.last_success = entry.last_success;
+				if (entry.quality === "live" || entry.quality === "degraded" || entry.quality === "snapshot") next.quality = entry.quality;
 				if (typeof entry.last_failure === "string") next.last_failure = entry.last_failure;
 				if (typeof entry.etag === "string" && entry.etag.length > 0 && entry.etag.length <= 256) next.etag = entry.etag;
 				state.repos[repo] = next;
@@ -183,8 +188,8 @@ export async function ledgerAvailable(): Promise<boolean> {
 
 /** What one `POST /brief` came back as. `unchanged` is a 304 against the tag we sent. */
 export type FetchedBrief =
-	| { ok: true; unchanged: false; text: string; etag: string | null }
-	| { ok: true; unchanged: true; etag: string }
+	| { ok: true; unchanged: false; text: string; etag: string | null; quality: NonNullable<RepoRecord["quality"]> }
+	| { ok: true; unchanged: true; etag: string; quality: NonNullable<RepoRecord["quality"]> }
 	| { ok: false; reason: string };
 
 /**
@@ -201,11 +206,13 @@ export async function fetchBrief(slug: string, branch: string | undefined, etag:
 			body: JSON.stringify({ repo: slug, branch: branch ?? null, surface: "muse", ...(graphId ? { graph_id: graphId } : {}) }),
 			signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 		});
-		if (response.status === 304 && etag) return { ok: true, unchanged: true, etag };
+		const mark = response.headers.get("x-substrate-brief");
+		const quality = mark === "degraded" || mark === "snapshot" ? mark : "live";
+		if (response.status === 304 && etag) return { ok: true, unchanged: true, etag, quality };
 		if (!response.ok) return { ok: false, reason: `http_${response.status}` };
 		const text = await response.text();
 		if (text.length === 0) return { ok: false, reason: "empty" };
-		return { ok: true, unchanged: false, text, etag: response.headers.get("etag") };
+		return { ok: true, unchanged: false, text, etag: response.headers.get("etag"), quality };
 	} catch {
 		return { ok: false, reason: "network" };
 	}
@@ -309,10 +316,17 @@ export function ensurePointer(repo: string, counters: MuseCounters): "written" |
 export function ensureExclude(repo: string): void {
 	const relative = ".substrate";
 	if (!existsSync(join(repo, relative))) return;
-	const ignored = spawnSync("git", ["-C", repo, "check-ignore", "-q", relative], { encoding: "utf8" });
-	if (ignored.status === 0) return;
-	const located = spawnSync("git", ["-C", repo, "rev-parse", "--git-path", "info/exclude"], { encoding: "utf8" });
-	if (located.status !== 0) return;
+	const ignored = boundedGit(["-C", repo, "check-ignore", "-q", relative]);
+	// Only 1 means "not ignored": 0 is ignored, and a failure or timeout is no answer, so nothing is written.
+	if (ignored.status !== 1) {
+		if (ignored.error !== undefined || ignored.timedOut) journal(`${repo}: check-ignore unavailable (${ignored.error ?? "timed out"}); exclude left untouched`);
+		return;
+	}
+	const located = boundedGit(["-C", repo, "rev-parse", "--git-path", "info/exclude"]);
+	if (located.status !== 0 || located.stdout === undefined) {
+		if (located.error !== undefined || located.timedOut) journal(`${repo}: git-path unavailable (${located.error ?? "timed out"}); exclude left untouched`);
+		return;
+	}
 	const reported = located.stdout.trim();
 	if (!reported) return;
 	const excludePath = isAbsolute(reported) ? reported : join(repo, reported);
@@ -385,7 +399,70 @@ export function briefPathFor(repo: string): string | null {
  * too; the tag is only sent while the file it describes still exists, so a
  * deleted `BRIEF.md` is fetched in full and rewritten.
  */
-export async function pass(repos: string[], state: MuseState, now: string = new Date().toISOString()): Promise<void> {
+const sentCommits = new Set<string>();
+
+/** The stop script Cursor's `hooks.json` runs, which is what is installed here; null when it runs none of ours. */
+export function installedCursorStop(env: Record<string, string | undefined>): string | null {
+	let file: unknown;
+	try {
+		file = JSON.parse(readFileSync(join(env.SUBSTRATE_CURSOR_ROOT?.trim() || CURSOR_ROOT, "hooks.json"), "utf8"));
+	} catch {
+		return null;
+	}
+	const hooks = isRecord(file) ? file["hooks"] : undefined;
+	const stop = isRecord(hooks) ? hooks["stop"] : undefined;
+	for (const entry of Array.isArray(stop) ? stop : [stop]) {
+		const command = isRecord(entry) ? entry["command"] : undefined;
+		const script = typeof command === "string" ? /(\S*cursor-stop\S*\.ts)\b/.exec(command)?.[1] : undefined;
+		if (script !== undefined) return script;
+	}
+	return null;
+}
+
+/** Tells the data plane what each repository's brief file now holds, sends commit manifests and attests the hooks. */
+export async function reportDeliveries(plane: Plane, repos: readonly string[], state: MuseState, now: string, env: Record<string, string | undefined> = process.env): Promise<void> {
+	const host = collectorHost(env);
+	const bundle = env.MUSE_PLUGIN_DIR?.trim() || "/var/lib/substrate/muse-plugin";
+	const installs: { hook: InstalledHook; target: string }[] = [
+		{ hook: "muse-redactor", target: join(bundle, "hooks", "redact.ts") },
+		{ hook: "muse-post-tool-use", target: join(bundle, "hooks", "post-tool-use.ts") },
+	];
+	const cursorStop = installedCursorStop(env);
+	if (cursorStop !== null) installs.push({ hook: "cursor-stop", target: cursorStop });
+	for (const repo of repos) {
+		const slug = repoSlug(repo);
+		if (!slug) continue;
+		const record = state.repos[repo] ?? {};
+		const briefPath = briefPathFor(repo);
+		let text: string | null = null;
+		if (briefPath) {
+			try {
+				text = readFileSync(briefPath, "utf8");
+			} catch {
+				text = null;
+			}
+		}
+		const failed = record.last_success !== now;
+		const outcome: BriefOutcome = {
+			host,
+			repo: slug,
+			etag: record.etag ?? null,
+			quality: record.quality ?? "degraded",
+			writtenAt: record.last_success ?? now,
+			failure: failed ? "fetch or write failed" : null,
+			...(text === null && record.last_success !== undefined ? { missing: true } : {}),
+		};
+		await reportBrief(plane, outcome);
+		const hooks = boundedGit(["-C", repo, "rev-parse", "--git-path", "hooks"]);
+		const dir = hooks.status === 0 ? hooks.stdout?.trim() : undefined;
+		if (dir) installs.push({ hook: "git-post-commit", target: join(isAbsolute(dir) ? dir : join(repo, dir), "post-commit") });
+		const log = boundedGit(["-C", repo, "log", "--since=24.hours", "--max-count=100", "--format=%x00%H%x00%cI%x00%s", "--name-only"]);
+		if (log.status === 0 && log.stdout) await submitManifest(plane, parseManifest(log.stdout, slug, branchFor(repo) ?? "HEAD"), sentCommits);
+	}
+	await attestHooks(plane, host, installs);
+}
+
+export async function pass(repos: string[], state: MuseState, now: string = new Date().toISOString(), plane: Plane | null = httpPlane("muse")): Promise<void> {
 	const ready = await ledgerAvailable();
 	for (const repo of repos) {
 		if (!ready) {
@@ -431,9 +508,20 @@ export async function pass(repos: string[], state: MuseState, now: string = new 
 		ensureExclude(repo);
 		ensurePointer(repo, state.counters);
 		record.last_success = now;
+		record.quality = fetched.quality;
 		state.repos[repo] = record;
 	}
 	saveState(state);
+	if (plane !== null) await reportDeliveries(plane, repos, state, now);
+}
+
+/** One `--watch` iteration. A failed pass is journalled; it never ends the loop. */
+export async function watchRound(repos: string[], load: () => MuseState = loadState, plane: Plane | null = httpPlane("muse")): Promise<void> {
+	try {
+		await pass(repos, load(), undefined, plane);
+	} catch (cause) {
+		journal(`pass failed: ${String(cause)}`);
+	}
 }
 
 if (import.meta.main) {
@@ -446,13 +534,15 @@ if (import.meta.main) {
 	}
 	const watch = process.argv.includes("--watch");
 	const state = loadState();
-	await pass(repos, state);
+	// One client for the life of the process: it remembers what it already reported.
+	const plane = httpPlane("muse");
+	await pass(repos, state, undefined, plane);
 	process.stdout.write(`[muse-collector] delivered briefs for ${repos.length} repo(s)\n`);
 	if (watch) {
 		process.stdout.write(`[muse-collector] watching ${repos.length} repo(s) every ${POLL_MS}ms\n`);
 		for (;;) {
 			await Bun.sleep(POLL_MS);
-			await pass(repos, loadState());
+			await watchRound(repos, loadState, plane);
 		}
 	}
 }

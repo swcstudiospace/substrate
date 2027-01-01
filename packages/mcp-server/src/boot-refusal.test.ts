@@ -112,3 +112,38 @@ describe("a consistent identity config boots past the refusal", () => {
 		expect(stderr).not.toContain("[substrate] refused");
 	});
 });
+
+describe("the counter gate refuses boot under SUBSTRATE_DRAGONFLY_GATE=enforce (XFD-24)", () => {
+	/** A loopback server that answers INFO with `policy` and every other command with OK. */
+	function infoServer(policy: string) {
+		const info = `# Memory\r\nmaxmemory_policy:${policy}\r\n`;
+		return Bun.listen({
+			hostname: "127.0.0.1",
+			port: 0,
+			socket: {
+				data(socket, chunk) {
+					const text = chunk.toString();
+					socket.write(text.includes("HELLO") ? "%1\r\n$5\r\nproto\r\n:3\r\n" : text.includes("INFO") ? `$${info.length}\r\n${info}\r\n` : "+OK\r\n");
+				},
+			},
+		});
+	}
+
+	test("a cache that evicts counters exits 78, and names no endpoint", async () => {
+		const server = infoServer("eviction");
+		try {
+			const result = await spawnServer(allowlistedEnv({ DRAGONFLY_URL: `redis://127.0.0.1:${server.port}`, SUBSTRATE_DRAGONFLY_GATE: "enforce" }));
+			expect(result.stderr).toContain("[substrate] refused — SUBSTRATE_DRAGONFLY_GATE=enforce: the cache evicts keys");
+			expect(result.stderr).not.toContain(String(server.port));
+			expect(result.exitCode).toBe(78);
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	test("a cache that does not answer exits 75, so the unit tries again", async () => {
+		const result = await spawnServer(allowlistedEnv({ DRAGONFLY_URL: "redis://127.0.0.1:1", SUBSTRATE_DRAGONFLY_GATE: "enforce" }));
+		expect(result.stderr).toContain("did not prove that it keeps counters");
+		expect(result.exitCode).toBe(75);
+	});
+});

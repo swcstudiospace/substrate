@@ -16,7 +16,6 @@
 import { existsSync, statSync } from "node:fs";
 import { gatedFetch } from "@substrate/observability";
 import {
-	ConfigError,
 	configWarnings,
 	contextualRecallConfigWarnings,
 	desktopConfigWarnings,
@@ -24,6 +23,7 @@ import {
 	hashVersionConfigWarnings,
 	memoryLifecycleConfigWarnings,
 	hindsightConfigWarnings,
+	assertGreptimeEnforceBoot,
 	loadConfig,
 	memoryExpiryConfigWarnings,
 	requestPathConfigWarnings,
@@ -32,6 +32,7 @@ import {
 	swarmTokenWarnings,
 	bootFabricDataplane,
 } from "./config.ts";
+import { ConfigError } from "./config-error.ts";
 import type { SubstrateConfig } from "./config.ts";
 import { briefProfileConfigWarnings } from "./brief-profile.ts";
 import { planningConfigWarnings } from "./planning/config.ts";
@@ -39,7 +40,9 @@ import { hindsightInventoryConfigWarnings } from "./hindsight-inventory.ts";
 import { briefRecallConfigWarnings } from "./recall-snapshot.ts";
 import { bufferRunner, createDesktopDriver } from "./desktop/driver.ts";
 import { auditToolCalls, createObservability } from "./observe.ts";
+import { createAuditUnwrittenAlarm } from "./audit-alarm.ts";
 import { createHttpServer } from "./server.ts";
+import { anyFabricModeOn, fabricViewCache, loadBiscuitModule } from "./fabric-auth.ts";
 import { Substrate } from "./service.ts";
 import { SloNotifier } from "./slo-notify.ts";
 import { DROPPED_METRIC, MetricsHistorySampler } from "./metrics-history.ts";
@@ -50,6 +53,10 @@ import { MentalModelRefresh } from "./mental-model-refresh.ts";
 import type { MemoryReflectJob } from "./memory-reflect.ts";
 // phase-113c:end
 import { hindsightFromEnv, hindsightOp } from "./planes/hindsight.ts";
+import { maintenanceHolds } from "./dataplane/features/operations/alerts.ts";
+import { setExtraRedaction } from "./redact.ts";
+import { identityAuditSink, identityContext } from "./dataplane/hooks/identity.ts";
+import { IDENTITY } from "./dataplane/features/identity/index.ts";
 
 let config: SubstrateConfig;
 try {
@@ -57,6 +64,9 @@ try {
 	// so an unset SUBSTRATE_SLO_CHECKPOINT lands in it on a deployed host and
 	// nowhere on a bare local run (uplift-3 N2).
 	config = loadConfig(process.env, { directoryExists: (path) => existsSync(path) && statSync(path).isDirectory() });
+	// Re-check the XFD-76 gate on the booted config (same refusal path as loadConfig above), so a
+	// hand-built config that bypassed loadConfig cannot boot `enforce` without recorded soak evidence.
+	assertGreptimeEnforceBoot(config, process.env);
 } catch (error) {
 	// A contradictory identity config refuses boot: exit 78 (EX_CONFIG) so the
 	// unit stops instead of crash-looping. The message names variables only —
@@ -74,6 +84,34 @@ const substrate = new Substrate(
 	observability.observer,
 	{ auditCalls: (caller, calls, transport) => auditToolCalls(observability, caller.surface, calls, transport) },
 );
+// FR-24b: the fail-open audit alarm. A fail-open record the audit sink refuses is reported here:
+// the alarm raises a fabric alert through the service's own outbox when it is wired, and a stderr
+// line either way, so no audited call proceeds unaudited in silence. The enqueue is resolved at
+// report time, not here, so the alarm follows whatever outbox the service holds when it fires.
+{
+	const auditAlarm = createAuditUnwrittenAlarm({ enqueue: (message) => substrate.fabricAlertEnqueue()?.(message) ?? null });
+	observability.onAuditUnwritten = (info, args) => {
+		auditAlarm.report(info);
+		const identity = identityContext(substrate.dataplane);
+		if (identity !== null) void IDENTITY.gaps.unwritten(identity, { ...info, args });
+	};
+}
+// v1.19 phase 131 (XFD-24): under SUBSTRATE_DRAGONFLY_GATE=enforce the cache must prove it will not evict the counters it holds.
+// A cache that says it does is a configuration error (78, the unit stays down); one that did not answer is retried by the unit (75).
+const counterRefusal = await substrate.counterGateRefusal();
+if (counterRefusal !== null) {
+	// Stop constructor-started planes before exiting, so nothing writes or dials after the refusal line (F-17).
+	await substrate.stopFabricDataplane().catch(() => undefined);
+	const detail =
+		counterRefusal === "evicts-counters"
+			? "the cache evicts keys that carry counters; run it with a noeviction policy (Dragonfly: without --cache_mode)"
+			: "the cache did not prove that it keeps counters; it must answer INFO memory with its maxmemory_policy";
+	process.exitCode = counterRefusal === "evicts-counters" ? 78 : 75;
+	await new Promise<void>((resolve) => { process.stderr.write(`[substrate] refused — SUBSTRATE_DRAGONFLY_GATE=enforce: ${detail}, set SUBSTRATE_CACHE=0, or set the gate to off\n`, () => resolve()); });
+	// Top-level module cannot return; exiting after the flush above (F-7) avoids truncating stderr/leaking sockets mid-write.
+	process.exit(process.exitCode);
+}
+substrate.provideSloBudgets(() => observability.budgets());
 substrate.startPlanningPoll();
 
 for (const problem of await observability.start()) {
@@ -106,17 +144,21 @@ for (const warning of [
 // uplift-3 N2: the SLO transition notifier, scheduled only under
 // SUBSTRATE_SLO_NOTIFY=1. Judges the same arrays `/slo` serves, emits through
 // the service like every host job, and dedupes through the checkpoint.
+const sloInputs = () => ({
+	catalogue: observability.evaluate(),
+	planes: observability.evaluatePlanes(substrate.planesConfigured()),
+	burn: observability.evaluateBurn(),
+	capacity: observability.evaluateCapacity(),
+	breakers: substrate.planes.snapshots(),
+});
+// CF-INSIGHTS-11 and 16 judge the same arrays.
+substrate.useObjectiveInputs(sloInputs);
 const notifier = new SloNotifier({
 	settings: config.sloNotify,
-	evaluate: () => ({
-		catalogue: observability.evaluate(),
-		planes: observability.evaluatePlanes(substrate.planesConfigured()),
-		burn: observability.evaluateBurn(),
-		capacity: observability.evaluateCapacity(),
-		breakers: substrate.planes.snapshots(),
-	}),
-	emit: (event) => substrate.emit(event),
+	evaluate: sloInputs,
+	emit: (event) => substrate.emit(event, { writer: "server" }),
 	records: observability.notifyRecords,
+	webhookOwned: (objective) => substrate.dataplane?.runs("operations") === true && maintenanceHolds(objective, new Date()),
 });
 if (notifier.start()) {
 	process.stdout.write(`[substrate] slo notifier: every ${config.sloNotify.intervalS} s, sustain ${config.sloNotify.sustainS} s, webhook ${config.sloNotify.webhookUrl === null ? "off" : "on"}\n`);
@@ -126,6 +168,15 @@ const migration = await substrate.migrate();
 for (const problem of migration.errors) {
 	process.stderr.write(`[substrate] degraded — ${problem}\n`);
 }
+// CF-IDENTITY-15 and 16: the runtime redaction rules and the sink that takes late audit records.
+{
+	const identity = identityContext(substrate.dataplane);
+	if (identity !== null) {
+		IDENTITY.gaps.sink = identityAuditSink(observability.audit);
+		setExtraRedaction((text) => IDENTITY.rules.apply(text));
+		await IDENTITY.rules.refresh(identity);
+	}
+}
 // v1.7 phase 66: with SUBSTRATE_DOCS_TELEMETRY=on, one bounded retention pass now and one an hour (the migration above made the table). Off: nothing runs.
 substrate.startRetrievalSweep();
 
@@ -133,9 +184,12 @@ substrate.startRetrievalSweep();
 // Off, with nothing read, unless SUBSTRATE_PLANNING_STEERING and the audit table opt-in are both on; a failed read is
 // reported and the inbox starts empty, so it never refuses boot.
 await substrate.startSteering();
+// v1.20 HC-23: after the inbox is restored, so a replayed message finds the notice it already queued. Off unless SUBSTRATE_DELTA_WATCH=on.
+substrate.startRoomWatch();
 
 // v1.17 phase 112: the NATS plane and the outbox relay, only when SUBSTRATE_NATS is not off. Off never calls the seam, so nothing dials.
 await substrate.startExtraPlanes(config.extraPlanes, config.analytics);
+substrate.startCloudPlanes();
 substrate.startCognitionLoops();
 substrate.startAnomalyLoop();
 substrate.startCanaryGolden();
@@ -182,10 +236,47 @@ if (substrate.startLedgerDivergenceSweep()) {
 }
 // phase-115m:end
 
+// FR-15b: the consumer lag monitor. A no-op unless SUBSTRATE_CONSUMER_LAG_ALERT is on.
+if (substrate.startConsumerLagSweep()) {
+	process.stdout.write("[substrate] consumer lag alert: on\n");
+}
+
+// FR-27: the Hindsight consolidation watch. A no-op unless SUBSTRATE_CONSOLIDATION_WATCH is on.
+if (substrate.startConsolidationWatch()) {
+	process.stdout.write("[substrate] consolidation watch: on\n");
+}
+
+// ADR 0033: the data plane features' sweeps. A no-op unless SUBSTRATE_DATAPLANE is on.
+if (substrate.startDataplane()) {
+	process.stdout.write("[substrate] data plane: on\n");
+}
+
 // Phase 78 (cross-layer): scheduler for reconcile wired via cross-layer-reconcile-run.ts + infra/vps
 // staged unit+timer (op gate: cp + enable --now). memory.forget pair complete. Repair via CLI noted
 // with op gate. (In-process like this one for frequent; daily external as designed.)
 process.stdout.write(`[substrate] cross-layer reconcile: daily via external run (infra staged, op gate)\n`);
+// Identity Fabric middleware (fabric-auth.ts): engaged only when a
+// SUBSTRATE_FABRIC_MODE_<SURFACE> is set. The Biscuit verifier loads
+// here — a load failure refuses the boot, because an engaged fabric
+// branch that cannot verify must not half-exist. The view cache then
+// refreshes against fabricd in the background; a failed first refresh
+// is not fatal (shadow/dual degrade to legacy, enforce fails closed
+// per request) but it is said out loud.
+if (anyFabricModeOn(config.fabric)) {
+	await loadBiscuitModule();
+	const cache = fabricViewCache(config.fabric);
+	if (cache) {
+		const loaded = await cache.refresh();
+		cache.start();
+		process.stdout.write(
+			`[substrate] identity fabric: modes engaged (${Object.entries(config.fabric.modes)
+				.filter(([, m]) => m && m !== "off")
+				.map(([surface, m]) => `${surface}=${m}`)
+				.join(", ")}), view ${loaded ? "loaded" : "UNAVAILABLE — refreshing in background"}\n`,
+		);
+	}
+}
+
 const server = createHttpServer(substrate, config, observability);
 // uplift-4 S3: the systemd watchdog. A no-op unless SUBSTRATE_WATCHDOG=1 and
 // systemd gave this process a NOTIFY_SOCKET (Type=notify); `start()` below is
@@ -232,7 +323,8 @@ server.listen(config.port, config.host, () => {
 		fetchImpl: gatedFetch(substrate.planes.gate("hindsight"), fetch, hindsightOp),
 		emit: (event) => substrate.emit(event),
 	});
-	if (mentalModelRefresh.start()) process.stdout.write(`[substrate] mental-model refresh: ${config.mentalModels.models.length} model(s), every 7 days\n`);
+	// CF-PLANES-12 refreshes the mental models while the planes surface runs and the index holds its records.
+	if ((!substrate.dataplane?.runs("planes") || substrate.index === null) && mentalModelRefresh.start()) process.stdout.write(`[substrate] mental-model refresh: ${config.mentalModels.models.length} model(s), every 7 days\n`);
 	// phase-113c:begin
 	memoryMaintenance = substrate.memoryMaintenanceJob();
 	if (memoryMaintenance?.start()) {
@@ -250,8 +342,13 @@ const SHUTDOWN_EVENT_MS = 5_000;
 /** How long in-flight planning transition records may take before shutdown stops waiting for them. */
 const SHUTDOWN_TRANSITION_MS = 5000;
 
+let shuttingDown = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
 	process.on(signal, () => {
+		// A repeated signal must not start a second drain: `close` on a closing server calls back at once, and that
+		// drain's exit would cut the first one off.
+		if (shuttingDown) return;
+		shuttingDown = true;
 		notifier.stop();
 		metricsHistory.stop();
 		// Before the flush below: no new lag pass starts once shutdown began.
@@ -261,6 +358,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		// phase-115m:begin
 		void substrate.stopLedgerDivergenceSweep().catch(() => process.stderr.write("[substrate] ledger divergence sweep: the Timescale ledger did not close\n"));
 		// phase-115m:end
+		// The timer is cleared now; a pass in flight (a read or an enqueue) is awaited inside the bound below.
+		const consumerLagStopped = substrate.stopConsumerLagSweep();
+		const dataplaneStopped = substrate.stopDataplane();
 		// The weekly refresh timer is cleared with the others; a pass in flight is awaited in the bound below.
 		mentalModelRefresh?.stop();
 		// phase-113c:begin
@@ -274,6 +374,8 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		const recallStopped = substrate.stopRecall();
 		// Phase 47: the cache preloader's timer is cleared with them; a tick in flight finishes on its own.
 		substrate.stopPreload();
+		void substrate.stopRoomWatch();
+		void substrate.stopContinuum().catch(() => process.stderr.write("[substrate] continuum: queued records were not all written\n"));
 		// Phase 52: the planning observer's timer is cleared now; a scan in flight is awaited inside the bound below.
 		const planningStopped = substrate.stopPlanning();
 		// Phase 58: the steering expiry timer is cleared with them; a pass in flight is awaited inside the same bound.
@@ -314,6 +416,8 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 					recallStopped,
 					planningStopped,
 					steeringStopped,
+					consumerLagStopped,
+					dataplaneStopped,
 					substrate.stopFabricDataplane(),
 				]),
 				Bun.sleep(SHUTDOWN_FLUSH_MS),

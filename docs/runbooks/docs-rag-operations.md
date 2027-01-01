@@ -28,7 +28,7 @@ The release applies its migrations at boot. The corpus manifest is migration ste
 
 ## 2. Turn the corpus on
 
-The corpus needs the LightRAG docs backend (`LIGHTRAG_URL` set, or `SUBSTRATE_DOCS_BACKEND=lightrag`) and the Postgres index. Add one line to `/etc/substrate/substrate.env`, then restart:
+The corpus needs a configured docs backend (LightRAG with `LIGHTRAG_URL`, or the document index with `TEI_URL`) and the Postgres index. Add one line to `/etc/substrate/substrate.env`, then restart:
 
 ```sh
 SUBSTRATE_CORPUS=on
@@ -41,7 +41,7 @@ systemctl restart substrate-mcp.service
 substrate corpus status                        # exit 0; "corpus: 0 rows, 0 active" and "last ingest: never" on a first run
 ```
 
-`503 corpus.disabled` means the flag did not reach the server. `503 corpus.backend-unavailable` means the docs backend is not a configured LightRAG, and `503 corpus.index-unavailable` that there is no index or it did not answer; fix those before going on. `fabric_status` now shows the `corpus` row as `ok` with every reading `null` (nothing has been measured yet, which is not a breach).
+`503 corpus.disabled` means the flag did not reach the server. `503 corpus.backend-unavailable` means the docs backend (document index or LightRAG) is not configured, and `503 corpus.index-unavailable` that there is no index or it did not answer; fix those before going on. `fabric_status` now shows the `corpus` row as `ok` with every reading `null` (nothing has been measured yet, which is not a breach).
 
 **Rollback.** Remove the line (or set `SUBSTRATE_CORPUS=off`) and restart. The routes and tools answer `503 corpus.disabled`, nothing reaches the plane, and the manifest and every document already on the plane stay as they were. The `corpus` row is `unconfigured` again.
 
@@ -117,7 +117,7 @@ systemctl enable --now substrate-docs-canary.timer
 
 ## 6. Turn the re-rank on
 
-**This step waits for the re-rank implementation.** Nothing in this checkout reads `SUBSTRATE_DOCS_RERANK` or `SUBSTRATE_DOCS_TELEMETRY` (`grep -rn SUBSTRATE_DOCS_RERANK packages scripts` finds no reader), so setting them changes no behaviour, and a `corpus eval` run afterwards would pass for reasons that have nothing to do with the re-rank. Do not follow the steps below, and do not record a value for it as a promotion, until that grep finds a reader in `packages/mcp-server/src`; the same way step 5 waits for the sync units.
+**The re-rank is implemented** (v1.7 phase 66; corrected 2026-12-28 — this step previously waited for an implementation that has since landed). `SUBSTRATE_DOCS_RERANK` is read in `packages/mcp-server/src/config.ts` and the behaviour is specified in `docs/data-planes.md`, so the promotion steps below apply as written.
 
 The re-rank (phase 66) is meant to prefer the current document to the one it replaced, using the authority scores, with three modes: `SUBSTRATE_DOCS_RERANK=off` (the default), `shadow` (records what it would have changed and changes nothing) and `on`. Once it exists, promote it the way [`flag-promotion.md`](flag-promotion.md) says to promote any flag, with the corpus numbers as the evidence:
 
@@ -125,9 +125,9 @@ The re-rank (phase 66) is meant to prefer the current document to the one it rep
 2. Set `SUBSTRATE_DOCS_RERANK=shadow`, restart, and let it run for the days you choose. Read what it would have changed in the retrieval telemetry (`SUBSTRATE_DOCS_TELEMETRY=on`).
 3. Change `shadow` to `on`, restart.
 
-**Check.** Not available until the re-rank is implemented (see the notice above): with no reader of the flag, a `corpus eval` that passes proves nothing about the re-rank. Offline, `bun scripts/docs-eval.ts` guards the order of its hook, on the lexical run and through the server's search code.
+**Check.** With `shadow` set, the retrieval telemetry rows carry the re-rank note (what would have moved) while answers stay unchanged; with `on`, answers carry `rerank: { applied: true, moved: n }`. Offline, `bun scripts/docs-eval.ts` guards the order of its hook, on the lexical run and through the server's search code.
 
-**Rollback.** Set the value back to `shadow` or `off` and restart (once the re-rank exists). The re-rank acts at query time and writes nothing to the manifest or the plane, so nothing is left to undo.
+**Rollback.** Set the value back to `shadow` or `off` and restart. The re-rank acts at query time and writes nothing to the manifest or the plane, so nothing is left to undo.
 
 ## 7. Read the objectives
 
@@ -150,7 +150,7 @@ The row's `detail` has `freshnessS`, `recall5` and `ingestDocsPerS`, each `{ rea
 | `docs canary regression: …` warning event | A fixture question stopped finding its page. | [`../docs-search-ingest.md`](../docs-search-ingest.md). |
 | `docs.freshness` warning event | An accepted merge trigger has no recorded ingest after `SUBSTRATE_DOCS_TRIGGER_LAG_MIN`. | [`../observability.md`](../observability.md). |
 | `corpus eval` exit 1 with `question(s) failed` or `degraded` | The server could not answer: an outage, not a retrieval miss. The scores printed cover only the answered questions. | Fix the plane first (`fabric_status`), then run it again. |
-| `503 corpus.backend-unavailable` | The docs backend is not a configured LightRAG. | Set `LIGHTRAG_URL` or `SUBSTRATE_DOCS_BACKEND=lightrag` and restart. |
+| `503 corpus.backend-unavailable` | No docs backend is configured. | Set `TEI_URL` and `SUBSTRATE_PG_URL` (document index), or `LIGHTRAG_URL` (LightRAG), and restart. |
 
 ## 9. CI and the baseline
 

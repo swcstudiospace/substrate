@@ -1,0 +1,1 @@
+{"l1_chain_id":31337,"max_sequencer_drift":86400,"seq_window_size":604800,"channel_timeout":1800,"l1_system_config_address":"0x1111111111111111111111111111111111111111","derive_delay_l1_block_num":1,"max_frame_size":2000000,"channel_size":30000000,"block_time":0,"shred_version":0,"genesis_hash":""}

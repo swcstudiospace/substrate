@@ -24,6 +24,7 @@ export {
 	LATENCY_BUCKETS_MS,
 	MAX_ATTRIBUTE_LENGTH,
 	MAX_IDENTIFIER_ATTRIBUTE_LENGTH,
+	type LabelGuard,
 	MetricRegistry,
 	OVERFLOW,
 	VOLATILE_ATTRIBUTES,
@@ -54,10 +55,26 @@ export {
 	formatTraceparent,
 	newSpanId,
 	newTraceId,
+	currentSpanContext,
 	parseTraceparent,
+	runInSpanScope,
+	setScopeSpan,
 	shouldSample,
 	withSpan,
 } from "./trace.ts";
+
+export {
+	type PlaneCallSample,
+	type PlaneGaugeReading,
+	FABRIC_DLQ_DEPTH_METRIC,
+	FABRIC_OUTBOX_DEPTH_METRIC,
+	PLANE_BREAKER_METRIC,
+	PLANE_SYNC_LAG_METRIC,
+	TELEMETRY_PLANES,
+	installPlaneGauges,
+	opClass,
+	recordPlaneSpan,
+} from "./plane-telemetry.ts";
 
 export {
 	type ExportResult,
@@ -83,6 +100,8 @@ export {
 	type EventRefusalReason,
 	type EventReplayResult,
 	type MemoryExpiredMode,
+	type ReceiptResult,
+	RECEIPT_RESULTS,
 	type PlaneErrorReason,
 	type Usage,
 	ADMISSION_CLASSES,
@@ -201,6 +220,11 @@ export {
 	PLANE_BUCKET_MS,
 	PLANE_WINDOW_MS,
 	PlaneWindow,
+	CountWindow,
+	ratioSloWindow,
+	sampleRatioSlos,
+	SLO_BUCKET_MS,
+	SLO_WINDOW_MAX_BUCKETS,
 	breaches,
 	briefBySurfaceObjectives,
 	evaluateAdmissionSlo,
@@ -221,6 +245,16 @@ export {
 	sharedPlaneWindow,
 	sloCatalogue,
 } from "./slo.ts";
+
+export {
+	type BurnState,
+	CONSISTENCY_MIN_SAMPLES,
+	CONSISTENCY_OBJECTIVES,
+	type ConsistencyCounts,
+	type ConsistencyObjective,
+	type ConsistencySloResult,
+	evaluateConsistencySlos,
+} from "./consistency-slo.ts";
 
 export {
 	type BurnEvalOptions,
@@ -245,6 +279,8 @@ export {
 } from "./burn.ts";
 
 export {
+	type BurnCalls,
+	type PlaneBurn,
 	type ErrorBurnCounts,
 	type ErrorBurnOptions,
 	type ErrorBurnResult,

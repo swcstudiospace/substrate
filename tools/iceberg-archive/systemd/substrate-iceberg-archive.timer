@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly Iceberg receipts archive run (Resource Uplift W5)
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=substrate-iceberg-archive.service
+
+[Install]
+WantedBy=timers.target

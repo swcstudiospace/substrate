@@ -56,6 +56,9 @@ describe("buildFabricCompliance", () => {
 		const direct = check(healthyFacts({ databend: { endpointClass: "direct", version: "v", database: "substrate_warehouse", latencyMs: 1 } }), "databend-endpoint-private");
 		expect(direct.status).toBe("FAIL");
 		expect(direct.evidence).not.toContain("http");
+		const hosted = check(healthyFacts({ databend: { endpointClass: "cloud-tls", version: "v", database: "substrate_warehouse", latencyMs: 1 } }), "databend-endpoint-private");
+		expect(hosted.status).toBe("FAIL");
+		expect(hosted.evidence).not.toContain("http");
 		expect(check(healthyFacts(), "databend-endpoint-private")).toMatchObject({ status: "PASS", evidence: "databend endpoint is loopback" });
 		const proxied = healthyFacts({ databend: { endpointClass: "proxy", version: null, database: "substrate_warehouse", latencyMs: null } });
 		expect(check(proxied, "databend-endpoint-private").status).toBe("PASS");

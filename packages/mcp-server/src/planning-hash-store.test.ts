@@ -254,6 +254,31 @@ describe("the planning refresh's STATE reflect flush", () => {
 		expect(calls.some((call) => call.includes("/documents/upload") || call.includes("/documents/text"))).toBe(true);
 	});
 
+	test("a STATE.md reflection refused by a busy pipeline is sent again by the next pass", async () => {
+		const sleep = spyOn(Bun, "sleep").mockImplementation(async () => {});
+		try {
+			const store = memoryPlanningHashStore();
+			const env = { ...ON, SUBSTRATE_DOCS_STATE_FILE: docsState() };
+			const busy = planeFetch(
+				{
+					"/documents/upload": () => Response.json({ detail: "pipeline busy" }, { status: 409 }),
+					"/documents/text": () => Response.json({ detail: "pipeline busy" }, { status: 409 }),
+					"/documents/paginated": () => Response.json({ documents: [], pagination: { total_pages: 0, total_count: 0 } }),
+				},
+				[],
+			);
+			await server(env, store, [], [], busy).refresh();
+
+			const next = server(env, store, [], [], okPlane([]));
+			await next.refresh();
+			expect(next.batches.flat()).toEqual([STATE]);
+			const saved = JSON.parse(readFileSync(ingestState(), "utf8")) as Record<string, unknown>;
+			expect(saved.last_attempt).toMatchObject({ ok: true });
+		} finally {
+			sleep.mockRestore();
+		}
+	});
+
 	test("a failing plane keeps the pass green: hashes persist and the attempt is stamped", async () => {
 		const store = memoryPlanningHashStore();
 		const calls: string[] = [];
@@ -304,6 +329,30 @@ describe("the planning refresh pacing", () => {
 		const next = server(ON, store);
 		await next.refresh();
 		expect(next.batches.flat().sort()).toEqual(defined(run.batches[0], "the failed first batch").slice().sort());
+	});
+});
+
+describe("pages the ingest gates refuse", () => {
+	// Built at run time so no secret-shaped string sits in the repository.
+	const leaked = `paste ${["sk", "proj", "abcdefghij1234567890"].join("-")} here`;
+
+	test("they are never sent, so the pages behind them are ingested, and a fixed one goes out on the next pass", async () => {
+		for (let i = 0; i < 200; i++) writeFileSync(join(dir, ".planning", `a-${String(i).padStart(3, "0")}.md`), `# Refused ${i}\n\n${leaked}\n`);
+		writeFileSync(join(dir, ".planning", "z-last.md"), "# Last\n\nBehind every refused page.\n");
+		const store = memoryPlanningHashStore();
+		const run = server(ON, store);
+		await run.refresh();
+		expect(run.batches.flat().sort()).toEqual([ROADMAP, STATE, ".planning/z-last.md"].sort());
+
+		run.batches.length = 0;
+		run.events.length = 0;
+		await run.refresh();
+		expect(run.batches).toEqual([]);
+		expect(run.events).toEqual([]);
+
+		writeFileSync(join(dir, ".planning", "a-000.md"), "# Refused 0\n\nThe key is gone.\n");
+		await run.refresh();
+		expect(run.batches.flat()).toEqual([".planning/a-000.md"]);
 	});
 });
 

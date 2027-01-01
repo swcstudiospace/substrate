@@ -11,15 +11,16 @@
  *
  * Pure: the switch, the envelope body and the integrity check test without a service.
  */
+import { envFlag } from "./env-flag.ts";
 import { eventHash } from "./event.ts";
 import type { SubstrateEvent } from "./types.ts";
 
 export const ATTEST_MAX_IDS = 50;
 export const ATTESTATION_TYPE = "event-attestation";
 
-/** `SUBSTRATE_EVENT_SIGN`: off unless exactly `on`. */
+/** `SUBSTRATE_EVENT_SIGN`: off unless 1, true, yes or on. */
 export function eventSignFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 export interface Attestation {

@@ -10,10 +10,11 @@
  *   - `probe` answers whether a topic is known, not how many records it has;
  *   - `attention` lists commitments and watches, not observations;
  *   - `revise` and `forget` act on an assertion id and mutate memory;
- *   - `executeKip` is the raw escape hatch; the repo's own reads use `FIND ... WHERE { ?c CONCEPT {type} }` only, and no
+ *   - `exactRead` (off by default) takes an element id, which an observer does not have for its own records;
+ *   - `executeKip` is the raw escape hatch; the repo's own reads use `FIND ... WHERE { ?c CONCEPT {type} }` and by element id, and no
  *     exact read by client key is in use.
  * So no count is read back, and the brief shows no playbook line. The tally is blocked by the Nexus port until it offers an
- * exact read.
+ * exact read by key or filter.
  *
  * Open item: `failed` and `blocked` lane outcomes are not mapped. NodeState has no failed or blocked value in this tree
  * (backlog, unstarted, started, started_review, completed, canceled, duplicate), so the completion hook observes only `done`.

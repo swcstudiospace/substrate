@@ -32,10 +32,12 @@
  * Anything else refuses. All SSH uses BatchMode + no-password flags.
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { archiveIndex, snapshotName, verifyIndexArchive } from "../packages/mcp-server/src/index-archive.ts";
 import { IndexStore } from "../packages/mcp-server/src/index-store.ts";
+import { linkPlane, type Plane } from "../packages/cli/src/operations-host.ts";
+import { envFlag } from "../packages/mcp-server/src/env-flag.ts";
 
 /** Backup destination. Owner-named; the owner corrects the path if wrong. */
 export const OFFBOX_USER = "root";
@@ -234,12 +236,14 @@ export interface NightlyResult {
 	readonly blob: string;
 	readonly sha256: string;
 	readonly pruned: string[];
+	readonly sizeBytes: number;
+	readonly tables: { table: string; rows: number }[];
 }
 
 function defaultSpawn(argv: string[]): { exitCode: number; stdout: string; stderr: string } {
 	const out = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe" });
 	return {
-		exitCode: out.exitCode,
+		exitCode: out.exitCode ?? -1,
 		stdout: out.stdout.toString(),
 		stderr: out.stderr.toString(),
 	};
@@ -267,6 +271,8 @@ export async function runNightly(options: NightlyOptions): Promise<NightlyResult
 	if (tar.exitCode !== 0) throw new Error(`tar failed: ${tar.stderr.trim().slice(0, 200)}`);
 	const encPath = sealFile(tarPath, options.key);
 	const sha = sha256File(encPath);
+	const sizeBytes = statSync(encPath).size;
+	const tables = Object.entries(manifest.tables).map(([table, { rows }]) => ({ table, rows }));
 	const blob = blobName(manifest.snapshot);
 
 	remoteRun(spawn, `mkdir -p '${OFFBOX_REMOTE_DIR}' && chmod 700 '${OFFBOX_REMOTE_DIR}'`);
@@ -281,7 +287,21 @@ export async function runNightly(options: NightlyOptions): Promise<NightlyResult
 		remoteRun(spawn, `rm -f '${OFFBOX_REMOTE_DIR}/${victim}'`);
 	}
 	rmSync(workDir, { recursive: true, force: true });
-	return { snapshot: manifest.snapshot, blob, sha256: sha, pruned: plan.deleteOldestFirst };
+	return { snapshot: manifest.snapshot, blob, sha256: sha, pruned: plan.deleteOldestFirst, sizeBytes, tables };
+}
+
+/** CF-OPERATIONS-12: the new generation, then what the backup host now holds, by digest. Only with the data plane on. */
+export async function reportGeneration(result: NightlyResult, env: Record<string, string | undefined> = process.env, spawn: NonNullable<NightlyOptions["spawn"]> = defaultSpawn, plane: Plane = linkPlane(env)): Promise<void> {
+	if (!envFlag(env.SUBSTRATE_DATAPLANE)) return;
+	const { blob, sha256, sizeBytes, tables, pruned } = result;
+	await plane.act("CF-OPERATIONS-12", "create", null, { remoteHost: OFFBOX_HOST, blob, sha256, sizeBytes, tables, snapshotTakenAt: new Date(blobTime(blob)).toISOString() });
+	const entries = remoteRun(spawn, `cd '${OFFBOX_REMOTE_DIR}' && sha256sum -- *`)
+		.split("\n")
+		.flatMap((line) => {
+			const [digest, name] = line.trim().split(/\s+/);
+			return digest === undefined || name === undefined || Number.isNaN(blobTime(name)) ? [] : [{ blob: name, sha256: digest }];
+		});
+	await plane.report("operations.backup.listing", { remoteHost: OFFBOX_HOST, entries: entries.slice(-500), pruned: pruned.slice(-500) });
 }
 
 /** Staged systemd service (text only — the owner installs it; see runbook). */
@@ -353,6 +373,8 @@ if (import.meta.main) {
 		try {
 			const result = await runNightly({ source: store, workParentDir: "/var/lib/substrate", key });
 			console.log(`backed up ${result.blob} sha256=${result.sha256} pruned=${result.pruned.length}`);
+			// The backup stands whether or not it could be reported.
+			await reportGeneration(result).catch((cause: unknown) => console.error(`the backup was not reported: ${cause instanceof Error ? cause.message : String(cause)}`));
 		} finally {
 			await store.close().catch(() => undefined);
 		}

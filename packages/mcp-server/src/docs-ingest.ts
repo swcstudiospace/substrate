@@ -66,6 +66,9 @@ import {
 import type { FetchLike } from "./planes/docs-wire.ts";
 import { documentName } from "./planes/lightrag.ts";
 import { planningPageKey } from "./planning-hash-store.ts";
+import { planningScrapeStateForOutcome } from "./docs-planning-pages.ts";
+import { ingestIntoDocIndex, namedDataset } from "./docs-index/ingest.ts";
+import type { DocsIndex } from "./docs-index/index.ts";
 import { REDACTION_RULES, redact, redactSkillContent } from "./redact.ts";
 import { SKILL_NAME_RE } from "./skills/propose.ts";
 import type { EventInput, PlanningGraphHint, PlanningGraphRelation, Surface } from "./types.ts";
@@ -401,6 +404,8 @@ export function planningHintFromJson(value: unknown): PlanningGraphHint | undefi
 	return { phase: value.phase, entities: [...value.entities], relations };
 }
 
+export * from "./docs-planning-pages.ts";
+
 export interface IngestInput {
 	dataset: string;
 	commit?: string;
@@ -520,6 +525,8 @@ export interface IngestDeps {
 	backend?: DocsBackend;
 	/** LightRAG reach; presence selects the LightRAG path when `backend` is unset. */
 	lightragConfig?: LightragConfig | null;
+	/** The document index (ADR 0029), used when `backend` is `index`. */
+	documentIndex?: DocsIndex;
 	/** The LightRAG dataset list reader; the lightrag list (via `config`) when omitted. */
 	lightragDatasets?: LightragDatasetList;
 	/** Fetch the LightRAG calls go out on; `fetchImpl` when omitted. */
@@ -739,6 +746,15 @@ function checkIngestPage(
 	return { ok: true, sourceUrl: page.source_url, body: stripped.body, size, stripped: stripped.stripped, sha: changeSha(stripped.body, hint) };
 }
 
+/**
+ * The reason the gates of an ingest call would refuse this one page, or undefined when it may be posted. The checks a
+ * posted page gets, with nothing emitted or uploaded; the per-call size is the call's own check.
+ */
+export function ingestPageRefusal(page: IngestPage, roots: readonly string[] = DEFAULT_INGEST_ROOTS): string | undefined {
+	const verdict = checkIngestPage(page, roots, undefined, 0, hintFor(page, undefined));
+	return verdict.ok ? undefined : verdict.reason;
+}
+
 /** How long a call waits behind another ingest of its dataset before it is refused `dataset-lock-timeout`. */
 const DATASET_INGEST_LOCK_WAIT_MS = 180_000;
 
@@ -848,13 +864,16 @@ export async function ingestDocs(deps: IngestDeps, input: IngestInput): Promise<
 	const roots = deps.roots ?? DEFAULT_INGEST_ROOTS;
 	if (deps.surface === null) return refused(deps, sessionId, "unauthenticated");
 	if (deps.vmGuest === true) return refused(deps, sessionId, "vm-guest");
-	if (deps.lightragConfig == null) return refused(deps, sessionId, "lightrag-not-configured");
+	const index = deps.backend === "index" ? deps.documentIndex : undefined;
+	if (deps.backend === "index" && index === undefined) return refused(deps, sessionId, "doc-index-not-configured");
+	if (index === undefined && deps.lightragConfig == null) return refused(deps, sessionId, "lightrag-not-configured");
 	if (input.pages.length === 0) return refused(deps, sessionId, "no-pages");
 	const prepared: PreparedPage[] = [];
 	let total = 0;
 	let strippedImages = 0;
 	for (const page of input.pages) {
-		const verdict = checkIngestPage(page, roots, input.commit, total, hintFor(page, input.graphHints));
+		// The document index keeps no planning graph, so a hint never changes a page's hash there.
+		const verdict = checkIngestPage(page, roots, input.commit, total, index === undefined ? hintFor(page, input.graphHints) : undefined);
 		if (verdict.ok) {
 			total += verdict.size;
 			strippedImages += verdict.stripped;
@@ -865,7 +884,17 @@ export async function ingestDocs(deps: IngestDeps, input: IngestInput): Promise<
 	}
 	const seen = deps.seen ?? new Map<string, IngestRecord>();
 	const locks = deps.locks ?? new Map<string, { task: Promise<PageSettlement>; sha: string }>();
-	return underDatasetLock(deps, input.dataset, sessionId, () => ingestDocsLightrag(deps, input, sessionId, { roots, seen, locks, prepared, strippedImages }));
+	if (index === undefined) return underDatasetLock(deps, input.dataset, sessionId, () => ingestDocsLightrag(deps, input, sessionId, { roots, seen, locks, prepared, strippedImages }));
+	// Locked on the normalized name, so `name` and `owner/name` cannot both read one version and both write the next.
+	return underDatasetLock(deps, namedDataset(input.dataset) ?? input.dataset, sessionId, () =>
+		ingestIntoDocIndex(deps, index, input, sessionId, {
+			prepared,
+			strippedImages,
+			seen,
+			refuse: (reason, extra) => refused(deps, sessionId, reason, extra),
+			conflict: (keyOf, savedOf) => firstVersionConflict(prepared, keyOf, savedOf),
+		}),
+	);
 }
 
 /**
@@ -1078,98 +1107,6 @@ export async function saveIngestRecords(
 	const tmp = `${file}.${process.pid}.tmp`;
 	await writeFile(tmp, `${JSON.stringify(state)}\n`, "utf8");
 	await rename(tmp, file);
-}
-
-/**
- * A `.planning/` page read from one planning checkout. It carries the checkout's key (`planningSessionId`); its hash state
- * and its LightRAG document are held under `<checkout>:<path>` (`planningPageKey`).
- */
-export type PlanningPage = IngestPage & { checkout: string };
-
-/** Upper bound on pages hashed per poll tick; extra pages are ignored, never fetched. */
-const PLANNING_HASH_MAX_PAGES = 200;
-
-/**
- * The stable hash of one poll tick: the sorted `key + sha` pairs, so reorderings do not read as changes and one edited page
- * does. Capped to `maxPages` pairs so a runaway checkout cannot grow the digest input.
- */
-export function planningContentHash(pages: readonly PlanningPage[], maxPages: number = PLANNING_HASH_MAX_PAGES): string {
-	const pairs = pages
-		.map((page) => `${planningPageKey(page.checkout, page.path)}\n${sha256(page.body)}`)
-		.sort()
-		.slice(0, Math.max(1, maxPages));
-	return sha256(pairs.join("\n"));
-}
-
-/**
- * Roots a planning scrape sweeps. The whole `.planning/` tree — phase
- * plans ride the same refresh as the project brief — narrowed from the
- * ingest roots so a planning poll never reads `docs/` or `README.md`.
- */
-export const PLANNING_SCAN_ROOTS: readonly string[] = [".planning/"];
-
-/**
- * Sanitize one planning page for the vector insert: remote images are
- * stripped (local image paths stay for the gates) and surrounding
- * whitespace is trimmed so trailing-newline churn does not read as a
- * content change. Pure — the gate refusals in `ingestDocs` still apply
- * to the sanitized body before anything uploads.
- */
-export function sanitizePlanningBody(body: string): { body: string; stripped: number } {
-	const stripped = stripRemoteImages(body);
-	return { body: stripped.body.trim(), stripped: stripped.stripped };
-}
-
-/**
- * The per-page content hash the incremental update keys on: the sha of
- * the sanitized body, so the trigger and the ingest skip agree on what
- * "unchanged" means.
- */
-export function planningPageSha(page: Pick<IngestPage, "body">): string {
-	return sha256(sanitizePlanningBody(page.body).body);
-}
-
-/**
- * The pages that moved since the last indexed per-page hashes, keyed by {@link planningPageKey}. `previous === null` is the
- * first poll (every page not yet indexed triggers); otherwise only new or changed pages trigger, so an unchanged poll indexes
- * nothing. Pure — the caller owns the sleep between polls and persists the returned `hash`.
- */
-export interface PlanningIngestTrigger {
-	triggered: boolean;
-	/** The roots this decision covers (`PLANNING_SCAN_ROOTS` unless overridden). */
-	roots: readonly string[];
-	/** Repo paths of the new or changed pages, sorted. A path two checkouts share appears once for each that moved. */
-	paths: string[];
-	/** The hash-state keys (`planningPageKey`) of those pages, sorted: what selects the pages to ingest. */
-	keys: string[];
-	/** `planning-initial`, `planning-changed:<n>` or `planning-unchanged`. */
-	reason: string;
-	/** The tick hash the next poll compares against. */
-	hash: string;
-}
-
-export function planningIngestTrigger(
-	pages: readonly PlanningPage[],
-	previous: ReadonlyMap<string, string> | null,
-	roots: readonly string[] = PLANNING_SCAN_ROOTS,
-): PlanningIngestTrigger {
-	const hash = planningContentHash(pages);
-	const moved = previous === null ? pages : pages.filter((page) => previous.get(planningPageKey(page.checkout, page.path)) !== planningPageSha(page));
-	const paths = moved.map((page) => page.path).sort();
-	const keys = moved.map((page) => planningPageKey(page.checkout, page.path)).sort();
-	if (previous === null) return { triggered: keys.length > 0, roots, paths, keys, reason: "planning-initial", hash };
-	if (keys.length === 0) return { triggered: false, roots, paths, keys, reason: "planning-unchanged", hash };
-	return { triggered: true, roots, paths, keys, reason: `planning-changed:${keys.length}`, hash };
-}
-
-/**
- * Settle one LightRAG ingest's scrape state from its counts: nothing attempted or nothing failed is `SUCCESS` (an unchanged
- * incremental tick is not a failure), some failures is `PARTIAL`, total failure is `ERROR`.
- */
-export function planningScrapeStateForOutcome(total: number, failed: number): "SUCCESS" | "PARTIAL" | "ERROR" {
-	if (total === 0 || failed === 0) return "SUCCESS";
-	if (failed < total) return "PARTIAL";
-	return "ERROR";
 }
 
 /**

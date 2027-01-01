@@ -1,0 +1,14 @@
+[Unit]
+Description=Check every 15 minutes whether origin/main moved and ingest it into OpenWiki (substrate-openwiki-ingest.service; staged, opt-in)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+
+[Timer]
+# Staged, not installed: copying this file, the environment file and `systemctl enable --now` are operator steps
+# (docs/openwiki.md). A run with nothing new is one git fetch and a status check against OpenWiki.
+# Offset from the quarter hour, where other timers fire. Until SUBSTRATE_OPENWIKI=on a tick only logs "off".
+OnCalendar=*:7/15
+Persistent=true
+Unit=substrate-openwiki-ingest.service
+
+[Install]
+WantedBy=timers.target

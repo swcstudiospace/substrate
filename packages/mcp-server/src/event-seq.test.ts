@@ -23,9 +23,10 @@ describe("withSeq and seqOf", () => {
 		expect(nextSeq(41)).toBe(42);
 	});
 
-	test("off unless exactly on", () => {
+	test("on for 1, true, yes or on; off for anything else", () => {
 		expect(eventSeqFromEnv(undefined)).toBe(false);
-		expect(eventSeqFromEnv("true")).toBe(false);
+		for (const on of ["1", "true", "yes"]) expect(eventSeqFromEnv(on)).toBe(true);
+		for (const off of ["onn", "enabled", "2", "", "off", "0"]) expect(eventSeqFromEnv(off)).toBe(false);
 		expect(eventSeqFromEnv(" ON ")).toBe(true);
 	});
 });

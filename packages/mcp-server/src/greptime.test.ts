@@ -10,8 +10,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { BreakerOpenError, CircuitBreaker, type PlaneGate, type PlaneSample } from "@substrate/observability";
 import { normalizeEvent } from "./event.ts";
 import {
-	AppendOnlyViolation,
-	assertAppendOnly,
 	chainTip,
 	COVERAGE_MAX_UNCOVERED,
 	DEFAULT_QUERY_LIMIT,
@@ -23,7 +21,6 @@ import {
 	GreptimeBreakerOpen,
 	METRIC_SAMPLES_TABLE,
 	MetricHistoryInputError,
-	GreptimeError,
 	GreptimeUnavailable,
 	HEALTH_TABLE,
 	IDEMPOTENCY_LOOKUP_LIMIT,
@@ -34,11 +31,14 @@ import {
 	MAX_QUERY_LIMIT,
 	MAX_RECENT_EVENTS,
 	queryLimit,
-	quote,
 	sqlOp,
 	ttlOf,
 } from "./greptime.ts";
-import { ConfigError, loadConfig, loadLedgerSettings, type GreptimeConfig } from "./config.ts";
+import { AppendOnlyViolation, assertAppendOnly, quote } from "./sql-literal.ts";
+import { GreptimeError } from "./greptime-errors.ts";
+import { loadConfig, type GreptimeConfig } from "./config.ts";
+import { ConfigError } from "./config-error.ts";
+import { loadLedgerSettings } from "./ledger-settings.ts";
 import { SURFACES, type EventInput, type SubstrateEvent } from "./types.ts";
 import { MAX_METRIC_BATCH, MAX_METRIC_POINTS, METRIC_SERIES, type MetricSampleRow } from "./metrics-history.ts";
 import { defined } from "./test-support.ts";
@@ -125,6 +125,40 @@ describe("quote", () => {
 	test("leaves a backslash alone where the server does not treat it as an escape", () => {
 		expect(quote("C:\\new", false)).toBe("'C:\\new'");
 		expect(quote("C:\\new", true)).toBe("'C:\\\\new'");
+	});
+});
+
+describe("anchors_evm rows", () => {
+	/**
+	 * GreptimeDB's row identity, read from the DDL the client sends: primary key tags plus the TIME INDEX, last write wins.
+	 */
+	function stubKeyedTable(): Map<string, string> {
+		const rows = new Map<string, string>();
+		let key: string[] = [];
+		stubFetch((sql) => {
+			const time = /"(\w+)" TIMESTAMP TIME INDEX/.exec(sql);
+			const tags = /PRIMARY KEY \(([^)]*)\)/.exec(sql);
+			if (sql.startsWith("CREATE TABLE") && time !== null && tags !== null) key = [time[1] ?? "", ...(tags[1] ?? "").replaceAll('"', "").split(", ")];
+			const insert = /^INSERT INTO "anchors_evm" \(([^)]*)\) VALUES \((.*)\)$/.exec(sql);
+			if (insert !== null) {
+				const columns = (insert[1] ?? "").replaceAll('"', "").split(", ");
+				const values = (insert[2] ?? "").split(", ");
+				rows.set(key.map((column) => values[columns.indexOf(column)]).join("|"), values[columns.indexOf("tx_hash")] ?? "");
+			}
+			return affected;
+		});
+		return rows;
+	}
+
+	test("two hours of one chain are two rows, and re-inserting an hour replaces its row", async () => {
+		const rows = stubKeyedTable();
+		const client = new GreptimeClient(config);
+		await client.ensureEvmAnchorsTable();
+		const row = { period_start: "2026-12-01T10:00:00.000Z", chain_id: 80002, memo: "m", tx_hash: "first", sender: "s", nonce: 1, from_block: 1, block_number: null, anchored_at: "2026-12-01T11:00:00.000Z" };
+		await client.insertEvmAnchor(row);
+		await client.insertEvmAnchor({ ...row, period_start: "2026-12-01T11:00:00.000Z", tx_hash: "second" });
+		await client.insertEvmAnchor({ ...row, tx_hash: "replaced" });
+		expect([...rows.values()]).toEqual(["'replaced'", "'second'"]);
 	});
 });
 
@@ -797,6 +831,50 @@ describe("probeDialect", () => {
 });
 
 describe("migrate", () => {
+	/** A realistic `SHOW CREATE TABLE` DDL for a ledger table, indexing only the listed columns. */
+	function liveIndexDdl(table: "agent_events" | "event_ingest", indexed: readonly string[] = []): string {
+		const column = (name: string, type: string) =>
+			`  "${name}" ${type}${indexed.includes(name) ? " INVERTED INDEX" : ""}`;
+		if (table === "agent_events") {
+			return [
+				`CREATE TABLE "agent_events" (`,
+				[
+					column("ts", "TIMESTAMP(3) NOT NULL TIME INDEX"),
+					column("id", "STRING NULL"),
+					column("surface", "STRING NULL"),
+					column("session_id", "STRING NULL"),
+					column("graph_id", "STRING NULL"),
+					column("kind", "STRING NULL"),
+				].join(",\n") + ",",
+				`  PRIMARY KEY ("surface", "graph_id", "kind")`,
+				`) ENGINE=mito WITH( append_mode = 'true' )`,
+			].join("\n");
+		}
+		return [
+			`CREATE TABLE "event_ingest" (`,
+			[
+				column("ingested_at", "TIMESTAMP(3) NOT NULL TIME INDEX"),
+				column("event_id", "STRING NULL"),
+				column("event_ts", "TIMESTAMP(3) NULL"),
+				column("graph_id", "STRING NULL"),
+			].join(",\n"),
+			`) ENGINE=mito WITH( append_mode = 'true' )`,
+		].join("\n");
+	}
+
+	/** A stub that answers `SHOW CREATE TABLE` with {@link liveIndexDdl}, indexed as named. */
+	function liveIndexes(indexed: { agent_events?: readonly string[]; event_ingest?: readonly string[] } = {}) {
+		return (statement: string): unknown => {
+			if (statement.includes("SHOW CREATE TABLE")) {
+				const table = /SHOW CREATE TABLE "([^"]+)"/.exec(statement)?.[1];
+				if (table === "agent_events" || table === "event_ingest") {
+					return records(["Table", "Create Table"], [[table, liveIndexDdl(table, indexed[table] ?? [])]]);
+				}
+			}
+			return defaultReply(statement);
+		};
+	}
+
 	test.each([
 		["unquoted, as Greptime prints it", "... WITH( append_mode = 'true' )"],
 		["quoted, as the DDL we send writes it", "... WITH ('append_mode' = 'true')"],
@@ -845,10 +923,14 @@ describe("migrate", () => {
 			statement.includes("SHOW CREATE TABLE") ? new Response("nope", { status: 500 }) : defaultReply(statement),
 		);
 		const { warnings } = await new GreptimeClient(config).migrate();
-		expect(warnings).toEqual([
+		expect(warnings).toHaveLength(4);
+		expect(warnings.slice(0, 2)).toEqual([
 			"could not confirm agent_events is in append_mode",
 			"could not confirm event_ingest is in append_mode",
 		]);
+		for (const table of ["agent_events", "event_ingest"]) {
+			expect(warnings.some((warning) => warning.includes(table) && warning.includes("inverted indexes"))).toBe(true);
+		}
 	});
 
 	test("warns at boot when the quoting dialect could not be determined", async () => {
@@ -878,6 +960,63 @@ describe("migrate", () => {
 		expect(sql[1]).toContain('CREATE TABLE IF NOT EXISTS "agent_events"');
 		expect(sql[1]).not.toContain("append_mode");
 		expect(warnings.some((warning) => warning.includes("created without append_mode"))).toBe(true);
+	});
+
+	test("creates agent_events and event_ingest with inverted indexes on their filter columns", async () => {
+		const { sql } = stubFetch(liveIndexes());
+		await new GreptimeClient(config).migrate();
+		const agent = sql.find((statement) => statement.startsWith('CREATE TABLE IF NOT EXISTS "agent_events"')) ?? "";
+		const ingest = sql.find((statement) => statement.startsWith('CREATE TABLE IF NOT EXISTS "event_ingest"')) ?? "";
+		for (const column of ["id", "session_id", "graph_id"]) {
+			expect(agent).toMatch(new RegExp(`"${column}"\\s+STRING INVERTED INDEX`));
+		}
+		expect(agent.match(/INVERTED INDEX/g)).toHaveLength(3);
+		for (const column of ["event_id", "graph_id"]) {
+			expect(ingest).toMatch(new RegExp(`"${column}"\\s+STRING INVERTED INDEX`));
+		}
+		expect(ingest.match(/INVERTED INDEX/g)).toHaveLength(2);
+	});
+
+	test("adds missing inverted indexes to live tables once per process", async () => {
+		const { sql } = stubFetch(liveIndexes());
+		const client = new GreptimeClient(config);
+		await client.migrate();
+		const alters = () => sql.filter((statement) => statement.includes("SET INVERTED INDEX"));
+		expect(alters()).toEqual([
+			`ALTER TABLE "agent_events" MODIFY COLUMN "id" SET INVERTED INDEX`,
+			`ALTER TABLE "agent_events" MODIFY COLUMN "session_id" SET INVERTED INDEX`,
+			`ALTER TABLE "agent_events" MODIFY COLUMN "graph_id" SET INVERTED INDEX`,
+			`ALTER TABLE "event_ingest" MODIFY COLUMN "event_id" SET INVERTED INDEX`,
+			`ALTER TABLE "event_ingest" MODIFY COLUMN "graph_id" SET INVERTED INDEX`,
+		]);
+		await client.migrate();
+		expect(alters()).toHaveLength(5);
+	});
+
+	test("does not ALTER a column whose live line already carries INVERTED INDEX", async () => {
+		const { sql } = stubFetch(liveIndexes({ agent_events: ["session_id"], event_ingest: ["graph_id"] }));
+		const { warnings } = await new GreptimeClient(config).migrate();
+		expect(warnings).toEqual([]);
+		expect(sql.filter((statement) => statement.includes("SET INVERTED INDEX"))).toEqual([
+			`ALTER TABLE "agent_events" MODIFY COLUMN "id" SET INVERTED INDEX`,
+			`ALTER TABLE "agent_events" MODIFY COLUMN "graph_id" SET INVERTED INDEX`,
+			`ALTER TABLE "event_ingest" MODIFY COLUMN "event_id" SET INVERTED INDEX`,
+		]);
+	});
+
+	test("a failed inverted-index ALTER is a warning and the rest still run", async () => {
+		const { sql } = stubFetch((statement) => {
+			if (statement.includes("SET INVERTED INDEX") && statement.includes('"session_id"')) {
+				return new Response("permission denied", { status: 500 });
+			}
+			return liveIndexes()(statement);
+		});
+		const { warnings } = await new GreptimeClient(config).migrate();
+		expect(sql.filter((statement) => statement.includes("SET INVERTED INDEX"))).toHaveLength(5);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toContain("agent_events");
+		expect(warnings[0]).toContain("session_id");
+		expect(warnings[0]).toContain("inverted index");
 	});
 });
 
@@ -1413,11 +1552,20 @@ describe("queryEvents", () => {
 		);
 	});
 
+	test("narrows by an action name under the key action", async () => {
+		const { sql } = stubFetch();
+		await new GreptimeClient(config).queryEvents({ payloadPair: { key: "action", value: "docs.canary" } });
+		expect(selectStatement(sql)).toContain(`"payload" LIKE '%"action":"docs.canary"%'`);
+	});
+
 	test("refuses a payload pair that is not a lowercase key and a lowercase hex value, before any read", async () => {
 		const { sql } = stubFetch();
 		const client = new GreptimeClient(config);
 		await expect(client.queryEvents({ payloadPair: { key: "head_key'--", value: "ab".repeat(20) } })).rejects.toThrow(/not a lowercase key/);
 		await expect(client.queryEvents({ payloadPair: { key: "head_key", value: "AB".repeat(20) } })).rejects.toThrow(/not a lowercase key/);
+		// An action name is a value only under `action`, and never carries a wildcard.
+		await expect(client.queryEvents({ payloadPair: { key: "head_key", value: "docs.canary" } })).rejects.toThrow(/not a lowercase key/);
+		await expect(client.queryEvents({ payloadPair: { key: "action", value: "docs%" } })).rejects.toThrow(/not a lowercase key/);
 		expect(selectStatement(sql)).toBe("");
 	});
 
@@ -1875,6 +2023,46 @@ describe("hourLeaves", () => {
 		expect(sql.filter((s) => s.includes("SELECT DISTINCT"))).toHaveLength(0);
 	});
 
+	test("reuses one closed hour's members inside the memo window and reads them again after", async () => {
+		let now = H10 + 60 * 60_000 + INGEST_LAG_MS;
+		const { sql } = stubHour();
+		const client = new GreptimeClient(config, { clock: () => now, hourLeavesTtlMs: 60_000 });
+		const first = await client.hourLeaves(H10);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT"))).toHaveLength(1);
+		expect(await client.hourLeaves(H10)).toEqual(first);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT"))).toHaveLength(1);
+		now += 60_000;
+		await client.hourLeaves(H10);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT"))).toHaveLength(2);
+	});
+
+	test("does not reuse an hour that has not closed", async () => {
+		const now = H10 + 30 * 60_000;
+		const { sql } = stubHour();
+		const client = new GreptimeClient(config, { clock: () => now, hourLeavesTtlMs: 60_000 });
+		await client.hourLeaves(H10);
+		await client.hourLeaves(H10);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT")).length).toBe(2);
+	});
+
+	test("does not keep a failed read", async () => {
+		let fail = true;
+		const { sql } = stubFetch((statement) => {
+			if (fail && statement.includes('FROM "event_ingest"') && !statement.includes("DISTINCT")) {
+				fail = false;
+				return new Response("nope", { status: 500 });
+			}
+			if (statement.includes("SELECT DISTINCT")) return records(["event_id"], []);
+			if (statement.includes('FROM "agent_events"')) return records(["id", "hash"], [[E1, HA]]);
+			if (statement.includes('FROM "event_ingest"')) return records(["event_id", "ingested_at", "event_ts"], [[E1, TIE, E1TS]]);
+			return defaultReply(statement);
+		});
+		const client = new GreptimeClient(config, { clock: () => H10 + 60 * 60_000 + INGEST_LAG_MS, hourLeavesTtlMs: 60_000 });
+		await expect(client.hourLeaves(H10)).rejects.toThrow();
+		expect(await client.hourLeaves(H10)).toEqual([{ event_id: E1, ingested_at: TIE, hash: HA }]);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT")).length).toBe(2);
+	});
+
 	test("refuses to read membership when event_ingest is not append-only", async () => {
 		const { sql } = stubFetch((statement) => {
 			if (statement.includes('SHOW CREATE TABLE "event_ingest"')) {
@@ -1920,6 +2108,36 @@ describe("hourLeaves", () => {
 		expect(leaves[500]?.event_id).toBe(ids[500]);
 		expect(sql.filter((s) => s.includes("SELECT DISTINCT"))).toHaveLength(2);
 		expect(sql.filter((s) => s.includes('FROM "agent_events"'))).toHaveLength(2);
+	});
+});
+
+describe("ingestTimeOf", () => {
+	const TIE = Date.UTC(2026, 8, 26, 10) + 5 * 60_000 + 10;
+
+	test("returns the epoch ms of the earliest row and issues the exact statement", async () => {
+		const { sql } = stubFetch((statement) =>
+			statement.includes('FROM "event_ingest"')
+				? records(["event_id", "ingested_at"], [["evt_e1", TIE]])
+				: defaultReply(statement),
+		);
+		const at = await new GreptimeClient(config).ingestTimeOf("evt_e1");
+		expect(at).toBe(TIE);
+		expect(
+			sql.some((statement) =>
+				statement.includes(
+					`SELECT "event_id", "ingested_at" FROM "event_ingest" WHERE "event_id" = 'evt_e1' ORDER BY "ingested_at" ASC LIMIT 1`,
+				),
+			),
+		).toBe(true);
+	});
+
+	test("returns null when the statement returns no rows", async () => {
+		stubFetch((statement) =>
+			statement.includes('FROM "event_ingest"')
+				? records(["event_id", "ingested_at"], [])
+				: defaultReply(statement),
+		);
+		expect(await new GreptimeClient(config).ingestTimeOf("evt_e1")).toBeNull();
 	});
 });
 
@@ -1989,6 +2207,27 @@ describe("anchors", () => {
 		expect(await new GreptimeClient(config).anchorForPeriod(H11)).toBeNull();
 	});
 
+	test("anchorForPeriod serves an anchored hour from a short cache, re-reads after the TTL, and never caches a miss", async () => {
+		let now = 1_000;
+		const found = stubFetch((statement) =>
+			statement.includes('FROM "anchors"') ? records(COLUMNS, [anchorRow(H10)]) : defaultReply(statement),
+		);
+		const client = new GreptimeClient(config, { clock: () => now, anchorRowTtlMs: 30_000 });
+		const reads = () => found.sql.filter((s) => s.includes('FROM "anchors"')).length;
+		expect((await client.anchorForPeriod(H10))?.tx_sig).toBe(SIG);
+		expect((await client.anchorForPeriod(H10))?.tx_sig).toBe(SIG);
+		expect(reads()).toBe(1);
+		now += 30_000;
+		expect((await client.anchorForPeriod(H10))?.tx_sig).toBe(SIG);
+		expect(reads()).toBe(2);
+
+		const empty = stubFetch((statement) => (statement.includes('FROM "anchors"') ? records(COLUMNS, []) : defaultReply(statement)));
+		const unanchored = new GreptimeClient(config, { clock: () => now, anchorRowTtlMs: 30_000 });
+		expect(await unanchored.anchorForPeriod(H11)).toBeNull();
+		expect(await unanchored.anchorForPeriod(H11)).toBeNull();
+		expect(empty.sql.filter((s) => s.includes('FROM "anchors"'))).toHaveLength(2);
+	});
+
 	test("insertAnchor writes all 11 production columns with stale_hashes NULL and cluster devnet", async () => {
 		const { sql } = stubFetch();
 		await new GreptimeClient(config).insertAnchor({
@@ -2022,6 +2261,19 @@ describe("anchors", () => {
 			statement.includes('FROM "event_ingest"') ? records(["ingested_at"], []) : defaultReply(statement),
 		);
 		expect(await new GreptimeClient(config).firstIngestMs()).toBeNull();
+	});
+});
+
+describe("insertAndaWriteJournal", () => {
+	test("writes a null receipt as SQL NULL and a present one quoted", async () => {
+		const row = { at: "2026-12-27T00:00:00.000Z", writer: "substrate-host", surface: "claude-code", session: "", method: "revise", space: "sub-claude-code", kind: "write" as const, outcome: "ok" as const, receipt: null };
+		const absent = stubFetch();
+		await new GreptimeClient(config).insertAndaWriteJournal(row);
+		expect(insertStatement(absent.sql)).toMatch(/'ok', NULL\)$/);
+
+		const present = stubFetch();
+		await new GreptimeClient(config).insertAndaWriteJournal({ ...row, receipt: "rcpt-1" });
+		expect(insertStatement(present.sql)).toMatch(/'ok', 'rcpt-1'\)$/);
 	});
 });
 
@@ -3255,5 +3507,38 @@ describe("the read-only census and lag queries (G17, G18)", () => {
 		const older = sql.find((statement) => statement.includes(`"ts" < '2026-06-01T00:00:00.000Z'`)) ?? "";
 		expect(older).toContain(`"kind" = 'note'`);
 		expect(sql.some((statement) => /^(INSERT|DELETE|ALTER|DROP|UPDATE)/i.test(statement))).toBe(false);
+	});
+});
+
+describe("anchorCoverage over a whole gap (XFD-67)", () => {
+	test("reads back to the newest anchored hour and lists every uncovered hour, past the lookback and the cap", async () => {
+		const HOUR = 3_600_000;
+		const H = Date.UTC(2026, 11, 21, 9);
+		const newest = Date.UTC(2026, 10, 28);
+		const gap = Array.from({ length: (H - newest) / HOUR - 1 }, (_, i) => newest + (i + 1) * HOUR);
+		const { sql } = stubFetch((statement) => {
+			if (statement.includes('ORDER BY "period_start" DESC')) return records(["period_start"], [[newest]]);
+			if (statement.includes("date_bin")) return records(["hour", "n"], gap.map((hour) => [hour / 1000, 2]));
+			return records(["period_start"], []);
+		});
+		const client = new GreptimeClient(config);
+		const coverage = await client.anchorCoverage({ now: H + 60_000 * 30, wholeGap: true });
+		expect(coverage).toMatchObject({ newestAnchoredHour: "2026-11-28T00:00:00.000Z", lagHours: 561, more: false });
+		expect(coverage.uncoveredHours).toHaveLength(gap.length);
+		expect(sql.find((s) => s.includes("date_bin"))).toContain("'2026-11-28T00:00:00.000Z'");
+	});
+	test("with nothing ever anchored, wholeGap widens to the cap instead of the 7-day lookback", async () => {
+		const HOUR = 3_600_000;
+		const H = Date.UTC(2026, 11, 21, 9);
+		const old = H - 30 * 24 * HOUR;
+		const { sql } = stubFetch((statement) => {
+			if (statement.includes('ORDER BY "period_start" DESC')) return records(["period_start"], []);
+			if (statement.includes("date_bin")) return records(["hour", "n"], [[old / 1000, 2]]);
+			return records(["period_start"], []);
+		});
+		const coverage = await new GreptimeClient(config).anchorCoverage({ now: H + 60_000 * 30, wholeGap: true });
+		expect(coverage).toMatchObject({ newestAnchoredHour: null, lagHours: null, more: false });
+		expect(coverage.uncoveredHours).toEqual([new Date(old).toISOString()]);
+		expect(sql.find((s) => s.includes("date_bin"))).toContain(`'${new Date(H + 60_000 * 30 - 24 * 366 * HOUR).toISOString().slice(0, 13)}`);
 	});
 });

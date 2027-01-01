@@ -1,8 +1,11 @@
 /** DG-1a gate probe tests (phase 80): fakes only, no live server, no real sleep. */
 import { describe, expect, test } from "bun:test";
 import {
+	counterGateRefusal,
+	counterInvariant,
 	dragonflyGateVerdict,
 	probeDragonflyReadiness,
+	readInfoMemory,
 	recordDragonflyGateVerdict,
 	resetDragonflyGateVerdict,
 	resetDragonflyReadinessBaseline,
@@ -176,5 +179,41 @@ describe("dragonflyGateVerdict (DG-1b gate, phase 81)", () => {
 		expect(dragonflyGateVerdict("enforce")).toBe(verdict);
 		resetDragonflyGateVerdict();
 		expect(dragonflyGateVerdict("enforce").state).toBe("unconfigured");
+	});
+});
+
+describe("the counter gate (XFD-24)", () => {
+	// The two Dragonfly replies are what a scratch 2.2.1 server answered without and with --cache_mode=true.
+	const PLAIN = "# Memory\r\nused_memory:565392\r\nmaxmemory:536870912\r\ncache_mode:store\r\nmaxmemory_policy:noeviction\r\n";
+	const CACHE_MODE = "# Memory\r\nused_memory:565392\r\nmaxmemory:536870912\r\ncache_mode:cache\r\nmaxmemory_policy:eviction\r\n";
+
+	test("the probe's reading of INFO memory", () => {
+		expect(counterInvariant(PLAIN)).toBe("proven");
+		expect(counterInvariant(CACHE_MODE)).toBe("evicts-counters");
+		for (const policy of ["volatile-lru", "volatile-lfu", "volatile-ttl"]) expect(counterInvariant(`maxmemory_policy:${policy}`)).toBe("evicts-counters");
+		expect(counterInvariant("cache_mode:other\nmaxmemory_policy:noeviction")).toBe("evicts-counters");
+		for (const policy of ["allkeys-lru", "allkeys-random"]) expect(counterInvariant(`maxmemory_policy:${policy}`)).toBe("evicts-counters");
+		for (const reply of [null, "", "used_memory:1", "maxmemory_policy:"]) expect(counterInvariant(reply)).toBe("unproven");
+	});
+
+	test("decision matrix: only enforce, with counters on the cache and the invariant not proven, refuses", () => {
+		for (const gate of ["off", "enforce"] as const) {
+			for (const countersOnCache of [true, false]) {
+				for (const invariant of ["proven", "evicts-counters", "unproven"] as const) {
+					const refused = gate === "enforce" && countersOnCache && invariant !== "proven";
+					expect(counterGateRefusal({ gate, countersOnCache, invariant })).toBe(refused ? (invariant as "unproven") : null);
+				}
+			}
+		}
+	});
+
+	test("a cache with no INFO, a failing one and a hanging one all read as no reply", async () => {
+		const base = { get: async () => null, set: async () => {}, incr: async () => 1 };
+		expect(await readInfoMemory(null)).toBeNull();
+		expect(await readInfoMemory(base)).toBeNull();
+		expect(await readInfoMemory({ ...base, info: () => Promise.reject(new Error("down")) })).toBeNull();
+		expect(await readInfoMemory({ ...base, info: () => new Promise(() => {}) }, 5)).toBeNull();
+		expect(await readInfoMemory({ ...base, info: "not-a-function" } as unknown as Parameters<typeof readInfoMemory>[0])).toBeNull();
+		expect(await readInfoMemory({ ...base, info: async () => PLAIN })).toBe(PLAIN);
 	});
 });

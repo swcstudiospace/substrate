@@ -20,7 +20,8 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
 GRAPH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
@@ -29,10 +30,11 @@ REPOS_ROOT = Path("/root/src/repos")
 ROOTS_ENV = "SUBSTRATE_WORKTREE_ROOTS"
 DEFAULT_MIN_FREE_GB = 5
 MIN_FREE_ENV = "SUBSTRATE_WORKTREE_MIN_FREE_GB"
-WORKTREE_ROOTS_ENV = "SUBSTRATE_WORKTREE_ROOTS"
 BRANCH_PREFIX = "substrate/"
+# Git runs while the dispatcher holds its flock, so a hung command must not hold it forever.
+GIT_TIMEOUT_SECONDS = 60
 
-Runner = Callable[..., subprocess.CompletedProcess]
+Runner = Callable[..., subprocess.CompletedProcess[str]]
 logger = logging.getLogger(__name__)
 
 
@@ -77,7 +79,7 @@ def worktree_roots(env: Mapping[str, str] | None = None) -> list[Path]:
     return roots
 
 
-def worktree_root(env: Mapping[str, str] | None = None) -> Path:
+def creation_root(env: Mapping[str, str] | None = None) -> Path:
     """Where a graph's worktree is created: the first configured root, else ``WORKTREES_ROOT``.
 
     The collector attributes a path to the first root that contains it, so the first root is the one that keeps a
@@ -86,18 +88,6 @@ def worktree_root(env: Mapping[str, str] | None = None) -> Path:
     roots = worktree_roots(env)
     return roots[0] if roots else WORKTREES_ROOT
 
-def creation_root(env: Mapping[str, str] | None = None) -> Path:
-    """Where new worktrees are created: the first configured root, else ``WORKTREES_ROOT``."""
-    roots = worktree_roots(env)
-    return roots[0] if roots else WORKTREES_ROOT
-
-
-def _space_probe(path: Path) -> Path:
-    """The nearest existing ancestor of ``path``: the filesystem a worktree created there would use."""
-    probe = path
-    while not probe.exists() and probe != probe.parent:
-        probe = probe.parent
-    return probe
 
 def _nearest_existing(path: Path) -> Path:
     """The nearest existing directory at or above ``path``, so a root not created yet still has a filesystem."""
@@ -136,8 +126,16 @@ def validate_graph_id(graph_id: str) -> str:
     return graph_id
 
 
-def _git(run: Runner, repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
+def _git(run: Runner, repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    try:
+        return run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True, text=True, check=False, timeout=GIT_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        raise WorktreeRefused(
+            f"git {' '.join(args[:2])} timed out after {GIT_TIMEOUT_SECONDS} s in {repo}", "git-failed"
+        ) from None
 
 
 def _origin_matches(url: str, slug: str) -> bool:

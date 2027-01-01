@@ -24,7 +24,7 @@
  * operator records AFTER a real re-anchor; the builder and validator live here, pure like
  * `session-events.ts`.
  */
-import { HOUR_MS, hourIso, parseMemo, type ChainVerdict, type SignatureStatus } from "@substrate/ledger";
+import { HOUR_MS, hourIso, hourStart, parseMemo, type ChainVerdict, type SignatureStatus } from "@substrate/ledger";
 import type { AnchorRow } from "./greptime.ts";
 
 export const ANCHOR_REANCHOR_ACTION = "anchor.reanchor";
@@ -195,6 +195,51 @@ export function planReanchor(input: {
 }
 
 // ---------------------------------------------------------------------------
+// The gap plan (XFD-67): closed hours that were never anchored
+// ---------------------------------------------------------------------------
+
+/** One hour the gap plan would anchor, and what would anchor it. */
+export interface PlannedGapHour {
+	period_start: string;
+	/** `hourly-job`: inside the job's lookback, so its next runs take it. `period-run`: older, so an operator names it with `--period`. */
+	via: "hourly-job" | "period-run";
+}
+
+export interface AnchorGapPlan {
+	/** Always true: this value is a plan, and nothing was or can be sent from it. */
+	dry_run: true;
+	newest_anchored_hour: string | null;
+	gap_hours: number | null;
+	/** Hours with events and no anchor, ascending. Hours of the gap that hold no event never get an anchor and are not listed. */
+	hours: PlannedGapHour[];
+}
+
+/**
+ * Plan the anchoring of hours that hold events and no anchors row: a stopped job, not a devnet reset ({@link planReanchor} is for
+ * rows whose signature a reset wiped). Pure and unable to send. `lookbackMs` is the hourly job's own lookback. Throws `TypeError`
+ * for an hour that is not a whole UTC hour or a non-finite `nowMs`.
+ */
+export function planAnchorGap(input: { newestAnchoredHour: string | null; uncoveredHours: readonly string[]; lookbackMs: number; nowMs: number }): AnchorGapPlan {
+	const { newestAnchoredHour, uncoveredHours, lookbackMs, nowMs } = input;
+	if (!Number.isFinite(nowMs)) throw new TypeError("planAnchorGap: nowMs must be a finite number");
+	const starts = new Set<number>();
+	for (const period of uncoveredHours) {
+		const hour = parseHour(period);
+		if (hour === null) throw new TypeError("planAnchorGap: an uncovered hour is not a whole UTC hour");
+		starts.add(hour);
+	}
+	const newest = newestAnchoredHour === null ? null : parseHour(newestAnchoredHour);
+	if (newestAnchoredHour !== null && newest === null) throw new TypeError("planAnchorGap: the newest anchored hour is not a whole UTC hour");
+	return {
+		dry_run: true,
+		newest_anchored_hour: newestAnchoredHour,
+		gap_hours: newest === null ? null : Math.round((hourStart(nowMs) - newest) / HOUR_MS),
+		// Match the coverage window the uncovered hours were read from: greptime floors its lookback start with `hourStart(now - COVERAGE_LOOKBACK_MS)`, so the boundary hour at that floored start is inside the window and counts as the hourly job's.
+		hours: [...starts].sort((a, b) => a - b).map((hour) => ({ period_start: hourIso(hour), via: hour >= hourStart(nowMs - lookbackMs) ? "hourly-job" : "period-run" })),
+	};
+}
+
+// ---------------------------------------------------------------------------
 // The `anchor.reanchor` ledger event
 // ---------------------------------------------------------------------------
 
@@ -243,13 +288,13 @@ function stringField(value: unknown, path: string, pattern: RegExp, what: string
 
 /**
  * Validate a `anchor.reanchor` payload. Throws `ReanchorEventError`; returns a fresh object in
- * declared key order. A payload read back from the ledger may carry the reserved `_ik`; pass
- * `stored: true` to drop it.
+ * declared key order. A payload read back from the ledger may carry the reserved `_ik` and the server's
+ * `substrate_writer`; pass `stored: true` to drop them.
  */
 export function parseReanchorPayload(input: unknown, options: { stored?: boolean } = {}): ReanchorPayload {
 	let value = input;
-	if (options.stored && isPlainObject(value) && Object.hasOwn(value, "_ik")) {
-		const { _ik: _dropped, ...rest } = value;
+	if (options.stored && isPlainObject(value)) {
+		const { _ik: _key, substrate_writer: _writer, ...rest } = value;
 		value = rest;
 	}
 	if (!isPlainObject(value)) throw new ReanchorEventError("not_object", "payload", "must be a JSON object");

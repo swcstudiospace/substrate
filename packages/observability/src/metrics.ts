@@ -223,7 +223,12 @@ interface InstrumentOptions {
 }
 
 /** Shared series bookkeeping, including the cardinality cap. */
+/** The labels one observation of `metric` goes out under. Must not throw. */
+export type LabelGuard = (metric: string, labels: Attributes, value: number) => Attributes;
+
 abstract class Instrument<S> {
+	/** Set by the registry that owns the instrument, so its guard applies to every observation. */
+	owner: { readonly labelGuard: LabelGuard | null } | null = null;
 	protected readonly series = new Map<string, { attributes: Attributes; state: S }>();
 	/**
 	 * Series restored from a prior epoch's checkpoint (uplift-3 N2), merged into
@@ -260,6 +265,10 @@ abstract class Instrument<S> {
 	}
 
 	protected abstract initial(): S;
+
+	protected labelled(attributes: Attributes, value: number): Attributes {
+		return this.owner?.labelGuard?.(this.name, attributes, value) ?? attributes;
+	}
 
 	/** Add `from` into `into`: how two restored points of one collapsed series combine. */
 	protected abstract fold(into: S, from: S): void;
@@ -412,7 +421,7 @@ export class Counter extends Instrument<{ value: number }> {
 	 */
 	add(value: number, attributes: Attributes = {}): void {
 		if (!Number.isFinite(value) || value < 0) return;
-		this.seriesFor(attributes).value += value;
+		this.seriesFor(this.labelled(attributes, value)).value += value;
 	}
 
 	/**
@@ -483,7 +492,7 @@ export class Histogram extends Instrument<HistogramState> {
 
 	record(value: number, attributes: Attributes = {}): void {
 		if (!Number.isFinite(value) || value < 0) return;
-		const state = this.seriesFor(attributes);
+		const state = this.seriesFor(this.labelled(attributes, value));
 		state.count++;
 		state.sum += value;
 		if (value < state.min) state.min = value;
@@ -689,6 +698,8 @@ export class Gauge {
 	private value: number | null = null;
 	/** Computes the reading at snapshot time; replaces `set` when installed (`null` means no reading yet). */
 	observe: (() => number | null) | null = null;
+	/** Computes a point per label set at snapshot time, instead of the one unlabelled reading. The installer bounds the labels. */
+	observeSeries: (() => CounterPoint[]) | null = null;
 	readonly description: string;
 	readonly unit: string;
 
@@ -721,15 +732,27 @@ export class Gauge {
 		}
 	}
 
-	snapshot(): GaugeSnapshot {
+	/** The points to export: a throwing series observer reads as none, as {@link current} does. */
+	private points(): CounterPoint[] {
+		if (this.observeSeries !== null) {
+			try {
+				return this.observeSeries();
+			} catch {
+				return [];
+			}
+		}
 		const value = this.current();
+		return value === null ? [] : [{ attributes: {}, value }];
+	}
+
+	snapshot(): GaugeSnapshot {
 		return {
 			kind: "gauge",
 			name: this.name,
 			description: this.description,
 			unit: this.unit,
 			overflowed: 0,
-			points: value === null ? [] : [{ attributes: {}, value }],
+			points: this.points(),
 		};
 	}
 }
@@ -746,12 +769,16 @@ export class MetricRegistry {
 	private readonly histograms = new Map<string, Histogram>();
 	private readonly gauges = new Map<string, Gauge>();
 
+	/** Rewrites the labels of every counter and histogram observation (a series budget). Restored points are not rewritten. */
+	labelGuard: LabelGuard | null = null;
+
 	constructor(readonly startedAt: number = Date.now()) {}
 
 	counter(name: string, options: InstrumentOptions & { valueType?: "int" | "double" } = {}): Counter {
 		const existing = this.counters.get(name);
 		if (existing) return existing;
 		const created = new Counter(name, options.valueType ?? "int", options);
+		created.owner = this;
 		this.counters.set(name, created);
 		return created;
 	}
@@ -760,6 +787,7 @@ export class MetricRegistry {
 		const existing = this.histograms.get(name);
 		if (existing) return existing;
 		const created = new Histogram(name, options.bounds ?? LATENCY_BUCKETS_MS, options);
+		created.owner = this;
 		this.histograms.set(name, created);
 		return created;
 	}

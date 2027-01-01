@@ -1,4 +1,4 @@
-# substrate-prod-lightrag.service sandbox drop-in (down-plane restore 2026-12-05). AN EXAMPLE: the `.example` suffix keeps it out of
+# substrate-prod-lightrag.service sandbox drop-in (ADR 0035). AN EXAMPLE: the `.example` suffix keeps it out of
 # every `*.conf` reader (systemd, doctor-units.ts, doctor-runtime.ts), and nothing in this repo
 # installs it. It is operator-installed, in its own window, after the transient test below.
 # See docs/runbooks/vps-hardening.md for the class rationale and the full procedure.
@@ -17,7 +17,7 @@
 # Docker socket over AF_UNIX, which a read-only mount does not prevent (substrate-host precedent); the
 # container's own data is the daemon's, outside this unit's sandbox. The docker client may try to write
 # its own config or update-check files under /root/.docker; neither is documented as needed for
-# `docker start`, so no grant for them is shipped — if the transient test below shows `read-only file
+# `docker run`, so no grant for them is shipped — if the transient test below shows `read-only file
 # system` for one of them, add it in a LATER drop-in. User= stays unset (root).
 #
 # Writes: none of the unit's own.

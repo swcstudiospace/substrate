@@ -10,7 +10,8 @@
 # identical edits in every caller repo.
 #
 # Mechanics follow the W1 reference workflow in ultrathink (the CI driver
-# src/ship/muse-ci.ts: review, cap-10 fix loop, verdict check run, GitHub
+# src/ship/muse-ci.ts: review, fix loop (hard round cap, cumulative per pull request:
+# ULTRATHINK_REVIEW_MAX_ROUNDS, default 10), verdict check run, GitHub
 # auto-merge), which supersedes the pre-W1 blueprint step list in two named
 # ways: the driver's write grants (contents: write for fix pushes, checks:
 # write for the verdict, pull-requests: write for merge arming) sit at job
@@ -48,16 +49,18 @@ permissions:
   checks: read
   pull-requests: read
 
-# A newer push to a pull request cancels its superseded run.
+# One review per pull request at a time.
 concurrency:
   group: muse-review-${{ github.event.pull_request.number || inputs.pr_number }}
-  cancel-in-progress: true
+  # A run that pushes a fix must finish and post its verdict; cancelling it stops the verdict
+  # (owner decision H-A, 2026-12-16; same as swcstudiospace/.github). Newer runs queue.
+  cancel-in-progress: false
 
 jobs:
   muse-review:
     name: Ultrathink Muse Review
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_REVIEW_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 360
     # The driver's write grants, job-scoped: push fix-loop commits, post the
     # verdict check run, arm auto-merge. Everything else stays read/none.
@@ -68,7 +71,7 @@ jobs:
     env:
       # Pinned reviewer source: a 40-hex commit of swcstudiospace/ultrathink
       # whose src/ship/muse-ci.ts grades this repository. Never a branch.
-      REVIEWER_REF: "d88edb35086d20a50f5220ab277cd56d753d76ef"
+      REVIEWER_REF: "a436728d25f1949db5990a38a7dc8ef51a5e9267"
       # Three-bot hierarchy driver (ultrathink PRs #499+#500, merged 2026-12-10,
       # live-proven on PR #500): Muse > Qwen > OpenRouter on any failure.
     steps:
@@ -126,11 +129,48 @@ jobs:
         with:
           bun-version: "1.4.0"
 
+      # TREX host creation refuses a host interpreter the job's own uid can
+      # write (runner-provenance F-1 posture): setup-bun's user-local binary
+      # is owner-writable by the runner uid, so the driver is run under a
+      # root-owned Bun installed before any PR code executes. The binary is
+      # NOT copied from the user-local install (review F-1 on PR #730: a
+      # copy would bless whatever bytes sit in a runner-writable path): it
+      # is downloaded from the official oven-sh/bun release and verified
+      # against the SHA-256 pinned in this workflow (an anchor independent
+      # of the release channel; review F-3/F-6), cross-checked against the
+      # release's published sums. It lands in a dedicated root-owned
+      # directory created by this step — not /usr/local/bin, whose
+      # writability class on the hosted image is not this workflow's to
+      # assume (PR #730 round 2: the interpreter check still refused with
+      # the binary installed there; the stat diagnostics below keep the
+      # evidence in the job log). A real file, not a symlink: the
+      # verifier resolves the interpreter's realpath. The install fails
+      # closed if the target already exists (review F-4).
+      - name: Install root-owned Bun for the review driver
+        run: |
+          set -euo pipefail
+          BUN_DIR=/usr/local/lib/muse-review
+          BUN_SHA256=2d03fb5fb83ac8b567aca0a281b2ce1a1a19d488f56c2968d88c3f25e92fe452
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o bun-linux-x64.zip "https://github.com/oven-sh/bun/releases/download/bun-v1.4.0/bun-linux-x64.zip"
+          echo "$BUN_SHA256  bun-linux-x64.zip" | sha256sum -c -
+          curl -fsSL -o SHASUMS256.txt "https://github.com/oven-sh/bun/releases/download/bun-v1.4.0/SHASUMS256.txt"
+          test "$(grep -c ' bun-linux-x64.zip$' SHASUMS256.txt)" = 1
+          grep ' bun-linux-x64.zip$' SHASUMS256.txt | sha256sum -c -
+          unzip -o -q bun-linux-x64.zip
+          sudo install -d -m 0755 -o root -g root "$BUN_DIR"
+          test ! -e "$BUN_DIR/bun"
+          sudo install -m 0755 -o root -g root bun-linux-x64/bun "$BUN_DIR/bun"
+          stat -c '%U %G %a %n' "$BUN_DIR" "$BUN_DIR/bun"
+          id
+          "$BUN_DIR/bun" --version
+          "$BUN_DIR/bun" -e 'console.log(process.execPath)'
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.10"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.x"
 
@@ -319,7 +359,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.pr.outputs.number }}
-          HEAD_REF: ${{ steps.pr.outputs.ref }}
+          # A run started by the reviewer's own fix push only grades that head: the
+          # run that pushed it owns the fix loop, and each extra loop pushes again.
+          # With no head branch the driver cannot fix or push.
+          HEAD_REF: ${{ github.actor != 'muse-code-review[bot]' && steps.pr.outputs.ref || '' }}
           PR_AUTHOR_LOGIN: ${{ steps.pr.outputs.author }}
           # Muse Code Review App identity (identity cutover): when the org
           # secrets exist, the driver posts the verdict check run, the verdict
@@ -347,5 +390,29 @@ jobs:
           SUBSTRATE_URL: ${{ secrets.SUBSTRATE_URL }}
           SUBSTRATE_TOKEN: ${{ secrets.SUBSTRATE_TOKEN }}
           ULTRATHINK_CI_UPLIFT: "on"
+          # Gate on the reviewer's own score. The driver score counts every open
+          # finding in the PR's ledger while the fixer only gets the latest round's,
+          # so a backlog held it below the gate for good. It is still logged.
+          MUSE_DRIVER_SCORE_SHADOW: "on"
           MUSE_PANEL_SECRET: ${{ secrets.MUSE_PANEL_SECRET }}
-        run: bun ./.muse-reviewer/src/ship/muse-ci.ts
+        run: |
+          set -euo pipefail
+          [ -n "${HEAD_REF:-}" ] || echo "Grading only: the reviewer's own fix push started this run." >&2
+          # cwd is the PR tree. Without these flags Bun takes that tree's config into this step:
+          # bunfig.toml (a `preload` entry would run with every secret above), .env files and
+          # tsconfig.json (whose `paths` could redirect the driver's imports).
+          # The empty bunfig lives one directory down, NOT directly in $RUNNER_TEMP:
+          # the TREX runner host (ultrathink src/ship/trex/runner-host.ts) uses
+          # $RUNNER_TEMP as its worktree tempRoot and refuses any plant-named file
+          # (bunfig.toml, .bunfig.toml, package.json, tsconfig.json, node_modules)
+          # sitting directly in it or in any ancestor of a materialised worktree.
+          # A bunfig.toml at $RUNNER_TEMP/bunfig.toml therefore made every TREX
+          # materialisation fail closed as "fresh worktree is not pristine at the
+          # pinned commit" (diagnosed 2026-12-31 by local reproduction against
+          # this tree; see docs/trex-pilot-2026-12-31.md). One level down the file
+          # is not an ancestor of the worktrees, and --config still loads exactly
+          # this empty file, so the neutralisation above is unchanged.
+          mkdir -p "$RUNNER_TEMP/driver-config"
+          : > "$RUNNER_TEMP/driver-config/bunfig.toml"
+          /usr/local/lib/muse-review/bun --config="$RUNNER_TEMP/driver-config/bunfig.toml" --env-file=/dev/null --no-install \
+            --tsconfig-override="$GITHUB_WORKSPACE/.muse-reviewer/tsconfig.json" ./.muse-reviewer/src/ship/muse-ci.ts

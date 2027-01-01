@@ -66,6 +66,8 @@ export interface PredictivePrefetchOptions {
 	/** The NATS publish boundary, or null while `SUBSTRATE_NATS` is off: nothing is read, written or published. */
 	publish: PrefetchPublish | null;
 	now: () => number;
+	/** Consumer-lag admission (CF-EVENTS-08); a follow-up it refuses is not queued and counts as dropped. */
+	admit?: (subject: string) => boolean;
 }
 
 interface PendingPublish {
@@ -146,6 +148,7 @@ export class PredictivePrefetch {
 	private readonly enabled: boolean;
 	private readonly publish: PrefetchPublish | null;
 	private readonly now: () => number;
+	private readonly admit: ((subject: string) => boolean) | undefined;
 	private readonly bucket: TokenBucket;
 	private readonly queue: PendingPublish[] = [];
 	private dispatched = 0;
@@ -157,6 +160,7 @@ export class PredictivePrefetch {
 		this.enabled = options.enabled;
 		this.publish = options.publish;
 		this.now = options.now;
+		this.admit = options.admit;
 		this.bucket = new TokenBucket(options.now());
 	}
 
@@ -164,7 +168,7 @@ export class PredictivePrefetch {
 	 * Records the transition from the previous recall in this (lane, intent) into `query`, then queues the top follow-ups of `query`
 	 * and publishes what the token budget allows. Items the budget does not cover wait in the queue for a later call.
 	 */
-	async observe(input: { lane: string; intent: RecallIntent; query: string }): Promise<void> {
+	async observe(input: { lane: string; intent: RecallIntent; query: string; repo?: string }): Promise<void> {
 		const publish = this.publish;
 		if (!this.enabled || publish === null) return;
 		const query = normalizeQuery(input.query);
@@ -190,8 +194,8 @@ export class PredictivePrefetch {
 			.slice(0, PREFETCH_TOP_K);
 		for (const [text, count] of top) {
 			this.enqueue({
-				dedupeKey: `prefetch:${digest(`${scope}\n${text}`)}`,
-				payload: { lane, intent: input.intent, query: text, count },
+				dedupeKey: `prefetch:${digest(`${scope}\n${text}${input.repo === undefined ? "" : `\n${input.repo}`}`)}`,
+				payload: { lane, intent: input.intent, query: text, count, ...(input.repo === undefined ? {} : { repo: input.repo }) },
 			});
 		}
 		this.drain(publish);
@@ -202,7 +206,7 @@ export class PredictivePrefetch {
 	}
 
 	private enqueue(item: PendingPublish): void {
-		if (this.queue.length >= PREFETCH_QUEUE_MAX) {
+		if (this.queue.length >= PREFETCH_QUEUE_MAX || this.admit?.(PREFETCH_SUBJECT) === false) {
 			this.dropped += 1;
 			return;
 		}

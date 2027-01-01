@@ -22,6 +22,12 @@
  * A green SLO computed from three samples is worse than no SLO: it is a claim the
  * data does not support, and it is exactly what an evidence bundle must not carry.
  *
+ * The ratio objectives (2–4, and `admission.limited_rate`) are judged over a
+ * rolling window (`SUBSTRATE_SLO_WINDOW_S`, a day by default) when the caller
+ * holds a `CountWindow`: the counters are cumulative across restarts, so
+ * without one an outage would keep its objective breached for ever. The latency
+ * objectives stay cumulative.
+ *
  * The per-plane availability objectives (uplift-2 R2) live beside the catalogue,
  * not in it — the catalogue is pinned to SPE-4793's four — and surface as a
  * sibling `planes` array on `GET /slo`, judged over a rolling hour by
@@ -309,7 +315,41 @@ function evaluateLatency(snapshot: MetricSnapshot[], target: Extract<SloTarget, 
 	};
 }
 
-function evaluateRatio(snapshot: MetricSnapshot[], target: Extract<SloTarget, { kind: "ratio-floor" | "ratio-ceiling" }>): SloResult {
+type RatioTarget = Extract<SloTarget, { kind: "ratio-floor" | "ratio-ceiling" }>;
+
+/** The cumulative numerator and denominator of a ratio objective. */
+function ratioCounts(snapshot: MetricSnapshot[], target: RatioTarget): { numerator: number; denominator: number } {
+	const numeratorMetric = findCounter(snapshot, target.numerator.metric);
+	const denominatorMetric = findCounter(snapshot, target.denominator.metric);
+	return {
+		numerator: numeratorMetric ? sumCounter(numeratorMetric, target.numerator.where) : 0,
+		denominator: denominatorMetric ? sumCounter(denominatorMetric, target.denominator.where) : 0,
+	};
+}
+
+/** The counts a ratio objective judges: the window's delta, or the cumulative totals with no window. */
+function judgedCounts(
+	id: string,
+	cumulative: { numerator: number; denominator: number },
+	window: CountWindow | null,
+	now: number,
+): { numerator: number; denominator: number; over: string } {
+	if (!window) return { ...cumulative, over: "over the cumulative history" };
+	const reading = window.observe(id, cumulative.numerator, cumulative.denominator, now);
+	return {
+		numerator: reading.ok,
+		denominator: reading.total,
+		over: `over the rolling ${duration(window.windowMs)} window (${duration(reading.spanMs)} of it sampled)`,
+	};
+}
+
+function duration(ms: number): string {
+	if (ms >= 3_600_000) return `${Number((ms / 3_600_000).toFixed(1))} h`;
+	if (ms >= 60_000) return `${Math.round(ms / 60_000)} min`;
+	return `${Math.round(ms / 1000)} s`;
+}
+
+function evaluateRatio(snapshot: MetricSnapshot[], target: RatioTarget, window: CountWindow | null, now: number): SloResult {
 	const base = {
 		id: target.id,
 		title: target.title,
@@ -317,10 +357,7 @@ function evaluateRatio(snapshot: MetricSnapshot[], target: Extract<SloTarget, { 
 		unit: "ratio" as const,
 		target: target.target,
 	};
-	const numeratorMetric = findCounter(snapshot, target.numerator.metric);
-	const denominatorMetric = findCounter(snapshot, target.denominator.metric);
-	const denominator = denominatorMetric ? sumCounter(denominatorMetric, target.denominator.where) : 0;
-	const numerator = numeratorMetric ? sumCounter(numeratorMetric, target.numerator.where) : 0;
+	const { numerator, denominator, over } = judgedCounts(target.id, ratioCounts(snapshot, target), window, now);
 
 	if (denominator < target.minSamples) {
 		return {
@@ -328,7 +365,7 @@ function evaluateRatio(snapshot: MetricSnapshot[], target: Extract<SloTarget, { 
 			status: "insufficient-data",
 			observed: denominator > 0 ? numerator / denominator : null,
 			samples: denominator,
-			detail: `${denominator} of ${target.minSamples} observations needed before this objective is judged`,
+			detail: `${denominator} of ${target.minSamples} observations needed ${over} before this objective is judged`,
 		};
 	}
 	const observed = numerator / denominator;
@@ -339,14 +376,32 @@ function evaluateRatio(snapshot: MetricSnapshot[], target: Extract<SloTarget, { 
 		status: ok ? "ok" : "breached",
 		observed,
 		samples: denominator,
-		detail: `${numerator} of ${denominator} (${(observed * 100).toFixed(3)} %); objective is ${comparison} ${(target.target * 100).toFixed(3)} %`,
+		detail: `${numerator} of ${denominator} (${(observed * 100).toFixed(3)} %) ${over}; objective is ${comparison} ${(target.target * 100).toFixed(3)} %`,
 	};
 }
 
-export function evaluateSlos(snapshot: MetricSnapshot[], catalogue: SloTarget[] = sloCatalogue()): SloResult[] {
+/**
+ * `window` makes the ratio objectives judge the counts inside it rather than the
+ * cumulative totals; every call is also a sample. Latency objectives ignore it.
+ */
+export function evaluateSlos(
+	snapshot: MetricSnapshot[],
+	catalogue: SloTarget[] = sloCatalogue(),
+	window: CountWindow | null = null,
+	now: number = Date.now(),
+): SloResult[] {
 	return catalogue.map((target) =>
-		target.kind === "latency-quantile" ? evaluateLatency(snapshot, target) : evaluateRatio(snapshot, target),
+		target.kind === "latency-quantile" ? evaluateLatency(snapshot, target) : evaluateRatio(snapshot, target, window, now),
 	);
+}
+
+/** Feed the window every ratio objective's current totals, judging nothing. */
+export function sampleRatioSlos(snapshot: MetricSnapshot[], catalogue: readonly SloTarget[], window: CountWindow, now: number = Date.now()): void {
+	for (const target of catalogue) {
+		if (target.kind === "latency-quantile") continue;
+		const { numerator, denominator } = target.id === ADMISSION_SLO.id ? admissionCounts(snapshot, target) : ratioCounts(snapshot, target);
+		window.observe(target.id, numerator, denominator, now);
+	}
 }
 
 // ── admission budgets (uplift-3 N3) ──────────────────────────────────────────
@@ -373,17 +428,27 @@ export const ADMISSION_SLO: Exclude<SloTarget, { kind: "latency-quantile" }> = {
 	minSamples: 100,
 };
 
+function admissionCounts(snapshot: MetricSnapshot[], target: RatioTarget): { numerator: number; denominator: number } {
+	const counter = findCounter(snapshot, target.denominator.metric);
+	if (!counter) return { numerator: 0, denominator: 0 };
+	return {
+		numerator: sumCounter(counter, target.numerator.where),
+		denominator: ["allowed", "limited", "shadow_limited"].reduce((total, decision) => total + sumCounter(counter, { decision }), 0),
+	};
+}
+
 /**
  * Only the bucket's own decisions (`allowed`, `limited`, `shadow_limited`) form the
  * denominator. `bypass` and `refused` are not decisions: a cache outage must not dilute
  * the refusal rate into `ok`, so 97 allowed, 3 limited and 900 refused is 3 %, a breach.
  */
-export function evaluateAdmissionSlo(snapshot: MetricSnapshot[], target = ADMISSION_SLO): SloResult {
-	const counter = findCounter(snapshot, target.denominator.metric);
-	const decided = counter
-		? ["allowed", "limited", "shadow_limited"].reduce((total, decision) => total + sumCounter(counter, { decision }), 0)
-		: 0;
-	const limited = counter ? sumCounter(counter, target.numerator.where) : 0;
+export function evaluateAdmissionSlo(
+	snapshot: MetricSnapshot[],
+	target = ADMISSION_SLO,
+	window: CountWindow | null = null,
+	now: number = Date.now(),
+): SloResult {
+	const { numerator: limited, denominator: decided, over } = judgedCounts(target.id, admissionCounts(snapshot, target), window, now);
 	const base = { id: target.id, title: target.title, statement: target.statement, unit: "ratio" as const, target: target.target };
 	if (decided < target.minSamples) {
 		return {
@@ -391,7 +456,7 @@ export function evaluateAdmissionSlo(snapshot: MetricSnapshot[], target = ADMISS
 			status: "insufficient-data",
 			observed: decided > 0 ? limited / decided : null,
 			samples: decided,
-			detail: `${decided} of ${target.minSamples} decisions needed before this objective is judged`,
+			detail: `${decided} of ${target.minSamples} decisions needed ${over} before this objective is judged`,
 		};
 	}
 	const observed = limited / decided;
@@ -400,7 +465,7 @@ export function evaluateAdmissionSlo(snapshot: MetricSnapshot[], target = ADMISS
 		status: observed <= target.target ? "ok" : "breached",
 		observed,
 		samples: decided,
-		detail: `${limited} of ${decided} (${(observed * 100).toFixed(3)} %); objective is at most ${(target.target * 100).toFixed(3)} %`,
+		detail: `${limited} of ${decided} (${(observed * 100).toFixed(3)} %) ${over}; objective is at most ${(target.target * 100).toFixed(3)} %`,
 	};
 }
 
@@ -545,11 +610,12 @@ export interface PlaneWindowReading {
 }
 
 /**
- * Recent cumulative `ok`/`total` call counts per plane, remembered so the share
- * over the rolling window can be taken from the oldest sample still inside it.
+ * Recent cumulative `ok`/`total` counts per key, remembered so the share over
+ * the rolling window can be taken from the oldest sample still inside it. For a
+ * ratio objective `ok` is the numerator and `total` the denominator.
  *
  * Same discipline as `BurnLedger`: entries older than the window are dropped on
- * every observation, readings in the same `PLANE_BUCKET_MS` bucket coalesce (the
+ * every observation, readings in the same `bucketMs` bucket coalesce (the
  * newest replaces), and a total that goes backwards is a restart, so the history
  * is dropped rather than subtracted across it. One reading alone spans nothing
  * and judges nothing.
@@ -559,34 +625,34 @@ export interface PlaneWindowReading {
  * came from a merged snapshot, so the first live reading on top of a restored
  * registry is never below them and the restart does not read as a reset.
  */
-export class PlaneWindow {
-	private readonly byPlane: Partial<Record<PlaneName, PlaneCountSample[]>> = {};
+export class CountWindow<K extends string = string> {
+	private readonly byKey = new Map<K, PlaneCountSample[]>();
 
 	constructor(
-		readonly windowMs: number = PLANE_WINDOW_MS,
-		readonly bucketMs: number = PLANE_BUCKET_MS,
-		prior: Partial<Record<PlaneName, readonly PlaneCountSample[]>> = {},
+		readonly windowMs: number,
+		readonly bucketMs: number,
+		prior: Partial<Record<K, readonly PlaneCountSample[]>> = {},
 	) {
-		const cap = Math.ceil(this.windowMs / this.bucketMs) + 1;
-		for (const plane of PLANES) {
-			const samples = prior[plane];
-			if (!samples || samples.length === 0) continue;
-			this.byPlane[plane] = samples.slice(-cap).map((sample) => ({ ...sample }));
+		for (const [key, samples] of Object.entries(prior) as [K, readonly PlaneCountSample[]][]) {
+			if (samples.length > 0) this.byKey.set(key, samples.slice(-this.cap()).map((sample) => ({ ...sample })));
 		}
 	}
 
-	/** Every retained bucket per plane, copied, for a checkpoint to carry. */
-	export(): Partial<Record<PlaneName, PlaneCountSample[]>> {
-		const out: Partial<Record<PlaneName, PlaneCountSample[]>> = {};
-		for (const plane of PLANES) {
-			const samples = this.byPlane[plane];
-			if (samples && samples.length > 0) out[plane] = samples.map((sample) => ({ ...sample }));
+	private cap(): number {
+		return Math.ceil(this.windowMs / this.bucketMs) + 1;
+	}
+
+	/** Every retained bucket per key, copied, for a checkpoint to carry. */
+	export(): Partial<Record<K, PlaneCountSample[]>> {
+		const out: Partial<Record<K, PlaneCountSample[]>> = {};
+		for (const [key, samples] of this.byKey) {
+			if (samples.length > 0) out[key] = samples.map((sample) => ({ ...sample }));
 		}
 		return out;
 	}
 
-	observe(plane: PlaneName, ok: number, total: number, atMs: number): PlaneWindowReading {
-		const samples = this.byPlane[plane] ?? [];
+	observe(key: K, ok: number, total: number, atMs: number): PlaneWindowReading {
+		const samples = this.byKey.get(key) ?? [];
 		for (let first = samples[0]; first !== undefined && first.atMs < atMs - this.windowMs; first = samples[0]) samples.shift();
 		const last = samples[samples.length - 1];
 		if (last !== undefined && (total < last.total || ok < last.ok)) samples.length = 0;
@@ -599,13 +665,35 @@ export class PlaneWindow {
 		}
 		// A hard cap only against a clock that jumps backwards; time bounds the
 		// history in every normal case, at windowMs / bucketMs + 1 entries.
-		const cap = Math.ceil(this.windowMs / this.bucketMs) + 1;
+		const cap = this.cap();
 		if (samples.length > cap) samples.splice(0, samples.length - cap);
-		this.byPlane[plane] = samples;
+		this.byKey.set(key, samples);
 		// The push above guarantees an entry; the fallback only keeps the types honest.
 		const base = samples[0] ?? { atMs, ok, total, baseAtMs: atMs, baseOk: ok, baseTotal: total };
 		return { ok: ok - base.baseOk, total: total - base.baseTotal, spanMs: atMs - base.baseAtMs, samples: samples.length };
 	}
+}
+
+/** The per-plane availability window: an hour in 10 s buckets. */
+export class PlaneWindow extends CountWindow<PlaneName> {
+	constructor(
+		windowMs: number = PLANE_WINDOW_MS,
+		bucketMs: number = PLANE_BUCKET_MS,
+		prior: Partial<Record<PlaneName, readonly PlaneCountSample[]>> = {},
+	) {
+		super(windowMs, bucketMs, prior);
+	}
+}
+
+/** The grid the ratio objectives' window is sampled on. */
+export const SLO_BUCKET_MS = 60_000;
+/** Buckets kept per ratio objective: a day of minutes. A longer window widens its buckets, so the checkpoint stays bounded. */
+export const SLO_WINDOW_MAX_BUCKETS = 24 * 60;
+
+/** The ratio objectives' window for `SUBSTRATE_SLO_WINDOW_S`; `null` for 0, which judges the cumulative totals. */
+export function ratioSloWindow(windowS: number, prior: Record<string, readonly PlaneCountSample[]> = {}): CountWindow | null {
+	const windowMs = windowS * 1000;
+	return windowMs > 0 ? new CountWindow(windowMs, Math.max(SLO_BUCKET_MS, Math.ceil(windowMs / SLO_WINDOW_MAX_BUCKETS)), prior) : null;
 }
 
 let sharedWindow: PlaneWindow | null = null;
@@ -1136,6 +1224,13 @@ export interface PublishingBudget {
 	remaining: number;
 }
 
+/** The error budget of `bad` out of `total` under a `target` share of good ones. */
+export function errorBudget(total: number, bad: number, target: number): PublishingBudget {
+	// Rounded so 1000 events at 99.5 % allow exactly 5, not 5.000000000000004.
+	const allowedBad = Math.round(total * (1 - target) * 1e6) / 1e6;
+	return { total, good: total - bad, bad, allowed_bad: allowedBad, consumed: allowedBad > 0 ? bad / allowedBad : bad === 0 ? 0 : null, remaining: Math.round((allowedBad - bad) * 1e6) / 1e6 };
+}
+
 export interface PublishingResult extends SloResult {
 	budget: PublishingBudget | null;
 	window: "process-lifetime";
@@ -1171,10 +1266,9 @@ export function evaluatePublishingSlos(snapshot: MetricSnapshot[], overrides: Sl
 	const withinShare = stored === null ? 0 : (exactFractionAtOrBelow(stored, objective.thresholdMs) ?? 0);
 	const good = Math.round((stored?.count ?? 0) * withinShare);
 	const bad = total - good;
-	// Rounded so 1000 events at 99.5 % allow exactly 5, not 5.000000000000004.
-	const allowedBad = Math.round(total * (1 - objective.target) * 1e6) / 1e6;
+	const budget = errorBudget(total, bad, objective.target);
+	const { allowed_bad: allowedBad } = budget;
 	const observed = good / total;
-	const budget: PublishingBudget = { total, good, bad, allowed_bad: allowedBad, consumed: allowedBad > 0 ? bad / allowedBad : bad === 0 ? 0 : null, remaining: Math.round((allowedBad - bad) * 1e6) / 1e6 };
 	const ok = observed >= objective.target;
 	return [
 		{

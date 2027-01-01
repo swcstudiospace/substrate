@@ -129,9 +129,8 @@ const FLAGS = {
 	redact: { bool: [], value: ["ids", "reason", "out", "surface"] },
 } as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
-// Control characters are refused in every operator-typed value.
-// biome-ignore lint/suspicious/noControlCharactersInRegex: rejects C0 and DEL control characters in operator-typed values
-const CONTROL = /[\u0000-\u001f\u007f]/;
+// Control characters are refused in every operator-typed value: C0 and DEL, which is Unicode Cc without C1.
+const CONTROL = /[^\P{Cc}\x80-\x9f]/u;
 
 function checkText(flag: string, value: string, max: number): string {
 	if (value.length === 0 || value.length > max || CONTROL.test(value)) {
@@ -223,10 +222,12 @@ export function parseCapsuleArgs(argv: readonly string[]): CapsuleArgs {
 // Ports
 // ---------------------------------------------------------------------------
 
-/** The two substrate MCP tools this command calls. */
-export interface CapsuleMcp {
+/** The substrate MCP tools a capsule command calls; another caller of `httpCapsuleMcp` names its own. */
+type CapsuleTool = "memory_search" | "memory_verify";
+
+export interface CapsuleMcp<Tool extends string = CapsuleTool> {
 	/** One `tools/call`; the tool's JSON reply. Throws `CapsuleMcpError`. */
-	call(tool: "memory_search" | "memory_verify", args: Record<string, unknown>): Promise<unknown>;
+	call(tool: Tool, args: Record<string, unknown>): Promise<unknown>;
 }
 
 export type CapsuleMcpErrorKind = "unreachable" | "refused" | "invalid";
@@ -286,7 +287,7 @@ function messageOf(cause: unknown): string {
  * One JSON-RPC `tools/call` POSTed to `/mcp`, which the server answers statelessly with no handshake, as plain
  * JSON or one SSE `data:` line (as `lessons.ts` calls `memory_search`). A diagnostic never names the URL.
  */
-export function httpCapsuleMcp(connection: HttpCapsuleMcpConnection): CapsuleMcp {
+export function httpCapsuleMcp<Tool extends string = CapsuleTool>(connection: HttpCapsuleMcpConnection): CapsuleMcp<Tool> {
 	const base = connection.url.replace(/\/+$/, "");
 	const doFetch = connection.fetchImpl ?? fetch;
 	const headers = {
@@ -514,7 +515,7 @@ async function recordNote(deps: CapsuleDeps, surface: string, draft: CapsuleEven
 		surface: surface as EventInput["surface"],
 		kind: draft.kind,
 		summary: draft.summary,
-		payload: draft.payload as unknown as Record<string, unknown>,
+		payload: { ...draft.payload },
 		idempotency_key: draft.idempotency_key,
 	});
 	const action = draft.payload.action;

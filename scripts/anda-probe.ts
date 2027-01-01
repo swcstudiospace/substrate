@@ -98,7 +98,7 @@ interface SampleResult {
  */
 export async function runProbe(options: ProbeOptions, deps: ProbeDeps): Promise<ProbeOutcome> {
 	const config = andaFromEnv(deps.env);
-	if (config === null) return { exitCode: 2, report: { ok: false, reason: "ANDA_NEXUS_URL/ANDA_BRAIN_URL is unset: nothing was probed" } };
+	if (config === null) return { exitCode: 2, report: { ok: false, reason: "ANDA_NEXUS_URL is unset: nothing was probed" } };
 	if (config.mode === "off") return { exitCode: 2, report: { ok: false, reason: "SUBSTRATE_ANDA is off: nothing was probed" } };
 	const client = createAndaClient(
 		{ url: config.url, ...(config.apiKey !== undefined ? { apiKey: config.apiKey } : {}), timeoutMs: options.timeoutMs },

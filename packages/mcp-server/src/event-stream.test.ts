@@ -25,10 +25,11 @@ class FakeRedis implements StreamRedisClient {
 }
 
 describe("settings and inputs", () => {
-	test("off unless exactly on; the ring length defaults to 10,000 and is clamped", () => {
+	test("on for 1, true, yes or on; the ring length defaults to 10,000 and is clamped", () => {
 		expect(eventStreamFromEnv({})).toEqual({ enabled: false, maxLen: 10_000 });
 		expect(eventStreamFromEnv({ SUBSTRATE_EVENT_STREAM: " ON " }).enabled).toBe(true);
-		expect(eventStreamFromEnv({ SUBSTRATE_EVENT_STREAM: "true" }).enabled).toBe(false);
+		for (const on of ["1", "true", "yes"]) expect(eventStreamFromEnv({ SUBSTRATE_EVENT_STREAM: on }).enabled).toBe(true);
+		for (const off of ["onn", "enabled", "2", "", "off", "0"]) expect(eventStreamFromEnv({ SUBSTRATE_EVENT_STREAM: off }).enabled).toBe(false);
 		expect(eventStreamFromEnv({ SUBSTRATE_EVENT_STREAM_MAXLEN: "5" }).maxLen).toBe(100);
 		expect(eventStreamFromEnv({ SUBSTRATE_EVENT_STREAM_MAXLEN: "99999999" }).maxLen).toBe(1_000_000);
 		expect(eventStreamFromEnv({ SUBSTRATE_EVENT_STREAM_MAXLEN: "x" }).maxLen).toBe(10_000);

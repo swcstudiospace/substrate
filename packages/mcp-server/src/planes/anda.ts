@@ -13,10 +13,11 @@
  * a REST memory route.
  *
  * What the pinned Nexus does not offer, this client does not invent:
- * - Settlement counts are Brain-side. `maintain` is the settlement *read*: it executes `DESCRIBE PRIMER`
- *   and maps the four counts when a primer ever prints them; the pinned primer carries none of them, so
- *   against it `maintain` answers `bad-response` — the counts are never zero-filled guesses (Wave C / F4
- *   names the Brain-side settlement surface that closes this).
+ * - Settlement is the Brain's (`anda-brain.ts`, `withBrain`). The Nexus has none to run or read, so this
+ *   client's `maintain` answers `not-configured` and sends nothing.
+ * - There is no read by client key. `exactRead` (MF16, off unless configured) is a point read by element
+ *   id, `FIND` with an `{id}` matcher under `EVIDENCE` or `CONCEPT` as the id's kind tag says; checked
+ *   against the pinned server (0.14.2), where a missing or purged element is an empty result.
  * - There is no whole-space export. `exportDigest` attempts the only export there is (`EXPORT CAPSULE`,
  *   which is proposition-scoped) and answers `bad-response`: a capsule is not the space digest the port
  *   promises, and a refusal is mapped, never papered over (Wave D / F10 names this gap).
@@ -34,23 +35,21 @@
  */
 import { BreakerOpenError, type PlaneFetch } from "@substrate/observability";
 import { OPERATION_STATES, transitionNexus, transitionOperation, type NexusState, type OperationEvent, type OperationState } from "../anda/fsm.ts";
-import {
-	SETTLEMENT_SCOPES,
-	type AttentionItem,
-	type ForgetInput,
-	type ForgetOutput,
-	type NexusHealth,
-	type NexusPort,
-	type NexusReason,
-	type NexusResult,
-	type ObserveInput,
-	type ObserveReceipt,
-	type RecallHit,
-	type RecallInput,
-	type RecallOutput,
-	type ReviseInput,
-	type SettlementReport,
-	type SettlementScope,
+import type {
+	AttentionItem,
+	ExactAssertion,
+	ForgetInput,
+	ForgetOutput,
+	NexusHealth,
+	NexusPort,
+	NexusReason,
+	NexusResult,
+	ObserveInput,
+	ObserveReceipt,
+	RecallHit,
+	RecallInput,
+	RecallOutput,
+	ReviseInput,
 } from "../anda/port.ts";
 import type {
 	KipErrorObject,
@@ -67,6 +66,93 @@ export interface AndaClientConfig {
 	url: string;
 	apiKey?: string;
 	timeoutMs: number;
+	/** `SUBSTRATE_ANDA_EXACT_READ`: absent or false, `exactRead` answers `not-configured` and sends nothing. */
+	exactRead?: boolean;
+	/**
+	 * FR-31b write attribution: when set, the client reports every settled write attempt (observe, revise,
+	 * forget (not a dry run), and every executeKip that is not a known read ({@link kipReadOnly})) to this hook after it settles, including one that threw (reported with
+	 * the thrown cause's closed reason before the throw propagates). The hook is observational only: it is
+	 * called synchronously with the settled facts and its exceptions are swallowed, so journaling can
+	 * never change a write's outcome. Absent, nothing is reported.
+	 */
+	onWrite?: (event: AndaWriteEvent) => void;
+}
+
+/** One settled Nexus write attempt, as the client reports it to the FR-31b attribution hook. */
+export interface AndaWriteEvent {
+	method: "observe" | "revise" | "forget" | "executeKip";
+	space: string;
+	/** The observe input's actor; null for the methods whose inputs carry none. */
+	actor: string | null;
+	/** The idempotency key the write carried; null where the method has none. */
+	idempotencyKey: string | null;
+	/** The KIP verb ({@link kipVerb}) for `executeKip`, null when the command's verb cannot be read; null for the other methods. */
+	verb: string | null;
+	/** For `executeKip`, whether the command names a {@link KIP_WRITE_VERBS} verb as a bare word ({@link kipNamesWriteVerb}), whatever its leading verb; false for the other methods. */
+	namesWriteVerb: boolean;
+	/** `ok`, or the nexus's closed refusal reason (a thrown attempt carries its cause's closed reason). */
+	outcome: string;
+	/** The nexus receipt id an observe issued; null otherwise. */
+	receiptId: string | null;
+}
+
+/** KIP verbs that mutate a space: an `executeKip` event with one of these is a write; any other reported verb is unclassified. */
+export const KIP_WRITE_VERBS: ReadonlySet<string> = new Set(["UPSERT", "UPDATE", "DELETE", "DROP", "CREATE", "INSERT"]);
+
+/** KIP verbs that never mutate a space (KQL's FIND and the META verbs): a command led by one is a read unless it also names a {@link KIP_WRITE_VERBS} verb ({@link kipReadOnly}). */
+export const KIP_READ_VERBS: ReadonlySet<string> = new Set(["FIND", "DESCRIBE", "LIST", "SEARCH", "VERIFY", "VALIDATE", "PREVIEW", "HISTORY", "CHANGES", "EXPORT"]);
+
+/**
+ * One lexical token of a raw KIP command, in order: a string literal, a comment, an identifier led by a
+ * `?`/`$` sigil or a `.` (a variable or an attribute path), a bare word, or any other single character.
+ * An unterminated string or block comment matches none of the first alternatives, so its opener is
+ * consumed alone and the rest of the command is still read as code.
+ */
+const KIP_TOKEN = /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\/|[?$.]?\w+|[\s\S]/g;
+
+/**
+ * Whether one raw command names a {@link KIP_WRITE_VERBS} verb as a bare word anywhere in it, so a
+ * read-led command carrying a write statement still counts as a write. Words inside string literals
+ * and comments, and variables or attribute names that merely spell a verb (`?drop`, `.delete`), are
+ * not verbs and do not count.
+ */
+export function kipNamesWriteVerb(command: string): boolean {
+	for (const [token] of command.matchAll(KIP_TOKEN)) if (KIP_WRITE_VERBS.has(token.toUpperCase())) return true;
+	return false;
+}
+
+/**
+ * Whether one raw command is a known read: its leading {@link kipVerb} is a {@link KIP_READ_VERBS} verb
+ * and no {@link KIP_WRITE_VERBS} verb appears as a bare word anywhere in it ({@link kipNamesWriteVerb}),
+ * so a later mutating statement carried in the same command string is never classified as a read.
+ */
+export function kipReadOnly(command: string, verb: string | null): boolean {
+	return verb !== null && KIP_READ_VERBS.has(verb) && !kipNamesWriteVerb(command);
+}
+
+/**
+ * The leading verb of one raw KIP command, uppercased: the first alphabetic run after any leading
+ * whitespace, `//` line comments and `/* … *\/` block comments, so `UPSERT{ … }` or `DELETE(…)`
+ * without a space still classifies. Null when no verb can be read (an unterminated comment, or a
+ * prefix this reader does not know) — callers treat that as possibly mutating, never as a read.
+ */
+export function kipVerb(command: string): string | null {
+	let at = 0;
+	for (;;) {
+		while (at < command.length && /\s/.test(command.charAt(at))) at += 1;
+		if (command.startsWith("//", at)) {
+			const end = command.indexOf("\n", at);
+			if (end === -1) return null;
+			at = end + 1;
+		} else if (command.startsWith("/*", at)) {
+			const end = command.indexOf("*/", at + 2);
+			if (end === -1) return null;
+			at = end + 2;
+		} else break;
+	}
+	const word = /[A-Za-z]+/y;
+	word.lastIndex = at;
+	return word.exec(command)?.[0].toUpperCase() ?? null;
 }
 
 /** What the client has seen, for status surfaces. Names and numbers only. `operations` counts terminal
@@ -95,6 +181,9 @@ export const MAX_ANDA_QUERY_CHARS = 2_000;
 /** Longest single KIP command sent, measured after construction; longer is `input-refused`. */
 export const MAX_ANDA_COMMAND_CHARS = 8_000;
 
+/** The element ids `exactRead` can read: a kind tag (`C` concept, `E` evidence), a hyphen, a sequence. */
+const READABLE_ID_PATTERN = /^([CE])-[0-9]+$/;
+
 /** What a space name may look like on this transport: lowercase slug with dashes or underscores, 1–80 chars. */
 const SPACE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 
@@ -115,7 +204,7 @@ function isBreakerOpen(cause: unknown): boolean {
 }
 
 /** The closed reason for a thrown cause: the breaker's refusal and a timeout keep their names, the rest is `unavailable`. */
-function classify(cause: unknown): NexusReason {
+export function classify(cause: unknown): NexusReason {
 	if (isBreakerOpen(cause)) return "breaker-open";
 	if (isTimeout(cause)) return "timeout";
 	return "unavailable";
@@ -138,16 +227,16 @@ function validLimit(limit: number | undefined): boolean {
 	return limit === undefined || (Number.isInteger(limit) && limit > 0);
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
+export function asRecord(value: unknown): Record<string, unknown> | null {
 	return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-function stringField(record: Record<string, unknown>, key: string): string | null {
+export function stringField(record: Record<string, unknown>, key: string): string | null {
 	const value = record[key];
 	return typeof value === "string" && value !== "" ? value : null;
 }
 
-function numberField(record: Record<string, unknown>, key: string): number | null {
+export function numberField(record: Record<string, unknown>, key: string): number | null {
 	const value = record[key];
 	return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
@@ -193,9 +282,7 @@ function firstFailure(results: KipOperationResult[]): NexusReason | null {
 function languageFor(command: string): KipLanguage {
 	const verb = (/^\s*([A-Za-z]+)/.exec(command)?.[1] ?? "").toUpperCase();
 	if (verb === "FIND") return "KQL";
-	if (["DESCRIBE", "LIST", "SEARCH", "VERIFY", "VALIDATE", "PREVIEW", "HISTORY", "CHANGES", "EXPORT"].includes(verb)) {
-		return "META";
-	}
+	if (verb !== "" && KIP_READ_VERBS.has(verb)) return "META";
 	return "KML";
 }
 
@@ -508,7 +595,8 @@ export function createAndaClient(
 			if (config === null) return { ok: false, reason: "not-configured" };
 			if (!validSpace(space)) return { ok: false, reason: "space-refused" };
 			if (!nonEmpty(command)) return { ok: false, reason: "input-refused" };
-			const sent = await executeOps(space, [{ language: languageFor(command), command }], {
+			const language = languageFor(command);
+			const sent = await executeOps(space, [{ language, command }], {
 				...(timeoutMs === undefined ? {} : { timeoutMs }),
 			});
 			if (!sent.ok) return sent;
@@ -733,55 +821,6 @@ export function createAndaClient(
 		}
 	}
 
-	async function maintain(space: string, scope: SettlementScope): Promise<NexusResult<SettlementReport>> {
-		try {
-			if (config === null) return { ok: false, reason: "not-configured" };
-			if (!validSpace(space)) return { ok: false, reason: "space-refused" };
-			if (!(SETTLEMENT_SCOPES as readonly string[]).includes(scope)) return { ok: false, reason: "input-refused" };
-			const sent = await executeOps(space, [{ language: "META", command: "DESCRIBE PRIMER" }]);
-			if (!sent.ok) return sent;
-			const op = sent.value[0];
-			if (op === undefined) return { ok: false, reason: "bad-response" };
-			const failure = opFailure(op);
-			if (failure !== null) return { ok: false, reason: failure };
-			// The primer document rides as a JSON object, or as JSON text under a `document` key. The four
-			// settlement counts are read wherever a primer prints them (the document, its contents, or a
-			// nested counts block); a primer without every count — the pinned Nexus's included — is
-			// `bad-response`, never a zero-filled report.
-			let doc = asRecord(op.result);
-			if (doc !== null && typeof doc.document === "string") {
-				try {
-					doc = asRecord(JSON.parse(doc.document));
-				} catch {
-					return { ok: false, reason: "bad-response" };
-				}
-			}
-			if (doc === null) return { ok: false, reason: "bad-response" };
-			const contents = asRecord(doc.contents);
-			const candidates = [doc, contents, contents === null ? null : asRecord(contents.counts)];
-			const keys = ["formed_since_last", "corrections", "commitments_due", "archived"] as const;
-			for (const candidate of candidates) {
-				if (candidate === null) continue;
-				const values = keys.map((key) => numberField(candidate, key));
-				if (values.every((value) => value !== null)) {
-					return {
-						ok: true,
-						value: {
-							scope,
-							formedSinceLast: values[0] ?? 0,
-							corrections: values[1] ?? 0,
-							commitmentsDue: values[2] ?? 0,
-							archived: values[3] ?? 0,
-						},
-					};
-				}
-			}
-			return { ok: false, reason: "bad-response" };
-		} catch (cause) {
-			return { ok: false, reason: classify(cause) };
-		}
-	}
-
 	async function exportDigest(space: string): Promise<NexusResult<{ digest: string; bytes: number }>> {
 		try {
 			if (config === null) return { ok: false, reason: "not-configured" };
@@ -803,18 +842,104 @@ export function createAndaClient(
 		}
 	}
 
+	async function exactRead(space: string, assertionId: string): Promise<NexusResult<ExactAssertion>> {
+		try {
+			if (config === null || config.exactRead !== true) return { ok: false, reason: "not-configured" };
+			const tag = typeof assertionId === "string" ? READABLE_ID_PATTERN.exec(assertionId)?.[1] : undefined;
+			if (!validSpace(space) || tag === undefined) return { ok: false, reason: "input-refused" };
+			// The id pattern admits no quote or backslash, so it needs no escaping. A concept matcher refuses an
+			// evidence id (and the reverse), so the tag picks the matcher.
+			const command = `FIND(?x) WHERE { ?x ${tag === "E" ? "EVIDENCE" : "CONCEPT"} {id: "${assertionId}"} }`;
+			const sent = await executeOps(space, [{ language: "KQL", command }]);
+			// A space the nexus will not show is one the caller may not name.
+			if (!sent.ok) return sent.reason === "space-refused" ? { ok: false, reason: "input-refused" } : sent;
+			const op = sent.value[0];
+			if (op === undefined) return { ok: false, reason: "bad-response" };
+			const failure = opFailure(op);
+			if (failure === "space-refused") return { ok: false, reason: "input-refused" };
+			if (failure !== null) {
+				return { ok: false, reason: op.error?.code === "NotFoundOrNotVisible" ? "unavailable" : failure };
+			}
+			if (!Array.isArray(op.result)) return { ok: false, reason: "bad-response" };
+			if (op.result.length === 0) return { ok: false, reason: "unavailable" };
+			const element = op.result.length === 1 ? asRecord(op.result[0]) : null;
+			if (element === null || element.id !== assertionId) return { ok: false, reason: "bad-response" };
+			// The element's own current words, never a name or snippet stand-in: an evidence payload, else a
+			// concept's `text` (where `revise` writes), else the `summary` it was created with.
+			const attributes = asRecord(element.attributes) ?? {};
+			const text = tag === "E" ? asRecord(element.payload)?.inline : (attributes.text ?? attributes.summary);
+			if (typeof text !== "string" || text === "") return { ok: false, reason: "bad-response" };
+			return { ok: true, value: { assertionId, text, concept: stringField(element, "name") ?? assertionId } };
+		} catch (cause) {
+			return { ok: false, reason: classify(cause) };
+		}
+	}
+
+	/** FR-31b: report one settled write attempt to the attribution hook, when one is configured. */
+	function reportWrite(event: AndaWriteEvent): void {
+		if (config === null || config.onWrite === undefined) return;
+		try {
+			config.onWrite(event);
+		} catch {
+			// Observational only: a journaling failure never reaches the write's caller.
+		}
+	}
+
+	/**
+	 * Run one write and report it once it settles: a resolved answer reports `ok` or its refusal reason;
+	 * a rejection reports the thrown cause's closed reason, then rethrows unchanged.
+	 */
+	async function journaled<T>(
+		run: () => Promise<NexusResult<T>>,
+		facts: Omit<AndaWriteEvent, "outcome" | "receiptId">,
+		receiptOf: (value: T) => string | null = () => null,
+	): Promise<NexusResult<T>> {
+		let answer: NexusResult<T>;
+		try {
+			answer = await run();
+		} catch (cause) {
+			reportWrite({ ...facts, outcome: classify(cause), receiptId: null });
+			throw cause;
+		}
+		reportWrite({ ...facts, outcome: answer.ok ? "ok" : answer.reason, receiptId: answer.ok ? receiptOf(answer.value) : null });
+		return answer;
+	}
+
+	const journaledObserve = async (input: ObserveInput): Promise<NexusResult<ObserveReceipt>> =>
+		journaled(
+			() => observe(input),
+			{ method: "observe", space: input.space, actor: input.actor, idempotencyKey: input.idempotencyKey, verb: null, namesWriteVerb: false },
+			(value) => value.receiptId,
+		);
+	const journaledRevise = async (input: ReviseInput): Promise<NexusResult<{ revised: boolean }>> =>
+		journaled(() => revise(input), { method: "revise", space: input.space, actor: null, idempotencyKey: input.idempotencyKey, verb: null, namesWriteVerb: false });
+	// Only a mutating call is journaled: a forget dry run and a known read (kipReadOnly: a FIND, DESCRIBE, …
+	// command naming no write verb anywhere) skip the event entirely, so non-mutating traffic builds nothing
+	// for the hook to discard. Every other executeKip — including one whose verb cannot be read at all, or a
+	// read-led command that also carries a write statement — is journaled, so a write the verb reader
+	// misclassifies still leaves a row (kind `write` when the command names a write verb anywhere, else `unclassified`).
+	const journaledForget = async (input: ForgetInput): Promise<NexusResult<ForgetOutput>> =>
+		input.dryRun ? forget(input) : journaled(() => forget(input), { method: "forget", space: input.space, actor: null, idempotencyKey: null, verb: null, namesWriteVerb: false });
+	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> => {
+		if (config === null || config.onWrite === undefined) return executeKip(space, command, timeoutMs);
+		const verb = kipVerb(command);
+		if (kipReadOnly(command, verb)) return executeKip(space, command, timeoutMs);
+		return journaled(() => executeKip(space, command, timeoutMs), { method: "executeKip", space, actor: null, idempotencyKey: null, verb, namesWriteVerb: kipNamesWriteVerb(command) });
+	};
+
 	return {
 		configured: config !== null,
 		health,
-		executeKip,
-		observe,
+		executeKip: journaledExecuteKip,
+		observe: journaledObserve,
 		recall,
-		revise,
-		forget,
+		revise: journaledRevise,
+		forget: journaledForget,
 		probe,
 		attention,
-		maintain,
+		maintain: async () => ({ ok: false, reason: "not-configured" }),
 		exportDigest,
+		exactRead,
 		snapshot: (): AndaSnapshot => ({ version, lastLatencyMs, lifecycle, operations: { ...operationCounts } }),
 	};
 }

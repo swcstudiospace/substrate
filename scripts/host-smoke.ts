@@ -14,6 +14,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isRecord } from "../packages/corpus/src/guards.ts";
 import { createApiServer } from "../packages/host/src/api.ts";
 import { commit, gitPush, prCreate, type Runner } from "../packages/host/src/hostfns.ts";
 import { parseRoute } from "../packages/host/src/options.ts";
@@ -123,6 +124,7 @@ export function fakeVmPool(pool: Map<string, FakeActor>): (graphId: string) => V
 				readHistory: async () => ({ events: [] }),
 				cancelPrompt: async () => undefined,
 				unload: async () => undefined,
+				delete: async () => undefined,
 			},
 			respondPermission: async () => ({ status: "not_pending" as const }),
 		};
@@ -221,6 +223,7 @@ export function workedVm(actor: WorkedActor): VmHandle {
 			readHistory: async () => ({ events: [] }),
 			cancelPrompt: async () => undefined,
 			unload: async () => undefined,
+			delete: async () => undefined,
 		},
 		respondPermission: async () => {
 			actor.permissionCalls += 1;
@@ -270,11 +273,11 @@ export type TrackerCalls = { notionBodies: unknown[]; linearBodies: unknown[]; h
  * link-only attachment mutation. Every body and header set is recorded for the fields-only scan.
  */
 export function workedTrackerFetch(calls: TrackerCalls): typeof fetch {
-	return (async (url: unknown, init: unknown) => {
+	const fake = async (url: unknown, init: unknown): Promise<Response> => {
 		const u = String(url);
 		const { headers, body } = (init ?? {}) as { headers?: Record<string, string>; body?: string };
 		calls.headers.push({ ...(headers ?? {}) });
-		const parsed = body ? (JSON.parse(String(body)) as Record<string, unknown>) : {};
+		const parsed: unknown = body ? JSON.parse(String(body)) : {};
 		if (u.includes("api.notion.com")) {
 			if (u.includes("/query")) {
 				return new Response(JSON.stringify({ results: [{ id: "page-smoke-1", properties: { "PR URL": { url: null } } }] }), { status: 200 });
@@ -283,7 +286,7 @@ export function workedTrackerFetch(calls: TrackerCalls): typeof fetch {
 			return new Response(JSON.stringify({}), { status: 200 });
 		}
 		calls.linearBodies.push(parsed);
-		const query = String((parsed as { query?: unknown }).query ?? "");
+		const query = String((isRecord(parsed) ? parsed.query : undefined) ?? "");
 		if (query.includes("__type")) {
 			return new Response(JSON.stringify({ data: { __type: { fields: [{ name: "attachmentLinkURL" }] } } }), { status: 200 });
 		}
@@ -291,7 +294,8 @@ export function workedTrackerFetch(calls: TrackerCalls): typeof fetch {
 			return new Response(JSON.stringify({ data: { issue: { id: "issue-smoke-1" } } }), { status: 200 });
 		}
 		return new Response(JSON.stringify({ data: { attachmentLinkURL: { success: true } } }), { status: 200 });
-	}) as unknown as typeof fetch;
+	};
+	return Object.assign(fake, { preconnect: fetch.preconnect });
 }
 
 /**

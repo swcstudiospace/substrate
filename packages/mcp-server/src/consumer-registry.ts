@@ -8,6 +8,7 @@
  * Pure: the switch, the input check, the chain names and the fold of register and retire notes into the current consumers test without a service. Who may register
  * under which programme is decided by the service from the programme's registered owner.
  */
+import { envFlag } from "./env-flag.ts";
 import { redact } from "./redact.ts";
 
 export const CONSUMER_REGISTER_ACTION = "consumer.register";
@@ -21,9 +22,9 @@ export const CONSUMER_PURPOSE_MAX = 240;
 const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const PROGRAMME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
-/** `SUBSTRATE_CONSUMERS`: off unless exactly `on`. */
+/** `SUBSTRATE_CONSUMERS`: off unless `1`, `true`, `yes` or `on`. */
 export function consumersFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 export interface RegisterInput {

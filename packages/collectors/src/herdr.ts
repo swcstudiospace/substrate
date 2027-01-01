@@ -12,16 +12,19 @@
  *   bun packages/collectors/src/herdr.ts --session <name>
  */
 import { createConnection, type Socket } from "node:net";
+import { isRecord } from "../../cli/src/guards.ts";
 import { drainEventSpool, postEvent, SPOOL_DRAIN_MS, type EmitOutcome } from "./emit.ts";
 import { spoolConfig } from "./spool.ts";
 import { branchFor, repoSlug } from "./git-context.ts";
-import type { HerdrPane } from "./herdr-map.ts";
+import { setApprovedAgents, type HerdrPane } from "./herdr-map.ts";
+import { collectorHost, httpPlane, mirrorCheckpoint, reportSessions, restoreCheckpoint, SourceLease, syncIdentities, type Plane, type Positions } from "./plane.ts";
 import {
 	commitReconcile,
 	defaultHerdrStatePath,
 	loadHerdrState,
 	reconcile,
 	saveHerdrState,
+	type HerdrStateFile,
 	type TransitionOutcome,
 } from "./herdr-state.ts";
 
@@ -79,23 +82,10 @@ export function makeLineReader(onLine: (line: string) => void): (chunk: Buffer |
 	};
 }
 
-interface RpcError {
-	code?: string;
-	message?: string;
-}
-
-/** What one request resolves to; `error` is read straight off the reply, so it may be `undefined`. */
+/** What one request resolves to; `error` is read straight off the reply and only tested for presence. */
 interface RpcReply {
 	result?: unknown;
-	error?: RpcError | undefined;
-}
-
-interface RpcMessage {
-	id?: string;
-	result?: unknown;
-	error?: RpcError;
-	event?: string;
-	data?: unknown;
+	error?: unknown;
 }
 
 export interface HerdrCollectorOptions {
@@ -112,6 +102,13 @@ export interface HerdrCollectorOptions {
 	 */
 	drain?: () => Promise<unknown>;
 	drainMs?: number;
+	/** The data plane duties of this collector; null or absent runs as before. */
+	duties?: HerdrDuties | null;
+}
+
+export interface HerdrDuties {
+	readonly plane: Plane;
+	readonly lease: SourceLease;
 }
 
 interface LiveSocket {
@@ -137,6 +134,8 @@ export class HerdrCollector {
 	private readonly drainMs: number;
 	private drainTimer: ReturnType<typeof setInterval> | undefined;
 	private draining: Promise<unknown> | null = null;
+	private readonly duties: HerdrDuties | null;
+	private readonly registered = new Set<string>();
 	private seq = 0;
 	private dirty = false;
 	private stopped = false;
@@ -149,6 +148,7 @@ export class HerdrCollector {
 
 	constructor(options: HerdrCollectorOptions) {
 		this.socketPath = options.socketPath;
+		this.duties = options.duties ?? null;
 		this.statePath = options.statePath;
 		this.debounceMs = options.debounceMs ?? DEBOUNCE_MS;
 		this.pollMs = options.pollMs ?? POLL_MS;
@@ -160,8 +160,11 @@ export class HerdrCollector {
 	}
 
 	static fromArgs(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): HerdrCollector {
+		const socketPath = resolveSocketPath(argv, env);
+		const plane = httpPlane(env.SUBSTRATE_HERDR_SURFACE?.trim() || "omp", env);
 		return new HerdrCollector({
-			socketPath: resolveSocketPath(argv, env),
+			duties: plane === null ? null : { plane, lease: new SourceLease(plane, collectorHost(env), "herdr", socketPath) },
+			socketPath,
 			statePath: defaultHerdrStatePath(env),
 		});
 	}
@@ -183,17 +186,24 @@ export class HerdrCollector {
 			clearTimeout(this.timer);
 			this.timer = undefined;
 		}
-		if (!this.dirty && !this.pumping) return;
+		if (!this.dirty && this.pumping === null) return;
 		this.dirty = true;
 		await this.pump();
 	}
 
 	private pump(): Promise<void> {
-		if (this.pumping) return this.pumping;
+		if (this.pumping !== null) return this.pumping;
 		this.pumping = (async () => {
 			while (this.dirty && !this.stopped) {
 				this.dirty = false;
-				await this.runPass();
+				try {
+					await this.runPass();
+				} catch (cause) {
+					// The pass did not happen: stay dirty, and let the next push or poll retry.
+					this.dirty = true;
+					this.journal(`pass failed: ${String(cause)}`);
+					return;
+				}
 			}
 		})().finally(() => {
 			this.pumping = null;
@@ -218,7 +228,7 @@ export class HerdrCollector {
 		const drain = this.drain;
 		if (drain === null || this.drainTimer) return;
 		this.drainTimer = setInterval(() => {
-			if (this.stopped || this.draining) return;
+			if (this.stopped || this.draining !== null) return;
 			this.draining = drain()
 				.catch(() => undefined)
 				.finally(() => {
@@ -252,8 +262,23 @@ export class HerdrCollector {
 			this.noteOutage();
 			return { emitted: 0, failed: 1 };
 		}
+		const duties = this.duties;
+		if (duties !== null && (await duties.lease.tick()) === "refused") {
+			this.journal("another instance holds the source lease; nothing emitted");
+			return { emitted: 0, failed: 0 };
+		}
 		const loaded = loadHerdrState(this.statePath);
 		const result = reconcile(loaded.state, panes, { seed: loaded.firstRun, now: this.now(), attribute: this.attribute });
+		// A lost state file is rebuilt with the mirrored start times, so open panes keep their session ids.
+		if (duties !== null && loaded.firstRun && result.seeded) {
+			const mirrored = await restoreCheckpoint(duties.plane, duties.lease);
+			for (const [identity, pane] of Object.entries(result.seeded.panes)) {
+				const started = Number(mirrored?.[identity]);
+				if (!Number.isFinite(started)) continue;
+				pane.started_at = new Date(started).toISOString();
+				pane.session_id = `herdr:${pane.terminal_id}:${pane.started_at}`;
+			}
+		}
 		let emitted = 0;
 		let failed = 0;
 		let next = result.seeded;
@@ -267,7 +292,12 @@ export class HerdrCollector {
 				}
 				let outcome: EmitOutcome;
 				try {
-					outcome = await this.post(transition.event, transition.rowId);
+					// The start names the collector that may later close the session (CF-COLLECTORS-05).
+					const event =
+						duties === null || transition.event.kind !== "session.start"
+							? transition.event
+							: { ...transition.event, payload: { ...transition.event.payload, host: duties.lease.host, reporter: duties.plane.surface } };
+					outcome = await this.post(event, transition.rowId);
 				} catch {
 					outcome = { kind: "failed", error: "post threw" };
 				}
@@ -289,8 +319,19 @@ export class HerdrCollector {
 		next = commitReconcile(loaded.state, result, outcomes);
 		}
 		if (!saveHerdrState(this.statePath, next)) this.journal("cannot persist state");
+		if (duties !== null) await this.reportDuties(duties, next);
 		this.syncSockets(panes);
 		return { emitted, failed };
+	}
+
+	private async reportDuties(duties: HerdrDuties, state: HerdrStateFile): Promise<void> {
+		const panes = Object.entries(state.panes);
+		const positions: Positions = Object.fromEntries(panes.map(([identity, pane]) => [identity, String(Date.parse(pane.started_at) || 0)]));
+		await mirrorCheckpoint(duties.plane, duties.lease, positions);
+		await reportSessions(duties.plane, duties.lease, panes.map(([, pane]) => pane.session_id), this.registered);
+		const unmapped = new Map<string, number>(Object.entries(state.counters.unmapped));
+		const mappings = await syncIdentities(duties.plane, "herdr-agent", unmapped);
+		if (mappings !== null) setApprovedAgents(mappings);
 	}
 
 	private noteOutage(): void {
@@ -337,13 +378,13 @@ export class HerdrCollector {
 			finish({ error: { code: "timeout", message: `${method} timed out` } });
 		}, timeoutMs);
 		sock.on("data", makeLineReader((line) => {
-			let msg: RpcMessage;
+			let msg: unknown;
 			try {
-				msg = JSON.parse(line) as RpcMessage;
+				msg = JSON.parse(line);
 			} catch {
 				return;
 			}
-			if (msg.id !== id) return;
+			if (!isRecord(msg) || msg.id !== id) return;
 			clearTimeout(timer);
 			sock.end();
 			finish({ result: msg.result, error: msg.error });
@@ -407,12 +448,13 @@ export class HerdrCollector {
 			socket.write(`${JSON.stringify({ id, method: "events.subscribe", params: { subscriptions } })}\n`);
 		});
 		socket.on("data", makeLineReader((line) => {
-			let msg: RpcMessage;
+			let msg: unknown;
 			try {
-				msg = JSON.parse(line) as RpcMessage;
+				msg = JSON.parse(line);
 			} catch {
 				return;
 			}
+			if (!isRecord(msg)) return;
 			if (msg.error) {
 				this.drop(live);
 				return;

@@ -17,6 +17,7 @@ import {
 	parseTestCounts,
 	runStep,
 	selectSteps,
+	SKIP_GATE_ENV_VARS,
 	skipNote,
 	tailLines,
 	type GateStep,
@@ -38,20 +39,20 @@ const ids = (argv: string[]): string[] => {
 };
 
 describe("parseArgs", () => {
-	test("defaults select the six gate steps and leave the audit out", () => {
+	test("defaults select the seven gate steps and leave the audit out", () => {
 		expect(options([])).toEqual({ audit: false, only: null, skip: [], keepGoing: false, list: false, help: false });
-		expect(ids([])).toEqual(["install", "types", "lint", "tests", "python", "locks"]);
+		expect(ids([])).toEqual(["install", "types", "lint", "tests", "spacetime", "live-board", "python", "locks"]);
 	});
 
 	test("--audit appends the audit; --only names exactly the steps asked for, in gate order", () => {
-		expect(ids(["--audit"])).toEqual(["install", "types", "lint", "tests", "python", "locks", "audit"]);
+		expect(ids(["--audit"])).toEqual(["install", "types", "lint", "tests", "spacetime", "live-board", "python", "locks", "audit"]);
 		expect(ids(["--only", "locks,types"])).toEqual(["types", "locks"]);
 		expect(ids(["--only=audit"])).toEqual(["audit"]);
 	});
 
 	test("--skip removes steps, repeats accumulate, and --only plus --skip compose", () => {
-		expect(ids(["--skip", "install"])).toEqual(["types", "lint", "tests", "python", "locks"]);
-		expect(ids(["--skip=install", "--skip", "tests"])).toEqual(["types", "lint", "python", "locks"]);
+		expect(ids(["--skip", "install"])).toEqual(["types", "lint", "tests", "spacetime", "live-board", "python", "locks"]);
+		expect(ids(["--skip=install", "--skip", "tests"])).toEqual(["types", "lint", "spacetime", "live-board", "python", "locks"]);
 		expect(ids(["--only", "types,tests", "--skip", "tests"])).toEqual(["types"]);
 	});
 
@@ -86,13 +87,21 @@ describe("parseTestCounts and skipNote", () => {
 		expect(parseTestCounts(" 4 pass\n")).toBeNull();
 	});
 
-	test("the skip note appears only when tests were skipped and no scratch database is configured", () => {
+	test("the skip note names every unset gate env var, and is absent when all gates are set", () => {
 		const counts = { pass: 10, skip: 56, fail: 0 };
-		expect(skipNote(counts, {})).toContain("56 tests skipped");
-		expect(skipNote(counts, { SUBSTRATE_TEST_PG_URL: "" })).toContain("SUBSTRATE_TEST_PG_URL is unset");
+		const all = Object.fromEntries(SKIP_GATE_ENV_VARS.map((name) => [name, "set"]));
+		// No gates set: the note names them all, so the skips are summarised, never a false pass.
+		expect(skipNote(counts, {})).toBe(
+			`56 tests skipped; unset gate env var(s) that explain skips: ${SKIP_GATE_ENV_VARS.join(", ")} (a skip is not a pass; CI runs the live suites against a scratch Postgres — see docs/ci.md).`,
+		);
+		// One gate set, the rest unset: only the unset ones are named.
+		const partial = skipNote(counts, { SUBSTRATE_TEST_PG_URL: "postgres://scratch" });
+		expect(partial).toContain("SUBSTRATE_TEST_NATS_URL");
+		expect(partial).not.toContain("SUBSTRATE_TEST_PG_URL,");
 		// The live suites trim the value before they skip, so blank counts as unset here too.
-		expect(skipNote(counts, { SUBSTRATE_TEST_PG_URL: "   " })).toContain("SUBSTRATE_TEST_PG_URL is unset");
-		expect(skipNote(counts, { SUBSTRATE_TEST_PG_URL: "postgres://scratch" })).toBeNull();
+		expect(skipNote(counts, { ...all, SUBSTRATE_TEST_PG_URL: "   " })).toContain("SUBSTRATE_TEST_PG_URL");
+		// Every gate set: no note, whatever the skip count from non-env guards.
+		expect(skipNote(counts, all)).toBeNull();
 		expect(skipNote({ pass: 10, skip: 0, fail: 0 }, {})).toBeNull();
 		expect(skipNote(null, {})).toBeNull();
 	});
@@ -198,14 +207,15 @@ describe("main", () => {
 		expect(empty.written).toContain("no steps selected");
 	});
 
-	test("an all-pass run runs the six gate steps in order, reports the suite counts and exits 0", async () => {
+	test("an all-pass run runs the seven gate steps in order, reports the suite counts and exits 0", async () => {
 		const { ran, run } = fakeRun();
-		const { result, written } = await quietly(() => main([], { run, env: { SUBSTRATE_TEST_PG_URL: "postgres://scratch" } }));
+		const allGates = Object.fromEntries(SKIP_GATE_ENV_VARS.map((name) => [name, "set"]));
+		const { result, written } = await quietly(() => main([], { run, env: allGates }));
 
 		expect(result).toBe(0);
-		expect(ran).toEqual(["install", "types", "lint", "tests", "python", "locks"]);
+		expect(ran).toEqual(["install", "types", "lint", "tests", "spacetime", "live-board", "python", "locks"]);
 		expect(written).toContain("ok   Test suite (0.0s): 12 pass, 3 skip, 0 fail");
-		expect(written).toContain("[verify] pass: install, types, lint, tests, python, locks");
+		expect(written).toContain("[verify] pass: install, types, lint, tests, spacetime, live-board, python, locks");
 		expect(written).not.toContain("FAIL");
 		expect(written).not.toContain("note");
 	});
@@ -237,7 +247,7 @@ describe("main", () => {
 		const { result, written } = await quietly(() => main(["--keep-going"], { run }));
 
 		expect(result).toBe(1);
-		expect(ran).toEqual(["install", "types", "lint", "tests", "python", "locks"]);
+		expect(ran).toEqual(["install", "types", "lint", "tests", "spacetime", "live-board", "python", "locks"]);
 		expect(written).toContain("[verify] FAIL: Typecheck, Repo locks");
 	});
 
@@ -252,22 +262,24 @@ describe("main", () => {
 	test("--audit adds the audit step and --skip leaves one out", async () => {
 		const audited = fakeRun();
 		await quietly(() => main(["--audit"], { run: audited.run }));
-		expect(audited.ran).toEqual(["install", "types", "lint", "tests", "python", "locks", "audit"]);
+		expect(audited.ran).toEqual(["install", "types", "lint", "tests", "spacetime", "live-board", "python", "locks", "audit"]);
 
 		const skipped = fakeRun();
 		await quietly(() => main(["--skip", "install,tests"], { run: skipped.run }));
-		expect(skipped.ran).toEqual(["types", "lint", "python", "locks"]);
+		expect(skipped.ran).toEqual(["types", "lint", "spacetime", "live-board", "python", "locks"]);
 	});
 
-	test("skipped live tests are noted unless a scratch database is configured (blank counts as unset)", async () => {
+	test("skipped live tests are noted with the unset gates, unless every gate is set (blank counts as unset)", async () => {
+		const all = Object.fromEntries(SKIP_GATE_ENV_VARS.map((name) => [name, "set"]));
 		for (const [env, noted] of [
 			[{}, true],
-			[{ SUBSTRATE_TEST_PG_URL: "   " }, true],
-			[{ SUBSTRATE_TEST_PG_URL: "postgres://scratch" }, false],
+			[{ ...all, SUBSTRATE_TEST_PG_URL: "   " }, true],
+			[all, false],
 		] as const) {
 			const { run } = fakeRun();
 			const { written } = await quietly(() => main(["--only", "tests"], { run, env }));
-			expect(written.includes("3 tests skipped because SUBSTRATE_TEST_PG_URL is unset")).toBe(noted);
+			expect(written.includes("3 tests skipped; unset gate env var(s)")).toBe(noted);
+			if (noted) expect(written).toContain("SUBSTRATE_TEST_PG_URL");
 		}
 	});
 });
@@ -296,7 +308,7 @@ describe("the gate matches the CI workflow", () => {
 	});
 
 	test("the boot-gate job is report-only, opt-in on its own variable, and runs only the install and `bun run gate:boot`", () => {
-		const job = between("boot-gate");
+		const job = between("boot-gate", "live-stores");
 		// The harness refuses a checkout without node_modules, so the install is a prerequisite, not part of the gate.
 		expect(runLines(job)).toEqual(["bun install --frozen-lockfile", "bun run gate:boot"]);
 		expect(job).toMatch(/^ {4}continue-on-error: true$/m);
@@ -319,9 +331,12 @@ describe("the gate matches the CI workflow", () => {
 		const sameRepoOnly = "(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)";
 		// A deliberate table: adding, removing or editing a job's condition must be reflected here.
 		const expected: Record<string, string> = {
+			"python-quality": `vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
+			"secret-scan": "vars.CI_ENABLED == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))",
 			verify: `vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
 			"dependency-audit": "vars.CI_ENABLED == 'true' && github.event_name != 'pull_request'",
 			"boot-gate": `vars.CI_ENABLED == 'true' && vars.BOOT_GATE == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
+			"live-stores": `vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
 		};
 		const jobsSection = workflow.slice(workflow.indexOf("\njobs:\n"));
 		const ids = [...jobsSection.matchAll(/^ {2}([a-z][a-z-]*):$/gm)].map((match) => match[1] as string);

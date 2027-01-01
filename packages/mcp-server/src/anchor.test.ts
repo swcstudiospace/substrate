@@ -7,7 +7,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import { formatMemo, formatMemoV2, headsRoot, parseMemo } from "@substrate/ledger";
-import { GreptimeError, type GraphChainLeafRow, INGEST_LAG_MS } from "./greptime.ts";
+import { type GraphChainLeafRow, INGEST_LAG_MS } from "./greptime.ts";
+import { GreptimeError } from "./greptime-errors.ts";
 import {
 	ADDRESS_MEMO_LIMIT,
 	ANCHOR_LOOKBACK_MS,
@@ -15,14 +16,21 @@ import {
 	DEVNET_GENESIS_HASH,
 	MAX_HOURS_PER_RUN,
 	UsageError,
+	anchorPlaneOptions,
+	runOnAnchorPlane,
+	type AnchorPlane,
 	parseAnchorArgs,
 	runAnchorJob,
+	startAnchorPlane,
+	type AnchorPlaneOptions,
 	type AnchorDeps,
 	type AnchorEnv,
 	type ChainMember,
 } from "./anchor.ts";
+import { type FabricDataplaneSettings, loadFabricDataplaneSettings } from "./config.ts";
 import { headRecordsFromLeaves } from "./event.ts";
 import type { NewAnchor } from "./greptime.ts";
+import { NatsPlane, type NatsPort } from "./planes/nats.ts";
 import type { EmitResult, HourDigest } from "./service.ts";
 import type { EventInput } from "./types.ts";
 const H10 = Date.UTC(2026, 8, 26, 10);
@@ -304,6 +312,39 @@ describe("runAnchorJob candidates and exits", () => {
 		expect(result).toEqual({ code: 0, anchored: 1, adopted: 0, failed: 0 });
 		expect(inserts).toHaveLength(1);
 		expect(inserts[0]?.period_start).toBe(new Date(late).toISOString());
+	});
+
+	test("an identical duplicate member row (an ingest retry that also survived) does not wedge the hour", async () => {
+		// Production, 2026-12-30T18:00Z: one event of the hour is stored twice in
+		// `agent_events`, byte-identical — a first record and a retry, both kept by the
+		// append-only table. The raw row count (1418) exceeded the member count (1417)
+		// and the hour failed every run, blocking every later hour behind it.
+		const { deps: d, inserts, leafInserts } = deps({
+			eventRows: (ids) => {
+				const rows = memberRows(ids);
+				const retry = memberRows(["evt_2"])[0];
+				return retry === undefined ? rows : [...rows, retry];
+			},
+		});
+		const result = await runAnchorJob(d);
+		expect(result).toEqual({ code: 0, anchored: 1, adopted: 0, failed: 0 });
+		expect(inserts).toHaveLength(1);
+		expect(leafInserts).toHaveLength(3);
+	});
+
+	test("a conflicting duplicate member row fails the hour and writes nothing", async () => {
+		const { deps: d, inserts, leafInserts } = deps({
+			eventRows: (ids) => {
+				const rows = memberRows(ids);
+				const original = memberRows(["evt_2"])[0];
+				return original === undefined ? rows : [...rows, { ...original, hash: hashOf("evt_999") }];
+			},
+		});
+		const result = await runAnchorJob(d);
+		expect(result.code).toBe(1);
+		expect(result.failed).toBe(1);
+		expect(inserts).toEqual([]);
+		expect(leafInserts).toEqual([]);
 	});
 
 describe("C12: onAnchored hook", () => {
@@ -944,8 +985,10 @@ describe("parseAnchorArgs", () => {
 			anchored_at: new Date(H10).toISOString(),
 			stale_hashes: null,
 		};
+		const published: { subject: string; payload: unknown; key: string }[] = [];
 		const { deps: d, emitted, inserts, invocations } = deps({
 			options: { onlyPeriodMs: H10 },
+			publish: async (subject, payload, key) => { published.push({ subject, payload, key }); return { ok: true }; },
 			greptime: {
 				firstIngestMs: async () => H10,
 				anchorsBetween: async () => [anchored],
@@ -976,6 +1019,7 @@ describe("parseAnchorArgs", () => {
 		expect(invocations).toEqual([]);
 		expect(inserts).toEqual([]);
 		expect(written(emitted)[0]?.payload).toMatchObject({ adopted: true, tx_sig: SIG });
+		expect(published).toEqual([{ subject: "fabric.ledger.anchor.sent", payload: { hour: new Date(H10).toISOString(), root: ROOT, count: 3, tx_sig: SIG }, key: String(ROOT) }]);
 	});
 
 	test("a --period re-run older than the lookback never anchors twice", async () => {
@@ -1211,5 +1255,169 @@ describe("anchored hours and the heads read", () => {
 		expect(invocations).toEqual([]);
 		expect(inserts).toEqual([]);
 		expect(emitted).toEqual([]);
+	});
+});
+
+describe("fabric envelopes (XFD-66)", () => {
+	interface Published {
+		subject: string;
+		payload: Record<string, unknown>;
+		key: string;
+	}
+	function bus(behavior: "ok" | "refuse" | "throw" = "ok"): { published: Published[]; publish: NonNullable<AnchorDeps["publish"]> } {
+		const published: Published[] = [];
+		return {
+			published,
+			publish: async (subject, payload, key) => {
+				published.push({ subject, payload, key });
+				if (behavior === "throw") throw new Error("nats down");
+				return { ok: behavior === "ok" };
+			},
+		};
+	}
+	const oneHour = { onlyPeriodMs: H10 };
+
+	test("an anchored hour publishes exactly one sent envelope: hour, root, count and signature, keyed by the root", async () => {
+		const { published, publish } = bus();
+		const { deps: d } = deps({ options: oneHour, publish });
+		expect(await runAnchorJob(d)).toMatchObject({ code: 0, anchored: 1 });
+		const { root, event_count: count } = digest(H10);
+		expect(published).toEqual([{ subject: "fabric.ledger.anchor.sent", payload: { hour: new Date(H10).toISOString(), root, count, tx_sig: SIG }, key: String(root) }]);
+	});
+
+	test("a failed send publishes exactly one failed envelope with no signature, under a key its later success does not share", async () => {
+		const { published, publish } = bus();
+		const { deps: d } = deps({ options: oneHour, publish });
+		const cli = d.runner;
+		d.runner = async (argv) => (argv[1] === "pubkey" ? cli(argv) : { code: 1, stdout: "", stderr: "rpc said no" });
+		expect(await runAnchorJob(d)).toMatchObject({ code: 1, failed: 1 });
+		const { root, event_count: count } = digest(H10);
+		expect(published).toEqual([{ subject: "fabric.ledger.anchor.failed", payload: { hour: new Date(H10).toISOString(), root, count, tx_sig: null }, key: `failed:${root}` }]);
+	});
+
+	test("a read-back that does not match is one failed envelope that names the signature", async () => {
+		const { published, publish } = bus();
+		const { deps: d } = deps({ options: oneHour, publish });
+		d.rpc = { ...d.rpc, transactionMemo: async () => null };
+		await runAnchorJob(d);
+		expect(published.map((p) => [p.subject, p.payload.tx_sig])).toEqual([["fabric.ledger.anchor.failed", SIG]]);
+	});
+
+	test("an hour whose data is damaged has no root: null fields, keyed by the hour", async () => {
+		const { published, publish } = bus();
+		const { deps: d } = deps({ options: oneHour, publish, digests: new Map([[H10, new GreptimeError("hour member evt_1 has no event row")]]) });
+		await runAnchorJob(d);
+		const hour = new Date(H10).toISOString();
+		expect(published).toEqual([{ subject: "fabric.ledger.anchor.failed", payload: { hour, root: null, count: null, tx_sig: null }, key: `failed:${hour}` }]);
+	});
+
+	test("an anchored hour whose note is lost publishes one failed envelope, not sent", async () => {
+		const { published, publish } = bus();
+		const { deps: d } = deps({ options: oneHour, publish });
+		d.substrate = { ...d.substrate, emit: (async () => ({ stored: false })) as unknown as AnchorDeps["substrate"]["emit"] };
+		expect((await runAnchorJob(d)).code).toBe(1);
+		expect(published.map((p) => p.subject)).toEqual(["fabric.ledger.anchor.failed"]);
+	});
+
+	test("a bus that refuses or throws changes nothing, and with no bus or a dry run nothing is published", async () => {
+		const plain = deps({ options: oneHour });
+		const expected = await runAnchorJob(plain.deps);
+		for (const behavior of ["refuse", "throw"] as const) {
+			const run = deps({ options: oneHour, publish: bus(behavior).publish });
+			expect(await runAnchorJob(run.deps)).toEqual(expected);
+			expect(run.inserts).toEqual(plain.inserts);
+			expect(run.emitted).toEqual(plain.emitted);
+			expect(run.invocations).toEqual(plain.invocations);
+		}
+		const { published, publish } = bus();
+		await runAnchorJob(deps({ options: { ...oneHour, dryRun: true }, publish }).deps);
+		expect(published).toEqual([]);
+	});
+
+	test("through the NATS plane the root is the message id, and mode off never reaches the port", async () => {
+		const sent: { subject: string; payload: string; msgId: string }[] = [];
+		const port: NatsPort = { publish: async (message) => void sent.push(message), pull: async () => [], lastOnSubject: async () => null, probe: async () => {}, close: async () => {} };
+		for (const mode of ["off", "shadow"] as const) {
+			const plane = new NatsPlane({ mode, port });
+			await runAnchorJob(deps({ options: oneHour, publish: (subject, payload, dedupeKey) => plane.publish(subject, payload, { dedupeKey }) }).deps);
+			expect(sent).toHaveLength(mode === "off" ? 0 : 1);
+		}
+		expect(sent[0]?.msgId).toBe(String(digest(H10).root));
+	});
+});
+
+describe("FR-17: anchor plane options carry the configured stream", () => {
+	const settings = (over: Partial<FabricDataplaneSettings>): FabricDataplaneSettings => ({
+		...loadFabricDataplaneSettings({ SUBSTRATE_NATS: "shadow", SUBSTRATE_NATS_URL: "nats://127.0.0.1:4222" }),
+		...over,
+	});
+
+	test("the operator-named stream and its byte cap reach startNatsPlane", () => {
+		const options = anchorPlaneOptions(settings({ natsStream: "CONTINUUM_MACHINES", natsStreamMaxBytes: 1_073_741_824 }));
+		expect(options.mode).toBe("shadow");
+		expect(options.servers).toBe("nats://127.0.0.1:4222");
+		expect(options.stream).toBe("CONTINUUM_MACHINES");
+		expect(options.streamMaxBytes).toBe(1_073_741_824);
+	});
+
+	test("an unnamed stream stays undefined, so the plane default applies", () => {
+		const options = anchorPlaneOptions(settings({}));
+		expect(options.stream).toBeUndefined();
+		expect(options.streamMaxBytes).toBeUndefined();
+	});
+
+	test("the entry's plane start receives the operator-named stream", async () => {
+		const calls: AnchorPlaneOptions[] = [];
+		const plane = await startAnchorPlane(settings({ natsStream: "CONTINUUM_MACHINES" }), false, async (options) => {
+			calls.push(options);
+			return "plane";
+		});
+		expect(plane).toBe("plane");
+		expect(calls.map((options) => options.stream)).toEqual(["CONTINUUM_MACHINES"]);
+	});
+
+	test("a dry run never starts the plane, and a rejected start falls back to no plane", async () => {
+		let starts = 0;
+		const start = async (): Promise<string> => {
+			starts += 1;
+			throw new Error("connect refused");
+		};
+		expect(await startAnchorPlane(settings({}), true, start)).toBeNull();
+		expect(starts).toBe(0);
+		expect(await startAnchorPlane(settings({}), false, start)).toBeNull();
+		expect(starts).toBe(1);
+	});
+
+	test("a start that throws before returning a promise also falls back to no plane", async () => {
+		const start = (): Promise<string> => {
+			throw new Error("bad servers");
+		};
+		expect(await startAnchorPlane(settings({}), false, start)).toBeNull();
+	});
+
+	test("a rejected plane close never replaces the job's result or its error, and the plane closes either way", async () => {
+		let closes = 0;
+		const published: { subject: string; dedupeKey: string }[] = [];
+		const plane: AnchorPlane = {
+			publish: async (subject, _payload, options) => {
+				published.push({ subject, dedupeKey: options.dedupeKey });
+				return { ok: true };
+			},
+			close: async () => {
+				closes += 1;
+				throw new Error("close refused");
+			},
+		};
+		const code = await runOnAnchorPlane(plane, async (publish) => {
+			await publish?.("fabric.ledger.anchor.sent", { hour: "h", root: "r", count: 1, tx_sig: null }, "r");
+			return 1;
+		});
+		expect(code).toBe(1);
+		expect(published).toEqual([{ subject: "fabric.ledger.anchor.sent", dedupeKey: "r" }]);
+		expect(closes).toBe(1);
+		const jobError = new Error("job failed");
+		await expect(runOnAnchorPlane(plane, async () => { throw jobError; })).rejects.toBe(jobError);
+		expect(closes).toBe(2);
+		expect(await runOnAnchorPlane(null, async (publish) => publish === undefined)).toBe(true);
 	});
 });

@@ -86,8 +86,8 @@ const MAX_PROOF_REF = 200;
 const MAX_DETAIL = 200;
 
 function oneLine(value: string, max: number): string {
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: strips C0/DEL control characters from untrusted text
-	const flat = value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+	// Runs of C0/DEL control characters (Cc without C1), from untrusted text.
+	const flat = value.replace(/[^\P{Cc}\u0080-\u009f]+/gu, " ").trim();
 	return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
