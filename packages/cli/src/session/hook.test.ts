@@ -271,6 +271,31 @@ describe("session hook todo and nudges", () => {
 		expect(r.out).toEqual([]);
 		expect(r.err).toEqual([]);
 	});
+
+	test("a first publish that succeeded stands when a later convergence publish fails", async () => {
+		let round = 0;
+		const { r, sent } = meshRig(async (url) => {
+			if (url.endsWith("/presence/publish")) {
+				round += 1;
+				if (round === 1) {
+					const taskDir = join(dirname(await resolvePendingDir(r.dir, spawnRunner)), "substrate-tasks", createHash("sha256").update(SESSION).digest("hex"));
+					mkdirSync(taskDir, { recursive: true });
+					writeFileSync(join(taskDir, "1000.json"), JSON.stringify({ content: "changed", status: "pending" }));
+					return Response.json({ ok: true });
+				}
+				return new Response("{}", { status: 503 });
+			}
+			return Response.json({ ok: true });
+		});
+		const stdin = envelope(r, { hook_event_name: "PostToolUse", tool_name: "TaskCreate", tool_input: { subject: "first", description: "d" }, tool_response: { task: { id: "1", subject: "first" } } });
+		expect(await hook(r, stdin, "todo", "--verbose")).toBe(EXIT_DONE);
+		expect(sent).toHaveLength(2);
+		expect(r.out).toEqual([]);
+		const line = verboseLine(r);
+		expect(line).toContain("published the work board");
+		expect(line).not.toContain("skipped");
+		expect(line).not.toContain("did not take");
+	});
 });
 
 /** The one stderr line of a `--verbose` run. */

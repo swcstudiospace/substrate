@@ -18,7 +18,7 @@ Substrate 40, SPE-51522. Agents publish what they are working on right now; anyo
 
 `presence_publish` also takes `items: [{ id, text, status }]`, the agent's todo list. `status` is `pending`, `in_progress`, `completed` or `blocked`. At most 30 items; an `id` is 1 to 64 characters and unique in the list, `text` at most 300 characters; both are redacted. Each publish replaces the whole list (none publishes an empty one). An optional `steering_session_id` is the publisher's live-steering `ls_…` handle, for when `session_id` is not it; readers never see it.
 
-The Claude Code `TaskCreate`/`TaskUpdate` hooks keep one task file per task. After a successful publish they re-read the session's on-disk task list and keep republishing while another parallel hook changes it, within the hook's time budget and a bounded number of rounds, so a slower hook republishes a fresher list before finishing.
+The Claude Code `TaskCreate`/`TaskUpdate` hooks keep one task file per task. After a successful publish they re-read the session's on-disk task list and keep republishing while another parallel hook changes it, within the hook's time budget and at most 16 publish rounds, so a slower hook republishes a fresher list before finishing. After each publish, including the last allowed round, the session's on-disk task list is read again; if files change after that read, the next hook converges.
 
 `presence_who` returns each published holder's `items`, each with `since` (when its text or status last changed), and a `state`:
 
