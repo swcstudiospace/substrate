@@ -118,7 +118,7 @@ class StatelessHttpTransport implements Transport {
 			if ("error" in message) this.onreply(message.id, true);
 			else if ("result" in message) this.onreply(message.id, message.result["isError"] === true);
 		}
-		return this.inner.send(message, options);
+		return this.inner.send(message, options?.relatedRequestId === undefined ? undefined : { relatedRequestId: options.relatedRequestId });
 	}
 
 	close(): Promise<void> {

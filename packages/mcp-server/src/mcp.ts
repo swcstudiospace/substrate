@@ -5077,7 +5077,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					title: "Receipts for a message you sent",
 					description:
 						"The receipt trail of one agent message (F11): queued, delivered (the target's directives read first served it), read (the target's owner said so with steering_mark_read), " +
-						"applied or declined (the target's acknowledgement). Only the sender (proved by its own session binding) or an operator may ask; anyone else gets not-found. A kind with no " +
+						"applied or declined (the target's acknowledgement). Only the sender (proved by its own session binding) or an operator may ask; anyone else gets not-found. A directive queued through " +
+					"steering_queue by a human author is covered too (ENH-061): its chain is rebuilt from the steering audit record — queued, plus the acknowledgement as applied or declined; " +
+					"delivered and read have no durable evidence for a queued directive and stay absent. For those, the author principal's own surface or an operator may ask. A kind with no " +
 						"evidence is absent. With a coord_handoff key the receipt is signed (key id k1) and verifiable through coord_handoff_verify. A read: it changes nothing.",
 					inputSchema: {
 						directive_id: z.string(),

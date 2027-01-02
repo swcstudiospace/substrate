@@ -368,13 +368,13 @@ import { cancelSubscription, cancelSubscriptions, insightsRun, loadSubscriptions
 import { sessionNoteLines, sessionsRun, sessionsWindowPlane } from "./dataplane/hooks/sessions.ts";
 import { recordCalibrationSample, seedSubscriptions } from "./dataplane/features/insights/index.ts";
 import type { CacheCounters, DigestEntry, DigestFilter, FabricReport, ObjectiveReading, ObjectiveSample, RollupLayer } from "./dataplane/features/insights/ports.ts";
-import { archiveCapsule, focusHolders, publishFocus, retractFocus, shadowGrantAllows } from "./dataplane/features/sessions/index.ts";
+import { archiveCapsule, focusHolders, publishFocus, retractFocus, shadowGrantAllows, type FocusData } from "./dataplane/features/sessions/index.ts";
 import { FEATURE_MODULES } from "./dataplane/engine/registry.ts";
 import { UnavailableFeatureStore } from "./dataplane/engine/store.ts";
 import { BankSink, type BankSinkCounts } from "./dataplane/bank-sink.ts";
-import { receiptId } from "./dataplane/contracts.ts";
+import { memberForTool, ownToolName, receiptId } from "./dataplane/contracts.ts";
 import { buildToolCallReceipt, captureOf, inputCapture, isReceiptEvent, pinReceipt, receiptKey } from "./dataplane/receipts.ts";
-import { ServerReceipts } from "./dataplane/server-receipts.ts";
+import { ServerReceipts, syntheticReceiptSessionId } from "./dataplane/server-receipts.ts";
 import { ReceiptWriter, type ReceiptCounts } from "./dataplane/receipts-store.ts";
 import { emitRetainWarning, forwardRetain, replayRetain, retainDocumentId, type ForwardOutcome, type RetainDeps, type RetainOutboxSink } from "./memory-retain.ts";
 import { mergeDerivedHits, type MergedMemoryResults } from "./memory-search.ts";
@@ -555,7 +555,7 @@ import { evaluatePreconditions, foldPhaseNotes, framedBody, listView as phaseLis
 import { LOOP_PHASES as PHASE_LOOP_PHASES } from "./loop-event.ts";
 // phase-F24:end
 import { SESSION_ID_RE as MESSAGE_SESSION_ID_RE } from "./planning/presence.ts";
-import { buildReceipts, MESSAGE_DELIVERED_ACTION, MESSAGE_KINDS, MESSAGE_QUEUED_ACTION, MESSAGE_READ_ACTION, MessageIndex, receiptBody, type MessageMeta } from "./steering-messaging.ts";
+import { buildReceipts, MESSAGE_DELIVERED_ACTION, MESSAGE_KINDS, MESSAGE_QUEUED_ACTION, MESSAGE_READ_ACTION, MessageIndex, receiptBody, type MessageMeta, type Receipt } from "./steering-messaging.ts";
 // phase-F11:end
 import { DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_INPUT, LIVE_SESSION_UPDATE_INPUT, LiveSessionBoundary, LiveSessionBoundaryError, liveSessionNotFound, SESSION_BINDING_INPUT, STEERING_ACKNOWLEDGE_INPUT, STEERING_LIST_INPUT, STEERING_QUEUE_INPUT, type LiveCallFailure, type LiveSessionAuditPort, type LiveSessionInvocation, type PreparedLiveCall, type PreparedLiveDispatch, type SteeringWiring } from "./planning/steering-tools.ts";
 import { SteeringInbox, steeringRecordsFromEntries, type SteeringHistorySink, type SteeringRecord } from "./planning/steering.ts";
@@ -785,8 +785,9 @@ import type { BriefDigestInput } from "./brief-sessions.ts";
 import { ObservationLog, parseShadowGrant, SHADOW_WINDOW, shadowAllowed, shadowLimit, shadowPage, type ShadowGrant } from "./session-shadow.ts";
 // phase-F13:end
 // phase-F1:begin
-import { derivePresenceState, PRESENCE_MAX_FILE_LENGTH, PRESENCE_MAX_FILES, PRESENCE_MAX_INTENT, PRESENCE_MAX_ITEM_ID, PRESENCE_MAX_ITEM_TEXT, PresenceBoard, normalizePresencePath, pathsOverlap, presenceTtlS, readWorkItems, type PresenceHolder } from "./presence.ts";
-import { evaluate as evaluateWorkDrift, restoreUnqueued, type WorkDriftMemory } from "./work-drift.ts";
+import { derivePresenceState, PRESENCE_MAX_FILE_LENGTH, PRESENCE_MAX_FILES, PRESENCE_MAX_INTENT, PRESENCE_MAX_ITEM_ID, PRESENCE_MAX_ITEM_TEXT, PresenceBoard, normalizePresencePath, pathsOverlap, presenceTtlS, readWorkItems, type PresenceEntry, type PresenceHolder } from "./presence.ts";
+import { adoptRestored, evaluate as evaluateWorkDrift, restoreUnqueued, type WorkDriftMemory, type WorkItemMemory } from "./work-drift.ts";
+import { readWorkDriftState, workDriftStatePath, writeWorkDriftState } from "./work-drift-state.ts";
 import { peekContext, type Peek, type PEEK_INPUT, type PeekRefused } from "./context-window/peek.ts";
 import { followAccess, followJudge, noteObserved } from "./dataplane/features/sessions/shadow.ts";
 import { NUDGE_LIMIT, proposeNudges, rankPeers } from "./nudges/engine.ts";
@@ -1730,6 +1731,9 @@ function derivedSource(bank: string): RankedSourceName {
 	return /anda|nexus/.test(bank) ? "anda" : "hindsight";
 }
 
+/** What nudge signals read of a holder: the board's entries and a stored focus alike. */
+type NudgeHolder = Pick<PresenceEntry, "surface" | "session_id" | "repo" | "files" | "intent" | "items" | "steering_session_id">;
+
 export class Substrate {
 	readonly index: IndexStore | null;
 	/** Phase 68: the registry store a test injected, `null` for none; undefined builds it from the index on first use (see `worktreeAccess`). */
@@ -1743,9 +1747,19 @@ export class Substrate {
 	private readonly workDrift = new Map<string, { checkedAtMs: number; memory: WorkDriftMemory; pass: Promise<void> | null }>();
 	private workDriftRefusalLogged = false;
 	private workDriftFailureLogged = false;
-	/** NG-169: what was delivered and not yet followed, and when each surface last recalled memory. Both are in process. */
+	/** The redirect limits stored before this process started, read once; entries move into `workDrift` per surface. */
+	private workDriftRestore: Promise<Map<string, WorkItemMemory>> | null = null;
+	/** The last state write, so writes never overlap. */
+	private workDriftWrite: Promise<void> = Promise.resolve();
+	private workDriftWriteFailureLogged = false;
+	/** NG-169: what was delivered and not yet followed. In process. */
 	private readonly nudgeLedger = new NudgeLedger();
+	/**
+	 * NG-169: when each surface last recalled memory with no session (the surface-wide fallback), and when each
+	 * session on a surface last recalled. Separate in-process maps: session traffic can never evict a surface fallback.
+	 */
 	private readonly recalledAtMs = new Map<string, number>();
+	private readonly recalledSessionAtMs = new Map<string, number>();
 	/** DM-167-02: the telemetry half of the tool-call hook, set once the planes started with tool telemetry on. */
 	private toolTelemetryRecord: ((report: ToolCallReport) => void) | null = null;
 	// phase-F6:begin
@@ -4387,6 +4401,9 @@ export class Substrate {
 			this.observer.eventReplay?.({ result: "deduplicated" });
 			return result;
 		}
+		// CDP-158-04: only the server's own receipt of a call it dispatched counts as follow-through;
+		// a caller-emitted `tool.receipt` can be fabricated for its own surface (Muse F-5).
+		if (options.serverReceipt === true && result.stored === true) this.noteServerReceiptFollowThrough(result.event);
 		if (this.serverReceipts !== null && options.serverReceipt !== true && (result.stored || result.buffered === true)) {
 			const capture = inputCapture(input);
 			if (capture !== null) this.serverReceipts.reported(input.surface, capture, input.session_id);
@@ -4436,6 +4453,18 @@ export class Substrate {
 		// phase-F21:begin
 		if (this.config.loopCheckpoint !== "off" && event.graph_id !== undefined && event.graph_id !== null && event.payload?.["action"] === "loop.transition") this.queueLoopSnapshot(event.graph_id, event.id);
 		// phase-F21:end
+	}
+
+	/** Nudge follow-through from the server's own receipt: a call the dispatch hook never saw still counts. Caller-emitted receipts never do. */
+	private noteServerReceiptFollowThrough(event: SubstrateEvent): void {
+		if (this.config.nudges === "off" || isGuestSurface(event.surface)) return;
+		const capture = captureOf(event);
+		if (capture === null || capture.outcome !== "ok") return;
+		const parsed = Date.parse(event.ts);
+		if (!Number.isFinite(parsed)) return;
+		// A synthetic chain id is not a caller's session: suppressing for it would miss the surface fallback.
+		const session = event.session_id === null || event.session_id === syntheticReceiptSessionId(event.surface, capture.started_at) ? undefined : event.session_id;
+		this.observeToolCall(event.surface, ownToolName(memberForTool(capture.tool), capture.tool), parsed, session);
 	}
 
 	/** Reports a non-SQL dataset this server writes (CF-SUBSTRATE-01). */
@@ -12294,7 +12323,7 @@ export class Substrate {
 			const p = queued.payload;
 			meta = { directive_id: id, from_surface: String(p["from_surface"]), from_session: String(p["from_session"]), to_surface: String(p["to_surface"]), to_session: String(p["to_session"]), repo: String(p["repo"]), kind: p["kind"] === "redirect" ? "redirect" : "annotate", queued_at: String(p["queued_at"]) };
 		}
-		if (meta === undefined) return this.messageNotFound();
+		if (meta === undefined) return this.queueReceipts(caller, id);
 		if (!caller.isOperator) {
 			const from = typeof input.proposer_session_id === "string" ? input.proposer_session_id : "";
 			const binding = typeof input.proposer_session_binding === "string" ? input.proposer_session_binding : undefined;
@@ -12308,6 +12337,53 @@ export class Substrate {
 		// phase-UI:begin
 		return { status: 200, body: { ok: true, receipt: signHandoff(body, signer, new Date()), ...(this.config.uiCards ? { card: steeringReceiptCard(body) } : {}) } };
 		// phase-UI:end
+	}
+
+	/**
+	 * ENH-061 (GAP-003): receipts for a directive queued through the steering queue by a human author, which the
+	 * F11 trail above does not cover (it knows only agent messages and their `steering-msg:` ledger chain). A
+	 * queued directive's lifecycle lives in the steering inbox and the durable audit log, so the chain is
+	 * rebuilt from the record: `queued` at its queue time, plus its acknowledgement as `applied` or `declined`.
+	 * `delivered` and `read` have no durable evidence for a queued directive and stay absent — a receipt is
+	 * never inferred. Entitled: an operator, or the author principal's own surface (a human author holds no
+	 * session binding to prove; the surface is what the caller presents). Anyone else, an agent-authored queue
+	 * directive, and an unknown id all answer the same not-found, so existence is never leaked.
+	 */
+	private async queueReceipts(caller: { surface: Surface | null; isOperator: boolean }, id: string): Promise<{ status: number; body: Record<string, unknown> }> {
+		const record = this.steering.inbox?.get(id) ?? (await this.durableDirectiveRecord(id));
+		if (record === null || record.directive.author.kind !== "human") return this.messageNotFound();
+		if (!caller.isOperator && caller.surface !== record.directive.author.principalId) return this.messageNotFound();
+		const queuedAt = new Date(record.queuedAtMs).toISOString();
+		const receipts: Receipt[] = [{ kind: "queued", at: queuedAt }, ...buildReceipts([], record)];
+		const meta: MessageMeta = { directive_id: id, from_surface: record.directive.author.principalId, from_session: "", to_surface: "", to_session: record.directive.targetSessionId, repo: "", kind: record.directive.action === "redirect" ? "redirect" : "annotate", queued_at: queuedAt };
+		const body = receiptBody(meta, receipts, new Date().toISOString());
+		const signer = this.config.handoffKeyId ? { key_id: this.config.handoffKeyId, key: this.config.handoffKeys.get(this.config.handoffKeyId) ?? "" } : null;
+		// phase-UI:begin
+		return { status: 200, body: { ok: true, receipt: signHandoff(body, signer, new Date()), ...(this.config.uiCards ? { card: steeringReceiptCard(body) } : {}) } };
+		// phase-UI:end
+	}
+
+	/** The durable audit record of one directive, open or acknowledged, or null when the log holds no such id (or cannot be read). */
+	private async durableDirectiveRecord(id: string): Promise<SteeringRecord | null> {
+		const sink = this.steeringDurable;
+		if (sink === null) return null;
+		let target: string | null;
+		try {
+			target = await sink.targetSessionOf(id);
+		} catch {
+			return null;
+		}
+		if (target === null) return null;
+		const pages = await Promise.all([
+			sink.readOpenDirectives({ sessionId: target, limit: STEERING_ACKNOWLEDGED_HISTORY_LIMIT }),
+			sink.readRecent({ sessionId: target, limit: STEERING_ACKNOWLEDGED_HISTORY_LIMIT }),
+		]);
+		for (const page of pages) {
+			if (!page.ok) continue;
+			const record = steeringRecordsFromEntries(page.value.entries).find((candidate) => candidate.directive.id === id);
+			if (record !== undefined) return record;
+		}
+		return null;
 	}
 	// phase-F11:end
 	// phase-F24:begin
@@ -13975,10 +14051,25 @@ export class Substrate {
 		if (handle === null) return invalid(STEERING_HANDLE_PROBLEM);
 		const items = read.items.map((item) => ({ ...item, id: redact(item.id).slice(0, PRESENCE_MAX_ITEM_ID), text: redact(item.text).slice(0, PRESENCE_MAX_ITEM_TEXT) }));
 		const ttlS = presenceTtlS(this.config.presence, items);
+		// A board that holds nothing for this session (a restart, or an expired entry) stamps every item as new.
+		const fresh = board.entry(callerSurface, sessionId) === undefined;
 		const outcome = board.publish(callerSurface, { repo, session_id: sessionId, files, intent: redact(intentRaw.trim()), items, ...(handle === undefined ? {} : { steering_session_id: handle }) }, ttlS);
 		if (!outcome.ok) return { status: 429, body: { ok: false, error: "presence.capacity", reason: outcome.reason, problem: "the presence board is full; retract an entry or wait for one to expire" } };
 		mirror?.publishPresence({ surface: callerSurface, sessionId, repo, files, intent: outcome.entry.intent, ttlS });
-		if (focus !== null) await publishFocus(focus.serverContext(), callerSurface, { repo, sessionId, files, intent: outcome.entry.intent, items: outcome.entry.items, ttlS });
+		if (focus !== null) {
+			if (fresh && items.length > 0) {
+				try {
+					const stored = await focusHolders(focus.serverContext(), { repo, repos: null, surface: callerSurface });
+					const holder = stored.holders.find((candidate) => candidate.sessionId === sessionId && candidate.trusted === true);
+					if (holder?.items !== undefined) board.carryClocks(callerSurface, sessionId, outcome.entry.published_at, holder.items);
+				} catch {
+					// The durable read only enriches the board: when context or storage fails, the new stall clocks stand.
+				}
+			}
+			// The board's current entry, so a later publish or clear during the read is never overwritten by an older list.
+			const held = board.entry(callerSurface, sessionId);
+			if (held !== undefined) await publishFocus(focus.serverContext(), callerSurface, { repo: held.repo, sessionId, files: held.files, intent: held.intent, items: held.items, ttlS: presenceTtlS(this.config.presence, held.items) });
+		}
 		return { status: 200, body: { ok: true, expires_at: outcome.entry.expires_at, published_at: outcome.entry.published_at } };
 	}
 
@@ -14014,7 +14105,7 @@ export class Substrate {
 				holders.push(presenceHolderBody(held));
 			}
 		}
-		// CF-SESSIONS-04: stored focus survives a restart of this process, which the board does not.
+		// CF-SESSIONS-04: stored focus (TTL-bounded, read per surface) survives a restart of this process, which the board does not.
 		let focusDegraded = false;
 		if (sessionsRun(this.dataplane) && (repos === null || repos.length > 0)) {
 			const stored = await focusHolders(this.dataplane.serverContext(), { repo, repos });
@@ -14025,8 +14116,9 @@ export class Substrate {
 				const overlap = wanted.length === 0 ? [] : focus.files.filter((file) => wanted.some((query) => pathsOverlap(file, query)));
 				if (wanted.length > 0 && overlap.length === 0) continue;
 				seen.add(key);
-				const items = focus.items ?? [];
-				holders.push({ ...presenceHolderBody({ surface: focus.surface, session_id: focus.sessionId, repo: focus.repo, files: focus.files, intent: focus.intent, items, state: derivePresenceState(items, Date.now(), this.config.workDrift.stallMs), published_at: "", expires_at: focus.expiresAt, overlap }), published_at: null });
+				if (focus.trusted !== true) continue;
+				const held = presenceEntryOfFocus(focus, "");
+				holders.push({ ...presenceHolderBody({ ...held, state: derivePresenceState(held.items, Date.now(), this.config.workDrift.stallMs), overlap }), published_at: null });
 			}
 		}
 		const registry = await this.sessionRegistrySnapshot({ repo }, callerSurface);
@@ -14084,18 +14176,44 @@ export class Substrate {
 		await Promise.all(Array.from(this.workDrift.values(), (held) => held.pass));
 	}
 
-	/** Each due finding of `surface` is queued as an `annotate` for its session, and only a queued one counts as steered. */
+	/**
+	 * Each due finding of `surface` is queued as an `annotate` for a live session matched by repo, session id and surface;
+	 * only a queued one counts as steered. The redirect limit of recently steered items survives a restart.
+	 */
 	private async queueWorkDrift(surface: string, state: { memory: WorkDriftMemory }, nowMs: number): Promise<void> {
+		const restored = await this.restoredWorkDrift();
+		state.memory = adoptRestored(state.memory, restored, surface);
 		const previous = state.memory;
-		const entries = this.presenceBoardOf().who({}).filter((entry) => entry.surface === surface);
+		const board = this.presenceBoardOf();
+		const boardEntries: readonly PresenceEntry[] = board.who({}).filter((entry) => entry.surface === surface);
+		let entries: readonly PresenceEntry[] = [...boardEntries];
+		// CF-SESSIONS-04: stored focus (TTL-bounded, read per surface) survives a restart of this process, which the board does not.
+		if (sessionsRun(this.dataplane)) {
+			try {
+				const context = this.dataplane.serverContext();
+				entries = await mergeFocusHolders(
+					boardEntries,
+					() => focusHolders(context, { repo: null, repos: null, surface }),
+					(focus) => focus.surface === surface && focus.trusted === true,
+				);
+			} catch {
+				// The durable read only enriches the board: when context or storage fails, the board's entries alone.
+			}
+		}
 		const { findings, memory } = evaluateWorkDrift(entries, nowMs, this.config.workDrift, previous);
 		const unqueued = new Set(findings);
-		try {
+		try { // one failing live lookup skips only its finding; other findings still queue
 			for (const finding of findings) {
-				// A publisher names its own session id or handle, so the directive goes only to a live session that surface really holds.
+				// A publisher names its own session id or handle; the directive goes only to a live session that surface really holds (a failed lookup skips just this finding).
 				const targetId = finding.steering_session_id ?? finding.session_id;
-				const target = await this.liveBoundary.liveSessionIn(finding.repo, targetId);
-				if (target?.surface !== finding.surface) continue;
+				let target: { surface: string } | null;
+				try {
+					target = await this.liveBoundary.liveSessionIn(finding.repo, targetId);
+				} catch {
+					continue;
+				}
+				// Stored focus rows are written only by their own surface (CF-SESSIONS-04 guard `own`); deliver only to a live session of that surface.
+				if (target === null || target.surface !== finding.surface) continue;
 				const result = await enqueueAgentMessage(this.steering, WORK_DRIFT_PRINCIPAL, { target_session_id: targetId, action: "annotate", body: finding.directive });
 				if (result.status === "queued") unqueued.delete(finding);
 				else if (!this.workDriftRefusalLogged) {
@@ -14105,7 +14223,34 @@ export class Substrate {
 			}
 		} finally {
 			state.memory = restoreUnqueued(memory, previous, unqueued);
+			if (unqueued.size < findings.length) await this.persistWorkDrift(restored, nowMs);
 		}
+	}
+
+	private restoredWorkDrift(): Promise<Map<string, WorkItemMemory>> {
+		if (this.workDriftRestore !== null) return this.workDriftRestore;
+		const path = workDriftStatePath(this.config.sloCheckpointPath);
+		this.workDriftRestore = path === null
+			? Promise.resolve(new Map<string, WorkItemMemory>())
+			: readWorkDriftState(path).catch((cause: unknown) => {
+				process.stderr.write(`[substrate] work drift state ${path} not usable (${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}); redirect limits start empty\n`);
+				return new Map<string, WorkItemMemory>();
+			});
+		return this.workDriftRestore;
+	}
+
+	/** Stores what every surface remembers, plus the restored entries no surface has adopted yet. A failure never reaches the check. */
+	private persistWorkDrift(restored: Map<string, WorkItemMemory>, nowMs: number): Promise<void> {
+		const path = workDriftStatePath(this.config.sloCheckpointPath);
+		if (path === null) return Promise.resolve();
+		this.workDriftWrite = this.workDriftWrite
+			.then(() => writeWorkDriftState(path, [...restored, ...Array.from(this.workDrift.values()).flatMap((held) => [...held.memory])], nowMs, this.config.workDrift.redirectEveryMs))
+			.catch((cause: unknown) => {
+				if (this.workDriftWriteFailureLogged) return;
+				this.workDriftWriteFailureLogged = true;
+				process.stderr.write(`[substrate] work drift state ${path} not written: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			});
+		return this.workDriftWrite;
 	}
 
 	/** `context_peek` (AW-168-01): the session-shadow gate exactly as `followAccess` applies it; without the data plane there is no gate, so nothing is found. */
@@ -14135,7 +14280,7 @@ export class Substrate {
 	private hookToolCalls(): void {
 		this.observer.toolEvents?.((report) => {
 			if (report.outcome !== "denied") {
-				if (this.config.nudges !== "off") this.observeToolCall(report.surface, report.tool);
+				if (this.config.nudges !== "off") this.observeToolCall(report.surface, report.tool, undefined, report.sessionId);
 				this.triggerWorkDrift(report.surface);
 			}
 			this.toolTelemetryRecord?.(report);
@@ -14143,11 +14288,37 @@ export class Substrate {
 	}
 
 	/** One served tool call: it may follow a delivered nudge, and a recall is remembered for the signals. */
-	observeToolCall(surface: string, tool: string, atMs: number = Date.now()): void {
-		if (Object.hasOwn(RECALL_TOOL_NAMES, tool)) this.recalledAtMs.set(surface, atMs);
+	observeToolCall(surface: string, tool: string, atMs: number = Date.now(), sessionId?: string): void {
+		if (Object.hasOwn(RECALL_TOOL_NAMES, tool)) this.recordRecall(surface, sessionId, atMs);
 		const followed = this.nudgeLedger.observeCall(surface, tool, atMs);
 		const mode = this.config.nudges;
 		if (followed !== null && mode !== "off") this.observer.nudge?.({ tool: followed.tool, outcome: "followed", mode });
+	}
+
+	/**
+	 * Remembers a recall under its session when it names one (refreshing its recency), else refreshes the surface-wide
+	 * fallback. The session map is only pruned when it exceeds its cap, so a normal recall write never scans it.
+	 */
+	private recordRecall(surface: string, sessionId: string | undefined, atMs: number): void {
+		const session = typeof sessionId === "string" ? sessionId.trim() : "";
+		if (session === "") {
+			this.recalledAtMs.delete(surface);
+			this.recalledAtMs.set(surface, atMs);
+			return;
+		}
+		const key = recallSessionKey(surface, session);
+		this.recalledSessionAtMs.delete(key);
+		this.recalledSessionAtMs.set(key, atMs);
+		if (this.recalledSessionAtMs.size <= NUDGE_RECALL_MAX) return;
+		const cutoff = atMs - NUDGE_RECALL_RECENT_MS;
+		for (const [sessionKey, recordedAtMs] of this.recalledSessionAtMs) {
+			if (recordedAtMs < cutoff) this.recalledSessionAtMs.delete(sessionKey);
+		}
+		while (this.recalledSessionAtMs.size > NUDGE_RECALL_MAX) {
+			const oldest = this.recalledSessionAtMs.keys().next().value;
+			if (oldest === undefined) break;
+			this.recalledSessionAtMs.delete(oldest);
+		}
 	}
 
 	/**
@@ -14182,7 +14353,24 @@ export class Substrate {
 	private async nudgeSignals(surface: Surface, sessionId: string, repo: string, steeringSessionId: string | undefined): Promise<NudgeSignals> {
 		const now = Date.now();
 		const board = this.config.presence.enabled ? this.presenceBoardOf() : null;
-		const holders = board?.who({ repo }) ?? [];
+		const boardHolders: readonly PresenceHolder[] = board?.who({ repo }) ?? [];
+		let holders: readonly NudgeHolder[] = [...boardHolders];
+		// CF-SESSIONS-04: stored focus (TTL-bounded, read per surface) survives a restart of this process, which the board does not.
+		if (board !== null && sessionsRun(this.dataplane)) {
+			try {
+				const context = this.dataplane.serverContext();
+				holders = await mergeFocusHolders(
+					boardHolders,
+					() => focusHolders(context, { repo, repos: null }),
+					(focus) => focus.trusted === true,
+				);
+			} catch {
+				// The durable read only enriches the board: when context or storage fails, the board's holders alone.
+			}
+		}
+		const recalledRecently =
+			now - (this.recalledAtMs.get(surface) ?? -Infinity) < NUDGE_RECALL_RECENT_MS ||
+			now - (this.recalledSessionAtMs.get(recallSessionKey(surface, sessionId.trim())) ?? -Infinity) < NUDGE_RECALL_RECENT_MS;
 		const own = holders.find((held) => held.surface === surface && held.session_id === sessionId);
 		const goal = own === undefined || own.intent === "" ? undefined : own.intent;
 		const space = spaceForSurface(surface);
@@ -14206,7 +14394,7 @@ export class Substrate {
 			regionClaims: this.dataplane?.runs("swarm") ?? false,
 			// With presence off there is no board to publish to, so none is reported missing.
 			hasWorkBoard: board === null || (own?.items.length ?? 0) > 0,
-			recalledRecently: now - (this.recalledAtMs.get(surface) ?? -Infinity) < NUDGE_RECALL_RECENT_MS,
+			recalledRecently,
 			driftingItem: own?.items.find((item) => item.status === "in_progress" && now - Date.parse(item.since) >= this.config.workDrift.stallMs),
 			// Already ordered due first; only the head is passed, so that order stands.
 			andaCommitments: attention.filter((directive) => directive.kind === "commitment").slice(0, 1).map((directive) => ({ title: directive.text })),
@@ -21042,6 +21230,56 @@ const WORK_DRIFT_MIN_GAP_MS = 60_000;
 const WORK_DRIFT_PRINCIPAL = "substrate";
 
 const STEERING_HANDLE_PROBLEM = "steering_session_id must be 1 to 200 characters";
+/** One stored focus in the shape the in-process presence board publishes. */
+function presenceEntryOfFocus(focus: FocusData, publishedAt: string): PresenceEntry {
+	return {
+		surface: focus.surface,
+		session_id: focus.sessionId,
+		repo: focus.repo,
+		files: focus.files,
+		intent: focus.intent,
+		items: focus.items ?? [],
+		published_at: publishedAt,
+		expires_at: focus.expiresAt,
+	};
+}
+/**
+ * CF-SESSIONS-04: merge stored focus into a board snapshot, keyed by surface, session id and repo. A durable read that
+ * fails only leaves the board's entries; the board is never mutated.
+ */
+async function mergeFocusHolders(
+	board: readonly PresenceEntry[],
+	read: () => Promise<{ holders: readonly FocusData[] }>,
+	accept: (focus: FocusData) => boolean,
+	map: (focus: FocusData) => PresenceEntry = (focus) => presenceEntryOfFocus(focus, ""),
+): Promise<PresenceEntry[]> {
+	const seen = new Set(board.map((entry) => `${entry.surface}\u0000${entry.session_id}\u0000${entry.repo}`));
+	const merged: PresenceEntry[] = [...board];
+	let stored: { holders: readonly FocusData[] };
+	try {
+		stored = await read();
+	} catch {
+		return merged;
+	}
+	for (const focus of stored.holders) {
+		let accepted: boolean;
+		try {
+			accepted = accept(focus);
+		} catch {
+			continue;
+		}
+		if (!accepted) continue;
+		const key = `${focus.surface}\u0000${focus.sessionId}\u0000${focus.repo}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		try {
+			merged.push(map(focus));
+		} catch {
+			// One bad stored row is skipped; the board and the other rows still serve.
+		}
+	}
+	return merged;
+}
 /** The optional live-steering handle of a request: undefined when absent, null when it is not a bounded string. */
 function readSteeringHandle(raw: unknown): string | null | undefined {
 	if (raw === undefined) return undefined;
@@ -21051,6 +21289,12 @@ function readSteeringHandle(raw: unknown): string | null | undefined {
 /** NG-169: the calls that count as having recalled memory, and for how long they do. */
 const RECALL_TOOL_NAMES: Readonly<Record<string, true>> = { memory_brief: true, memory_recall: true, memory_search: true };
 const NUDGE_RECALL_RECENT_MS = 30 * 60_000;
+/** NG-169: cap on `recalledSessionAtMs` entries, so sessions creating keys without recall keep the map bounded. */
+const NUDGE_RECALL_MAX = 1024;
+/** NG-169: a session's recall key in `recalledSessionAtMs`; surface fallbacks are keyed by the surface directly. */
+function recallSessionKey(surface: string, sessionId: string): string {
+	return `session\u0000${surface}\u0000${sessionId}`;
+}
 
 // phase-F1:begin
 /** The wire shape of one published holder: its focus, tagged `source: "focus"` so a reader can tell it from a registry row. */

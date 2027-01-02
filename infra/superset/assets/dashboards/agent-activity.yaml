@@ -1,0 +1,51 @@
+dashboard_title: "Agent activity"
+slug: agent-activity
+published: true
+uuid: "1515cf7f-a52b-4392-9486-a03921525804"
+position:
+  DASHBOARD_VERSION_KEY: v2
+  ROOT_ID:
+    id: ROOT_ID
+    type: ROOT
+    children:
+      - GRID_ID
+  GRID_ID:
+    id: GRID_ID
+    type: GRID
+    children:
+      - ROW-1
+    parents:
+      - ROOT_ID
+  HEADER_ID:
+    id: HEADER_ID
+    type: HEADER
+    meta:
+      text: Agent activity
+  ROW-1:
+    id: ROW-1
+    type: ROW
+    children:
+      - CHART-1
+    parents:
+      - ROOT_ID
+      - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-1:
+    id: CHART-1
+    type: CHART
+    children: []
+    parents:
+      - ROOT_ID
+      - GRID_ID
+      - ROW-1
+    meta:
+      chartId: 1
+      uuid: "4666a813-4ec0-5e62-b759-bf413b821bcb"
+      sliceName: "Tool calls and errors per day"
+      width: 12
+      height: 50
+metadata:
+  color_scheme: supersetColors
+  refresh_frequency: 0
+version: "1.0.0"

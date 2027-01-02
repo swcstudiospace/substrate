@@ -2,11 +2,16 @@
 import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { loadConfig, type SubstrateConfig } from "./config.ts";
 import { MemoryContextStore } from "./context-window/store.ts";
 import { ContextWindow, useContextWindow } from "./context-window/tool.ts";
+import { MemoryFeatureStore } from "./dataplane/engine/memory-store.ts";
 import type { GreptimeClient } from "./greptime.ts";
+import type { IndexStore } from "./index-store.ts";
 import { createMcpServer } from "./mcp.ts";
 import { createObservability, type Observability } from "./observe.ts";
 import { createTestLiveSessionAuthority, issueLiveSession } from "./planning/live-session.test-support.ts";
@@ -69,9 +74,40 @@ async function http(w: World) {
 		await closed.promise;
 	});
 	const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-	return async (path: string, body: unknown, token: string | null = OMP_TOKEN) => {
-		const reply = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(token === null ? {} : { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body), signal: AbortSignal.timeout(4_000) });
-		return { status: reply.status, body: (await reply.json()) as Record<string, unknown> };
+	return async (path: string, body: unknown, token: string | null = OMP_TOKEN, headers: Record<string, string> = {}) => {
+		const reply = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(token === null ? {} : { authorization: `Bearer ${token}` }), ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(4_000) });
+		const text = await reply.text();
+		try {
+			return { status: reply.status, body: JSON.parse(text) as Record<string, unknown> };
+		} catch {
+			return { status: reply.status, body: { text } };
+		}
+	};
+}
+
+/** An MCP client over the server's real `/mcp` door: every call runs through the production dispatch hook. */
+async function mcpOverHttp(w: World) {
+	const post = await http(w);
+	return async (name: string, args: Record<string, unknown>) => {
+		const reply = await post(
+			"/mcp",
+			{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+			OMP_TOKEN,
+			{ accept: "application/json, text/event-stream" },
+		);
+		const raw = typeof reply.body.text === "string" ? reply.body.text : JSON.stringify(reply.body);
+		const data = raw.split("\n").find((line) => line.startsWith("data: "))?.slice(6) ?? raw;
+		const envelope = JSON.parse(data) as { result?: { content?: Array<{ text?: string }>; isError?: boolean }; error?: unknown };
+		if (envelope.error !== undefined) throw new Error(`MCP call ${name} failed: ${JSON.stringify(envelope.error)}`);
+		const [first] = envelope.result?.content ?? [];
+		const text = first?.text ?? "null";
+		let body: Record<string, unknown>;
+		try {
+			body = JSON.parse(text) as Record<string, unknown>;
+		} catch {
+			body = { text };
+		}
+		return { isError: envelope.result?.isError === true, body };
 	};
 }
 
@@ -163,6 +199,68 @@ describe("next_action", () => {
 		expect((await call("next_action", { session_id: "s1", repo: REPO, steering_session_id: " " })).body).toMatchObject({ error: "nudges.invalid" });
 	});
 
+	test("a session-scoped recall retires memory_brief only for that session", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const tools = async (session_id: string) =>
+			((await call("next_action", { session_id, repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		expect(await tools("s1")).toEqual(["memory_brief"]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
+		w.substrate.observeToolCall("omp", "memory_brief", Date.now(), "s1");
+		expect(await tools("s1")).toEqual([]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
+	});
+
+	test("a sessionless recall still retires memory_brief for every session of the surface", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const tools = async (session_id: string) =>
+			((await call("next_action", { session_id, repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		expect(await tools("s1")).toEqual(["memory_brief"]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
+		w.substrate.observeToolCall("omp", "memory_brief");
+		expect(await tools("s1")).toEqual([]);
+		expect(await tools("s2")).toEqual([]);
+	});
+
+	test("a sessionless recall survives session eviction and a recalled session stays suppressed", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const tools = async (session_id: string) =>
+			((await call("next_action", { session_id, repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		w.substrate.observeToolCall("omp", "memory_brief");
+		for (let i = 0; i < 1100; i += 1) w.substrate.observeToolCall("omp", "memory_brief", Date.now(), `s${i}`);
+		expect(await tools("s-other")).not.toContain("memory_brief");
+		expect(await tools("s1099")).not.toContain("memory_brief");
+	});
+
+	test("a session-scoped recall suppression expires after 30 minutes", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on" });
+		const call = await mcp(w.substrate, "omp");
+		closers.push(() => setSystemTime());
+		const tools = async () =>
+			((await call("next_action", { session_id: "s1", repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		setSystemTime(new Date());
+		expect(await tools()).toEqual(["memory_brief"]);
+		w.substrate.observeToolCall("omp", "memory_brief", Date.now(), "s1");
+		expect(await tools()).toEqual([]);
+		setSystemTime(new Date(Date.now() + 30 * 60_000 + 1));
+		expect(await tools()).toEqual(["memory_brief"]);
+	});
+
+	test("an MCP recall call suppresses the recall nudge for that session only", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on" });
+		const call = await mcpOverHttp(w);
+		const tools = async (session_id: string) =>
+			((await call("next_action", { session_id, repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		expect(await tools("s1")).toEqual(["memory_brief"]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
+		const recall = await call("memory_brief", { repo: REPO, session_id: "s1" });
+		expect(recall.isError).toBe(false);
+		expect(await tools("s1")).toEqual([]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
+	});
+
 	test("a peer is nudged toward context_peek only when the peek would answer", async () => {
 		const env = {
 			SUBSTRATE_NUDGES: "on",
@@ -189,6 +287,83 @@ describe("next_action", () => {
 		expect(await peeks("off", ["s1"])).toEqual([]);
 		expect(await peeks("on", [])).toEqual([]);
 		expect(await peeks("on", ["s1"])).toEqual([{ target_session_id: "s1" }]);
+	});
+
+	test("a stored focus answers next_action after a restart", async () => {
+		closers.push(() => setSystemTime());
+		const store = new MemoryFeatureStore();
+		const fake = { featureStore: () => store, featureSql: () => null, close: async () => {} } as unknown as IndexStore;
+		const env = { SUBSTRATE_NUDGES: "on", SUBSTRATE_PRESENCE: "on", SUBSTRATE_DATAPLANE: "on" };
+		const first = await world(env, { index: fake, steering: { history: null, liveSessions: null } });
+		await first.substrate.presencePublish("omp", { ...board, files: ["src/a.ts"], intent: "refactor the parser" });
+		const second = await world(env, { index: fake, steering: { history: null, liveSessions: null } });
+		setSystemTime(new Date(Date.now() + second.config.workDrift.stallMs + 1000));
+		const nudges = (await second.substrate.nextAction("omp", { session_id: "s1", repo: REPO })).body.nudges as Array<{
+			tool: string;
+			args: Record<string, unknown>;
+		}>;
+		expect(nudges).toContainEqual(expect.objectContaining({ tool: "presence_who", args: expect.objectContaining({ repo: REPO }) }));
+		expect(nudges).toContainEqual(
+			expect.objectContaining({ tool: "memory_recall", args: expect.objectContaining({ query: "refactor the parser", repo: REPO }) }),
+		);
+	});
+
+	test("a server receipt follows a delivered nudge; a caller-emitted receipt does not", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on", SUBSTRATE_TOOL_RECEIPTS: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const nudges = async () => ((await call("next_action", { session_id: "s1", repo: REPO })).body.nudges as Array<{ tool: string }>).map((n) => n.tool);
+		expect(await nudges()).toEqual(["memory_brief"]);
+		const observed = spyOn(w.observability.observer as Required<Observability["observer"]>, "nudge");
+		const receipt: EventInput = {
+			surface: "omp",
+			kind: "tool.call",
+			session_id: "s1",
+			summary: "memory_brief ok",
+			payload: {
+				action: "tool.receipt",
+				call_id: "call-follow-1",
+				tool: "mcp__substrate__memory_brief",
+				outcome: "ok",
+				started_at: new Date().toISOString(),
+				duration_ms: 2,
+				args_digest: "0".repeat(64),
+				args_keys: [],
+			},
+		};
+		expect((await w.substrate.emit(receipt)).stored).toBe(true);
+		expect(observed).not.toHaveBeenCalled();
+		expect(await nudges()).toEqual(["memory_brief"]);
+		w.substrate.serverReceipts?.offer({ surface: "omp", call: { id: null, tool: "memory_brief", args: {} }, outcome: "ok", startedAt: Date.now(), durationMs: 1 });
+		await w.substrate.serverReceipts?.flush();
+		expect(observed).toHaveBeenCalledWith({ tool: "memory_brief", outcome: "followed", mode: "on" });
+		expect(await nudges()).toEqual([]);
+	});
+
+	test("a server receipt carrying a session suppresses the recall nudge for that session only", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on", SUBSTRATE_TOOL_RECEIPTS: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const callerSession = "mcp-receipts:omp:1999-01-01T00";
+		const tools = async (session_id: string) =>
+			((await call("next_action", { session_id, repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		expect(await tools(callerSession)).toEqual(["memory_brief"]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
+		// A caller session sharing only the synthetic prefix is a real session; only the receipt's exact synthetic id falls back to the surface.
+		w.substrate.serverReceipts?.offer({ surface: "omp", call: { id: null, tool: "memory_brief", args: { session_id: callerSession } }, outcome: "ok", startedAt: Date.now(), durationMs: 1 });
+		await w.substrate.serverReceipts?.flush();
+		expect(await tools(callerSession)).toEqual([]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
+	});
+
+	test("a served REST route for a nudged tool follows the nudge", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const post = await http(w);
+		const nudges = async () => ((await call("next_action", { session_id: "s1", repo: REPO })).body.nudges as Array<{ tool: string }>).map((n) => n.tool);
+		expect(await nudges()).toEqual(["memory_brief"]);
+		expect((await post("/brief", { repo: REPO, session_id: "s1", profile: "not-a-profile" })).status).toBe(400);
+		expect(await nudges()).toEqual(["memory_brief"]);
+		expect((await post("/brief", { repo: REPO, session_id: "s1" })).status).toBe(200);
+		expect(await nudges()).toEqual([]);
 	});
 });
 
@@ -277,6 +452,70 @@ describe("work drift", () => {
 		expect(await tools({ session_id: "s1" })).toContain("steering_list");
 		expect(await tools({ session_id: "s9", steering_session_id: target.sessionId })).toContain("steering_list");
 		expect(queued()).toHaveLength(1);
+	});
+
+	test("a stored focus still annotates its live session after a restart", async () => {
+		const start = Date.now();
+		setSystemTime(start);
+		const authority = createTestLiveSessionAuthority({ nowMs: start });
+		const target = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, repoId: REPO });
+		const history: SteeringHistorySink = { append: async () => undefined };
+		const store = new MemoryFeatureStore();
+		const fake = { featureStore: () => store, featureSql: () => null, close: async () => {} } as unknown as IndexStore;
+		const env = { ...steeringEnv, SUBSTRATE_DATAPLANE: "on" };
+		const first = await world(env, { index: fake, steering: { history, liveSessions: authority } });
+		await first.substrate.presencePublish("muse", { ...board, session_id: target.sessionId });
+		// The restarted process has an empty in-process board and only the stored focus, whose session id addresses the live session.
+		const second = await world(env, { index: fake, steering: { history, liveSessions: authority } });
+		setSystemTime(start + 46 * MINUTE);
+		await toolCall(second, "muse");
+		expect(second.substrate.steering.inbox?.queuedFor(target.sessionId).map(({ record }) => record.directive.action)).toEqual(["annotate"]);
+	});
+
+	test("the redirect limit of a stalled item holds across a restart", async () => {
+		const start = Date.now();
+		setSystemTime(start);
+		const authority = createTestLiveSessionAuthority({ nowMs: start });
+		const target = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, repoId: REPO });
+		const history: SteeringHistorySink = { append: async () => undefined };
+		const store = new MemoryFeatureStore();
+		const fake = { featureStore: () => store, featureSql: () => null, close: async () => {} } as unknown as IndexStore;
+		const dir = await mkdtemp(join(tmpdir(), "v124-drift-"));
+		// Closers run in reverse, so the directory goes after both worlds have stopped.
+		closers.push(() => rm(dir, { recursive: true, force: true }));
+		const env = { ...steeringEnv, SUBSTRATE_DATAPLANE: "on", SUBSTRATE_SLO_CHECKPOINT: join(dir, "slo-checkpoint.json") };
+		const first = await world(env, { index: fake, steering: { history, liveSessions: authority } });
+		const queuedAt = async (w: World, minutes: number) => {
+			setSystemTime(start + minutes * MINUTE);
+			await toolCall(w, "muse");
+			return w.substrate.steering.inbox?.queuedFor(target.sessionId).map(({ record }) => record.directive.action);
+		};
+		await first.substrate.presencePublish("muse", { ...board, session_id: target.sessionId });
+		expect(await queuedAt(first, 46)).toEqual(["annotate"]);
+		// The restarted process has a fresh inbox: only the persisted limit keeps it quiet inside the window.
+		const second = await world(env, { index: fake, steering: { history, liveSessions: authority } });
+		expect(await queuedAt(second, 48)).toEqual([]);
+		expect(await queuedAt(second, 167)).toEqual(["annotate"]);
+	});
+
+	test("republishing an unchanged board after a restart keeps its stall clock", async () => {
+		const start = Date.now();
+		setSystemTime(start);
+		const authority = createTestLiveSessionAuthority({ nowMs: start });
+		const target = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, repoId: REPO });
+		const history: SteeringHistorySink = { append: async () => undefined };
+		const store = new MemoryFeatureStore();
+		const fake = { featureStore: () => store, featureSql: () => null, close: async () => {} } as unknown as IndexStore;
+		const env = { ...steeringEnv, SUBSTRATE_DATAPLANE: "on" };
+		const first = await world(env, { index: fake, steering: { history, liveSessions: authority } });
+		await first.substrate.presencePublish("muse", { ...board, session_id: target.sessionId });
+		const second = await world(env, { index: fake, steering: { history, liveSessions: authority } });
+		setSystemTime(start + 40 * MINUTE);
+		await second.substrate.presencePublish("muse", { ...board, session_id: target.sessionId });
+		// Stalled since the first publish, not since the one six minutes ago.
+		setSystemTime(start + 46 * MINUTE);
+		await toolCall(second, "muse");
+		expect(second.substrate.steering.inbox?.queuedFor(target.sessionId).map(({ record }) => record.directive.action)).toEqual(["annotate"]);
 	});
 
 	test("no drift work is done while steering is off", async () => {

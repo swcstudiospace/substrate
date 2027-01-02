@@ -285,6 +285,7 @@ export function steeringHttpStatus(result: SteeringWriteResult | SteeringAcknowl
 					return 409;
 				case "rate-limited":
 					return 429;
+				case "registry-unavailable":
 				case "audit-unavailable":
 					return 503;
 				case "invalid-directive":

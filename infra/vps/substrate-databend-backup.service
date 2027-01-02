@@ -23,10 +23,32 @@ TimeoutStartSec=1800
 # container; the backup is a convenience copy (docs/runbooks/databend-warehouse.md
 # section 6), never the recovery of record. Staged, not installed; the timer is
 # substrate-databend-backup.timer.
+#
+# The tarball is made from a `cp -a` snapshot, not from the live volume directly:
+# GNU tar exits 1 when a file changes while it is read, and the live meta service
+# rewrites its raft WAL as a matter of course — the 2026-12-30 run failed exactly
+# that way (`./meta/df_meta/V004/log/*.wal: file changed as we read it`). `cp`
+# does not fail on a concurrently changing file, and the tar then reads a static
+# tree. The snapshot lives in the backup state directory (`.snapshot`, removed
+# by the same run), not the container's writable layer: that filesystem is the
+# one already sized for the archives (measured 2026-12-31: the volume is 1.3G,
+# the state filesystem had 82G free). The snapshot has the same cross-file
+# consistency class the direct tar always had — either way a file can be read
+# mid-write — and the copy stays a convenience copy.
+#
+# The retention prune runs unconditionally (`;`, not `&&`): a failed run still
+# bounds the archive count, and the unit's exit code stays the copy/tar result
+# (`exit $rc`), so a failure is still a failure.
+#
+# The tarball is published by rename: tar writes `.partial-<ts>.tar.gz` and only
+# a successful tar is moved to its archive name, so the prune — which runs on
+# every run, success or failure — only ever counts complete archives. A failed
+# run's partial is removed by the same run's cleanup and can never evict a good
+# archive from the retained three.
 EnvironmentFile=-/etc/substrate/substrate.env
 WorkingDirectory=/opt/agent-substrate/current
 Environment=SUBSTRATE_DATABEND_BACKUP_DIR=/var/lib/substrate/databend-backup
-ExecStart=/usr/bin/docker run --rm --entrypoint sh -v databend-data:/data:ro -v ${SUBSTRATE_DATABEND_BACKUP_DIR}:/backup datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8 -c "tar czf /backup/databend-$$(date +%%Y%%m%%dT%%H%%M%%S).tar.gz -C /data . && ls -t /backup/databend-*.tar.gz | tail -n +4 | xargs -r rm -f"
+ExecStart=/usr/bin/docker run --rm --entrypoint sh -v databend-data:/data:ro -v ${SUBSTRATE_DATABEND_BACKUP_DIR}:/backup datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8 -c "rm -rf /backup/.snapshot && mkdir -p /backup/.snapshot && cp -a /data/. /backup/.snapshot/ && ts=$$(date +%%Y%%m%%dT%%H%%M%%S) && tar czf /backup/.partial-$$ts.tar.gz -C /backup/.snapshot . && mv /backup/.partial-$$ts.tar.gz /backup/databend-$$ts.tar.gz; rc=$$?; rm -rf /backup/.snapshot /backup/.partial-*.tar.gz; ls -t /backup/databend-*.tar.gz | tail -n +4 | xargs -r rm -f; exit $$rc"
 StateDirectory=substrate/databend-backup
 StateDirectoryMode=0700
 StandardOutput=journal

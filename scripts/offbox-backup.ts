@@ -243,7 +243,7 @@ export interface NightlyResult {
 function defaultSpawn(argv: string[]): { exitCode: number; stdout: string; stderr: string } {
 	const out = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe" });
 	return {
-		exitCode: out.exitCode,
+		exitCode: out.exitCode ?? -1,
 		stdout: out.stdout.toString(),
 		stderr: out.stderr.toString(),
 	};

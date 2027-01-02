@@ -27,7 +27,7 @@ function emptyRepo(): string {
 
 function run(...args: string[]): { code: number; out: string } {
 	const result = Bun.spawnSync(["bun", "--no-env-file", INSTALLER, ...args], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" } });
-	return { code: result.exitCode, out: result.stdout.toString() };
+	return { code: result.exitCode ?? -1, out: result.stdout.toString() };
 }
 
 describe("install-git-hook", () => {

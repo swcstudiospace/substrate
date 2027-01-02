@@ -23,6 +23,7 @@ import {
 	toolLabel,
 	type Observability,
 } from "./observe.ts";
+import type { ToolCallReport } from "./tool-telemetry.ts";
 import { Substrate } from "./service.ts";
 import { createTestLiveSessionAuthority, issueLiveSession } from "./planning/live-session.test-support.ts";
 import type { LiveSessionAuditPort } from "./planning/steering-tools.ts";
@@ -461,6 +462,29 @@ describe("measureToolDispatch", () => {
 		expect(mergeHistogram(histogram, { tool: "memory_brief" }).count).toBe(1);
 		expect(mergeHistogram(histogram, { tool: "unrecognized" }).count).toBe(1);
 		expect(histogram.points.map((point) => point.attributes.tool).sort()).toEqual(["graph_claim", "memory_brief", "unrecognized"]);
+	});
+
+	test("reports a trimmed session_id, and drops absent, blank, non-string or over-long ones", async () => {
+		const observed = createObservability(loadConfig({}));
+		await observed.start();
+		const reports: ToolCallReport[] = [];
+		observed.onToolCall = (entry) => reports.push(entry);
+		const calls = [
+			{ id: 1, tool: "graph_claim", args: { session_id: "  s1  " } },
+			{ id: 2, tool: "graph_claim", args: {} },
+			{ id: 3, tool: "graph_claim", args: { session_id: "   " } },
+			{ id: 4, tool: "graph_claim", args: { session_id: 7 } },
+			{ id: 5, tool: "graph_claim", args: { session_id: "x".repeat(201) } },
+		];
+
+		await measureToolDispatch(observed, "omp", calls, async () => "dispatched");
+
+		expect(reports).toHaveLength(calls.length);
+		expect(reports[0]).toMatchObject({ surface: "omp", tool: "graph_claim", outcome: "ok", sessionId: "s1" });
+		for (const entry of reports.slice(1)) {
+			expect(entry.sessionId).toBeUndefined();
+			expect(Object.hasOwn(entry, "sessionId")).toBe(false);
+		}
 	});
 
 	test("still records the latency when the dispatch throws, and rethrows", async () => {

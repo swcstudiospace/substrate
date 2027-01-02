@@ -9,6 +9,7 @@ import { operatorSurfaces } from "../../../config.ts";
 import { sha256Hex } from "../../../event.ts";
 import type { AnchorRow, GreptimeClient, HourLeaf } from "../../../greptime.ts";
 import { redact } from "../../../redact.ts";
+import { rowToEvent } from "../../../service/event-query.ts";
 import type { SubstrateEvent, Surface } from "../../../types.ts";
 import { type Actor, type FeatureApi, type FeatureDeps, type FeatureFilter, type FeatureId, type FeatureRecord, type ServerContext, walkLedger, walkRecords, type Writer, writerOf } from "../../engine/types.ts";
 import { liveSessions } from "../steering/lib.ts";
@@ -146,7 +147,23 @@ export async function sessionEvents(deps: FeatureDeps, sessionId: string, action
 }
 
 export async function sessionEvent(deps: FeatureDeps, sessionId: string, eventId: string): Promise<SubstrateEvent | null> {
-	for await (const event of walkLedger(deps, { session_id: sessionId }, Number.POSITIVE_INFINITY)) if (event.id === eventId) return event;
+	let otherSession = false;
+	try {
+		const rows = await store(deps).eventsByIds([eventId], true);
+		// Only the row of the requested id counts; anything else the store returns is ignored.
+		const match = rows.find((row) => String(row.id) === eventId);
+		if (match !== undefined) {
+			const event = rowToEvent(match);
+			if (event.session_id === sessionId) return event;
+			otherSession = true;
+		}
+	} catch {
+		// A by-id read that cannot run (ledger unreachable, or a row this code cannot read) leaves the walk below to answer.
+	}
+	// The id is stored under another session: no session walk can make it this session's event.
+	if (otherSession) return null;
+	// An event the by-id read does not return (not yet flushed) is looked for in the session's newest events, bounded.
+	for await (const event of walkLedger(deps, { session_id: sessionId })) if (event.id === eventId) return event;
 	return null;
 }
 

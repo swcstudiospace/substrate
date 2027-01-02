@@ -1,4 +1,4 @@
-import { DATAPLANE_TABLES_DOWN_SQL, DATAPLANE_TABLES_SQL } from "./dataplane/engine/migration.ts";
+import { DATAPLANE_TABLES_DOWN_SQL, DATAPLANE_TABLES_SQL, SWEEP_CURSORS_TABLE_DOWN_SQL, SWEEP_CURSORS_TABLE_SQL } from "./dataplane/engine/migration.ts";
 import { TOOL_RECEIPTS_TABLE_SQL } from "./dataplane/receipts-migration.ts";
 import { LIVE_FACTS_TABLE_SQL } from "./dataplane/live-facts-migration.ts";
 import { SWARM_TRANSITIONS_TABLE_DOWN_SQL, SWARM_TRANSITIONS_TABLE_SQL } from "./dataplane/features/swarm/migration.ts";
@@ -1467,6 +1467,8 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 	{ version: 81, name: "worktree_sessions", optIn: "dataplane", phase: "expand", down: `drop table if exists worktree_sessions`, sql: `create table if not exists worktree_sessions (host text not null, path text not null, session_id text not null, graph_id text, changed_files jsonb, files_truncated boolean not null default false, last_seen_at timestamptz not null, primary key (host, path, session_id))` },
 	// CDP-163-03: the durable copy of live-state facts the CF-STEERING-05 outbox writes. One new table, opt-in (`dataplane`).
 	{ version: 82, name: "live_facts", optIn: "dataplane", phase: "expand", down: `drop table if exists live_facts`, sql: LIVE_FACTS_TABLE_SQL },
+	// ADR 0033: durable rotation cursors for bounded sweeps. One new table, opt-in (`dataplane`), no existing row touched.
+	{ version: 83, name: "dataplane_sweep_cursors", optIn: "dataplane", phase: "expand", down: SWEEP_CURSORS_TABLE_DOWN_SQL, sql: SWEEP_CURSORS_TABLE_SQL },
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */

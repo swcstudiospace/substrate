@@ -87,7 +87,7 @@ bun scripts/redpanda-topics.ts --dry-run --metrics-url http://127.0.0.1:9644
 |---|---|---|
 | `SUBSTRATE_RECALL_TELEMETRY=on` | `SUBSTRATE_REDPANDA` not `off` | each memory search publishes one event to `fabric-telemetry.recall` |
 | `SUBSTRATE_TOOL_TELEMETRY=on` | `SUBSTRATE_REDPANDA` not `off`, the `fabric-telemetry.tool` topic and `substrate_tool_events` table | each MCP tool call publishes one event to `fabric-telemetry.tool`; the sink drains that topic too |
-| `SUBSTRATE_TELEMETRY_SINK=on` | Redpanda and ClickHouse not `off`, the tables above | a 5 s loop inserts events and commits an offset only after the rows are flushed |
+| `SUBSTRATE_TELEMETRY_SINK=on` | Redpanda and ClickHouse not `off`, the tables above | a 5 s loop inserts up to 1000 events per round and commits an offset only after the rows are flushed |
 
 An event holds a hash of the query (16 hex characters), the surface, the scope kind, entry and derived counts, a degraded flag,
 the latency in ms and the hybrid mode. It never holds query text or entry text.

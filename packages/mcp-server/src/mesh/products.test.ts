@@ -7,15 +7,28 @@ import { join } from "node:path";
 import { FABRIC_SUBJECTS } from "../fabric/subjects.ts";
 import { WH_VIEWS } from "../planes/databend.ts";
 import { REDPANDA_TOPICS } from "../redpanda-topics.ts";
-import { DATA_PRODUCTS, productOfSubject, productOfView } from "./products.ts";
+import { DATA_PRODUCTS, productOfDashboard, productOfSubject, productOfView } from "./products.ts";
 
 const ROOT = join(import.meta.dir, "../../../..");
 const DATASETS = join(ROOT, "infra/superset/assets/datasets");
+const DASHBOARDS = join(ROOT, "infra/superset/assets/dashboards");
 
 /** The table names of one Superset database's dataset assets. */
 function datasetNames(database: string): string[] {
 	const directory = join(DATASETS, database);
 	return readdirSync(directory).map((file) => /^table_name:\s*(\S+)/m.exec(readFileSync(join(directory, file), "utf8"))?.[1] ?? file);
+}
+
+/** The slugs of the Superset dashboard assets; the owner test asserts the directory exists. */
+function dashboardSlugs(): string[] {
+	if (!existsSync(DASHBOARDS)) return [];
+	return readdirSync(DASHBOARDS)
+		.filter((file) => file.endsWith(".yaml"))
+		.map((file) => {
+			const slug = /^slug:\s*(\S+)/m.exec(readFileSync(join(DASHBOARDS, file), "utf8"))?.[1];
+			if (!slug) throw new Error(`Dashboard ${file} has no top-level slug`);
+			return slug;
+		});
 }
 
 describe("data products", () => {
@@ -51,6 +64,16 @@ describe("data products", () => {
 		const names = REDPANDA_TOPICS.map((topic) => topic.name).filter((name) => name.startsWith("fabric-telemetry."));
 		expect(names.length).toBeGreaterThan(0);
 		expect(DATA_PRODUCTS.flatMap((product) => product.topics).sort()).toEqual(names.sort());
+	});
+
+	// Equal as sorted lists: an unowned slug, a second owner, a duplicate name and an entry nothing backs all fail.
+	test("every Superset dashboard has exactly one owner", () => {
+		expect(existsSync(DASHBOARDS), "infra/superset/assets/dashboards must exist").toBe(true);
+		const names = dashboardSlugs();
+		expect(names.length).toBeGreaterThan(0);
+		expect(new Set(names).size).toBe(names.length);
+		expect(names.filter((slug) => productOfDashboard(slug) === null)).toEqual([]);
+		expect(DATA_PRODUCTS.flatMap((product) => product.dashboards).sort()).toEqual(names.sort());
 	});
 
 	test("ids and entries are unique, and each owner path exists", () => {

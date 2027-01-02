@@ -1810,8 +1810,8 @@ reported owner checks of 2026-12-30 (records and gaps in the phase VERIFICATION 
 | 124. Live Session Steering P1+P2 | Substrate programme | 0/0 | Done in production per LSS-P1P2-RECORD (7-day observation opened then) | 2026-12-18 |
 | 125. Live Session Steering P3+P4 | Substrate programme | 0/0 | Done per LSS-P3P4-RECORD (PR #375); one leg deferred (SPE-51380) | 2026-12-18 |
 | 126. Interop foundations | Substrate 40 | 0/0 | Merged (PRs #378-#380) per PHASE2-RECORD; no 5/5 on #379, #380 | 2026-12-19 |
-| 127. Presence and comms | Substrate 40 | 0/0 | Merged (PRs #383-#388); open review-gate debt | 2026-12-19 |
-| 128. Loop fabric | Substrate 40 | 0/0 | Merged per PHASE456, G-WAVE and J-WAVE records; open review-gate debt | 2026-12-21 |
+| 127. Presence and comms | Substrate 40 | 0/0 | Merged (PRs #383-#388); review-gate debt discharged as recorded basis 2026-12-31 (RESUMPTION-2026-12-31) | 2026-12-19 |
+| 128. Loop fabric | Substrate 40 | 0/0 | Merged per PHASE456, G-WAVE and J-WAVE records; review-gate debt discharged as recorded basis 2026-12-31 (RESUMPTION-2026-12-31) | 2026-12-21 |
 | 129. XFD event backbone | v1.19 | 0/0 | Merged (PRs #453, #494, #496); human_needed 10/10; partly deployed | - |
 | 130. Iceberg lakehouse | v1.19 | 0/0 | Merged (PR #469); human_needed 9/10; not deployed | - |
 | 131. Cloud placement | v1.19 | 0/0 | Merged (PRs #461, #478); human_needed 9/10; not deployed | - |

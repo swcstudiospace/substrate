@@ -474,7 +474,6 @@ export class GpcRuntime {
 
 	/** Queues a fresh sync of one graph from seq 0 of the flow's publish cache: the repair path for a lagging store. */
 	resync(graphId: string): void {
-		for (const key of [...this.published.keys()]) if (key.startsWith(`${graphId}\0`)) this.published.delete(key);
 		for (const key of [...this.publishedIds.keys()]) if (key.startsWith(`${graphId}\0`)) this.publishedIds.delete(key);
 		this.noteStored(graphId);
 	}

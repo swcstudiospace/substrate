@@ -9,6 +9,7 @@
  */
 import { createHash } from "node:crypto";
 import type { BatchInserter, ClickHousePlane } from "./planes/clickhouse.ts";
+import { REDPANDA_MAX_POLL } from "./planes/redpanda.ts";
 import type { RedpandaPlane, RedpandaRecord } from "./planes/redpanda.ts";
 import { dedupingConsumer } from "./cdc-relay.ts";
 
@@ -122,8 +123,10 @@ const RECALL_FEED: SinkFeed = {
 	},
 };
 
-/** Records one sink round takes: `consumeBatch`'s own default, named so a short poll can be told from a full one. */
-const SINK_BATCH = 100;
+/** Records one sink round takes: the broker poll maximum, named so a short poll can be told from a full one. */
+export const SINK_BATCH = REDPANDA_MAX_POLL;
+/** Production BatchInserter bounds: maxRows = 4 * REDPANDA_MAX_POLL (4,000) is above a 2 * SINK_BATCH (2,000) two-feed round, so a full round fits before any flush; maxBuffered = 10 * REDPANDA_MAX_POLL (10,000) holds five such rounds. */
+export const SINK_INSERTER = { maxRows: REDPANDA_MAX_POLL * 4, maxBuffered: REDPANDA_MAX_POLL * 10 } as const;
 
 export interface SinkTally {
 	rounds: number;

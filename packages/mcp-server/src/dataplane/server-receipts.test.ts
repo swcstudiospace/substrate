@@ -63,13 +63,31 @@ describe("server receipts", () => {
 		expect(restReport("next_action", { session_id: "s1" })).toBe(true);
 	});
 
-	test("another surface's report and another call id cancel nothing", async () => {
+	test("a report on another surface never cancels a server receipt, even with the same call id", async () => {
 		const { store, emitted } = receipts();
 		store.offer(call("toolu_1"));
-		store.reported("codex", harness("toolu_1"));
-		store.reported("omp", harness("toolu_9"));
+		store.reported("claude-code", harness("toolu_1"));
+		store.reported("codex", harness("toolu_2"));
+		store.offer(call("toolu_2"));
 		await store.flush();
-		expect(emitted.map((event) => event.payload?.["call_id"])).toEqual(["toolu_1"]);
+		expect(emitted).toHaveLength(2);
+		expect(emitted.map((event) => event.surface)).toEqual(["omp", "omp"]);
+	});
+
+	test("another call id or a digest-only report on another surface cancels nothing", async () => {
+		const { store, emitted } = receipts();
+		store.offer(call("toolu_1"));
+		store.reported("codex", harness("toolu_9"));
+		store.offer(call());
+		store.reported("claude-code", harness("toolu_3"));
+		await store.flush();
+		expect(emitted).toHaveLength(2);
+
+		const early = receipts();
+		early.store.reported("claude-code", harness("toolu_3"));
+		early.store.offer(call());
+		await early.store.flush();
+		expect(early.emitted).toHaveLength(1);
 	});
 
 	const member = (tool: string, callId = "own-1", sessionId = "ultrathink:p-1"): EventInput => ({
@@ -94,7 +112,7 @@ describe("server receipts", () => {
 		const { store, emitted } = receipts();
 		store.hold(member("ultrathink_plan"));
 		store.hold(member("ultrathink_plan"));
-		store.reported("codex", { ...harness("toolu_1"), tool: "mcp__ultrathink__ultrathink_plan" });
+		store.reported("codex", { ...harness("toolu_1"), tool: "mcp__swarm__run" });
 		store.reported("omp", { ...harness("toolu_2"), tool: "mcp__ultrathink__ultrathink_status" });
 		store.reported("omp", { ...harness("toolu_3"), tool: "mcp__swarm__plan" });
 		await store.flush();
@@ -116,6 +134,54 @@ describe("server receipts", () => {
 		expect(store.hold({ ...member("swarm_run"), surface: "nobody" as EventInput["surface"] })).toBeNull();
 		await store.flush();
 		expect(emitted).toEqual([]);
+	});
+
+	test("a member's report gives way to a harness report of the same call on another surface (ULTRA-1)", async () => {
+		const held = receipts();
+		expect(held.store.hold(member("ultrathink_plan", "toolu_1"))).toBe("held");
+		held.store.reported("claude-code", { ...harness("toolu_1"), tool: "mcp__ultrathink__ultrathink_plan" });
+		await held.store.flush();
+		expect(held.emitted).toEqual([]);
+
+		const early = receipts();
+		early.store.reported("codex", { ...harness("toolu_1"), tool: "mcp__ultrathink__ultrathink_plan" });
+		expect(early.store.hold(member("ultrathink_plan", "toolu_1"))).toBe("reported");
+		await early.store.flush();
+		expect(early.emitted).toEqual([]);
+	});
+
+	test("a reused default member call id own-1 does not cancel across surfaces for a different tool or digest", async () => {
+		const otherTool = receipts();
+		expect(otherTool.store.hold(member("ultrathink_plan"))).toBe("held");
+		otherTool.store.reported("claude-code", { ...harness("own-1"), tool: "mcp__ultrathink__ultrathink_status" });
+		await otherTool.store.flush();
+		expect(otherTool.emitted).toEqual([member("ultrathink_plan")]);
+
+		const otherDigest = receipts();
+		expect(otherDigest.store.hold(member("ultrathink_plan"))).toBe("held");
+		otherDigest.store.reported("codex", { ...harness("own-1"), tool: "mcp__ultrathink__ultrathink_plan", args_digest: argsDigest({ text: "another fact" }) });
+		await otherDigest.store.flush();
+		expect(otherDigest.emitted).toEqual([member("ultrathink_plan")]);
+
+		const early = receipts();
+		early.store.reported("claude-code", { ...harness("own-1"), tool: "mcp__ultrathink__ultrathink_status" });
+		expect(early.store.hold(member("ultrathink_plan"))).toBe("held");
+		await early.store.flush();
+		expect(early.emitted).toEqual([member("ultrathink_plan")]);
+	});
+
+	test("a report on another surface with the same member, tool and digest but a different call id does not cancel the held member receipt (F-17)", async () => {
+		const held = receipts();
+		expect(held.store.hold(member("ultrathink_plan", "toolu_1"))).toBe("held");
+		held.store.reported("claude-code", { ...harness("toolu_forged"), tool: "mcp__ultrathink__ultrathink_plan" });
+		await held.store.flush();
+		expect(held.emitted).toEqual([member("ultrathink_plan", "toolu_1")]);
+
+		const early = receipts();
+		early.store.reported("codex", { ...harness("toolu_forged"), tool: "mcp__ultrathink__ultrathink_plan" });
+		expect(early.store.hold(member("ultrathink_plan", "toolu_1"))).toBe("held");
+		await early.store.flush();
+		expect(early.emitted).toEqual([member("ultrathink_plan", "toolu_1")]);
 	});
 
 	test("Ultrathink's mount-named Plane report gives way to Omp's report of the same call", async () => {
@@ -145,6 +211,15 @@ describe("server receipts", () => {
 		store.reported("omp", shell);
 		await store.flush();
 		expect(emitted).toEqual([member("realm_run", "own-2", "realm:p-1")]);
+	});
+
+	test("a shell-mounted capture on another surface does not cancel a held member's receipt", async () => {
+		const { store, emitted } = receipts();
+		const shell = { ...harness("toolu_1"), tool: "mcp__agent-realm__run", args_digest: argsDigest({ command: "mcp-agent-realm run" }), args_keys: ["command"] };
+		expect(store.hold(member("realm_run", "own-1", "realm:p-1"))).toBe("held");
+		store.reported("claude-code", shell);
+		await store.flush();
+		expect(emitted).toEqual([member("realm_run", "own-1", "realm:p-1")]);
 	});
 
 	test("what does not fit is dropped and counted", async () => {

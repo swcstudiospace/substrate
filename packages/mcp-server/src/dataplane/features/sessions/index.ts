@@ -15,6 +15,7 @@ export { briefReceiptMisses, noteBriefServed, resumeBrief } from "./brief.ts";
 export { applyImport, archiveCapsule } from "./capsule.ts";
 export { coverageLines } from "./checkpoint.ts";
 export { contentionLines, focusHolders, publishFocus, retractFocus } from "./presence.ts";
+export type { FocusData } from "./presence.ts";
 export { observationLines, shadowGrantAllows } from "./shadow.ts";
 export { filterWindow } from "./window.ts";
 export type { EvictingContextStore, SessionPorts } from "./shared.ts";

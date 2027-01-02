@@ -25,7 +25,7 @@ DATABASES = {
     "substrate_clickhouse": "SUPERSET_CLICKHOUSE_URI",
     "langfuse_clickhouse": "SUPERSET_LANGFUSE_URI",
 }
-# The dashboards GET /superset/view offers. memory-fabric is not one: the guest role reads none of its ClickHouse datasets.
+# The dashboards GET /superset/view offers. memory-fabric and agent-activity are not offered: the guest role reads none of memory-fabric's ClickHouse datasets and no operator-only receipt view.
 EMBEDDABLE = {"fabric-health", "recall-latency", "ledger"}
 # The role that reads the ClickHouse datasets beside the warehouse views roles.json names.
 TELEMETRY_ROLE = "substrate_operator"

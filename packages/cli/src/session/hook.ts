@@ -34,7 +34,11 @@
  *
  * v1.24 (AW-168-04, NG-169-03). `todo` publishes the list of a Claude Code `TodoWrite` call as the session's work board,
  * and on `SessionEnd` retracts it. `TaskCreate` and `TaskUpdate` name one task each, so the session's list is kept in the
- * worktree's git directory, one file per task, and published whole. The list outlives `SessionEnd`, so a resumed session
+ * worktree's git directory, one file per task, and published whole. After every convergence publish the task directory
+ * is read again; while it changed, the whole list is published again, and the final allowed publish carries the freshest
+ * list just read, for at most `TASK_PUBLISH_MAX_ROUNDS` (16) publishes and within the hook's time budget; files that
+ * change after that final read wait for the next hook. If a later round's publish fails
+ * after an earlier one was taken, the run still reports the board published. The list outlives `SessionEnd`, so a resumed session
  * publishes it again; `SessionEnd` removes the lists of other sessions unchanged for 7 days. `--steering-session` (or `steering_session_id`, or
  * `STEERING_SESSION_ID`) goes with a publish and a nudge read; `nudges` prints the server's tool nudges as added context
  * when it has any. Every server refusal of either is silent.
@@ -206,6 +210,15 @@ function readTask(path: string): Todo | null {
 	}
 }
 
+/** The stored task list in id order. */
+function readTaskList(dir: string): Todo[] {
+	return readdirSync(dir)
+		.filter((name) => name.endsWith(".json"))
+		.sort((a, b) => a.localeCompare(b, "en", { numeric: true }))
+		.map((name) => readTask(join(dir, name)))
+		.filter((task): task is Todo => task !== null);
+}
+
 /**
  * Applies one task change and returns the whole list in id order. One file per task, replaced by a rename, so hooks of
  * different tasks running at once cannot lose each other's.
@@ -220,11 +233,55 @@ function applyTaskChange(dir: string, change: TaskChange): Todo[] {
 		writeFileSync(temporary, JSON.stringify({ content: change.text ?? held?.text ?? `Task #${change.id}`, status: change.status ?? held?.status ?? "pending" }), { mode: 0o600 });
 		renameSync(temporary, path);
 	}
-	return readdirSync(dir)
-		.filter((name) => name.endsWith(".json"))
-		.sort((a, b) => a.localeCompare(b, "en", { numeric: true }))
-		.map((name) => readTask(join(dir, name)))
-		.filter((task): task is Todo => task !== null);
+	return readTaskList(dir);
+}
+
+/** Whether two todo lists hold the same tasks in the same order with the same text and status. */
+function sameTaskList(a: readonly Todo[], b: readonly Todo[]): boolean {
+	return a.length === b.length && a.every((task, index) => task.text === b[index]?.text && task.status === b[index]?.status);
+}
+
+/** Hard cap on publishes in one hook run, independent of the clock. */
+const TASK_PUBLISH_MAX_ROUNDS = 16;
+
+/**
+ * Publishes a task-file list, re-reading and republishing while it changes: parallel `TaskCreate`/`TaskUpdate` hooks can
+ * interleave, and a slower hook normally republishes a fresher list before finishing, for at most
+ * `TASK_PUBLISH_MAX_ROUNDS` (16) publishes and within the hook's time budget. After every convergence publish the task
+ * directory is read again; the final allowed publish (the last round's slot or the deadline) carries the freshest list
+ * just read before returning, and files that change after that final read wait for the next hook. A task directory
+ * that cannot be read after a publish is fail-open: the successful publish stands. Returns whether any publish in this
+ * run was taken: a later round's failure after an earlier publish succeeded still returns true, and false only when no
+ * publish was.
+ */
+async function publishTaskList(
+	link: MeshLink,
+	sessionId: string,
+	repo: string,
+	dir: string,
+	initialTodos: Todo[],
+	liveSession: string | undefined,
+	deadlineMs: number,
+	clock: Clock,
+): Promise<boolean> {
+	let todos = initialTodos;
+	let publishedOnce = false;
+	for (let round = 1; ; round++) {
+		if (!(await publishWork(link, sessionId, repo, todos, liveSession))) return publishedOnce;
+		publishedOnce = true;
+		let fresh: Todo[];
+		try {
+			fresh = readTaskList(dir);
+		} catch {
+			return true;
+		}
+		if (sameTaskList(todos, fresh)) return true;
+		if (round >= TASK_PUBLISH_MAX_ROUNDS - 1 || clock().getTime() >= deadlineMs) {
+			const finalResult = await publishWork(link, sessionId, repo, fresh, liveSession);
+			return publishedOnce || finalResult;
+		}
+		todos = fresh;
+	}
 }
 
 /** Removes the other sessions' task lists last changed before `cutoffMs`. Fail-open: what cannot be read or removed stays. */
@@ -429,8 +486,14 @@ async function meshOutcome(params: HookParams, envelope: Envelope, worktree: str
 	}
 	const liveSession = params.steeringSessionId ?? envelope.steering_session_id ?? params.env?.["STEERING_SESSION_ID"]?.trim();
 	if (trigger === "todo") {
-		const todos = envelope.task === undefined ? (envelope.todos as Todo[]) : applyTaskChange(await taskDir(), envelope.task);
-		return (await publishWork(link, sessionId, repo, todos, liveSession)) ? { status: "published" } : { status: "skipped", reason: "the server did not take the work board" };
+		if (envelope.task === undefined) {
+			const todos = envelope.todos as Todo[];
+			return (await publishWork(link, sessionId, repo, todos, liveSession)) ? { status: "published" } : { status: "skipped", reason: "the server did not take the work board" };
+		}
+		const dir = await taskDir();
+		const todos = applyTaskChange(dir, envelope.task);
+		const deadlineMs = params.now().getTime() + (params.timeoutMs ?? HOOK_TIMEOUT_MS);
+		return (await publishTaskList(link, sessionId, repo, dir, todos, liveSession, deadlineMs, params.now)) ? { status: "published" } : { status: "skipped", reason: "the server did not take the work board" };
 	}
 	const text = await fetchNudgeText(link, sessionId, repo, liveSession);
 	return text === null ? { status: "skipped", reason: "no nudge" } : { status: "notice", text: hostReply(event, text) };

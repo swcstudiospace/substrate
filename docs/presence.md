@@ -18,6 +18,8 @@ Substrate 40, SPE-51522. Agents publish what they are working on right now; anyo
 
 `presence_publish` also takes `items: [{ id, text, status }]`, the agent's todo list. `status` is `pending`, `in_progress`, `completed` or `blocked`. At most 30 items; an `id` is 1 to 64 characters and unique in the list, `text` at most 300 characters; both are redacted. Each publish replaces the whole list (none publishes an empty one). An optional `steering_session_id` is the publisher's live-steering `ls_…` handle, for when `session_id` is not it; readers never see it.
 
+The Claude Code `TaskCreate`/`TaskUpdate` hooks keep one task file per task. After each convergence publish they re-read the session's on-disk task list and republish if another parallel hook changed it, up to at most 16 publishes and within the hook's time budget; when the final allowed publish is reached after a changed read, that final publish carries the freshest list just read, and files changed after that final read wait for the next hook.
+
 `presence_who` returns each published holder's `items`, each with `since` (when its text or status last changed), and a `state`:
 
 - `drifting`: an `in_progress` item has been unchanged for the stall time.
@@ -38,11 +40,11 @@ This needs all of:
 - `substrate` in `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS`.
 - The target (`steering_session_id`, else `session_id`) is a live session in that repository held by the publishing surface.
 
-There is no timer: a surface's items are checked when that surface makes a tool call that is not denied, or asks for nudges, at most once a minute. The rate limit is kept in memory, like the board.
+There is no timer: a surface's items are checked when that surface makes a tool call that is not denied, or asks for nudges, at most once a minute. Items redirected within the last 2 hours are also kept in `work-drift.json` beside the SLO checkpoint, so a restart does not redirect them again; with no checkpoint path (`SUBSTRATE_SLO_CHECKPOINT` off) the limit is in memory only.
 
 ## Storage and degraded answers
 
-The board is in-process; there is no table and no migration. A restart empties it. `degraded` is true when the registry could not answer, or when the server started less than the longer of the two TTLs ago and a focus published before the restart may therefore be gone.
+The board is in-process; there is no table and no migration. A restart empties it, but when the sessions features run, stored focus answers reads, and a session's first publish after a restart keeps the stall clock of unchanged items. `degraded` is true when the registry could not answer, or when the server started less than the longer of the two TTLs ago and a focus published before the restart may therefore be gone.
 
 ## Gates
 

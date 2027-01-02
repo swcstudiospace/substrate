@@ -52,6 +52,21 @@ function directiveFor(id: string, text: string, stalledMs: number): string {
 
 const keyOf = (surface: string, sessionId: string, itemId: string): string => `${surface}\u0000${sessionId}\u0000${itemId}`;
 
+/**
+ * `memory` plus the entries of `surface` in `restored` that it does not already hold. Every entry of that surface is
+ * removed from `restored`, so each is adopted once.
+ */
+export function adoptRestored(memory: WorkDriftMemory, restored: Map<string, WorkItemMemory>, surface: string): WorkDriftMemory {
+	const prefix = `${surface}\u0000`;
+	const adopted = new Map(memory);
+	for (const [key, held] of restored) {
+		if (!key.startsWith(prefix)) continue;
+		if (!adopted.has(key)) adopted.set(key, held);
+		restored.delete(key);
+	}
+	return adopted;
+}
+
 /** `next` with every finding whose directive was not queued put back as `previous` had it, so it comes due again on the next pass. */
 export function restoreUnqueued(next: WorkDriftMemory, previous: WorkDriftMemory, unqueued: Iterable<WorkDriftFinding>): WorkDriftMemory {
 	const restored = new Map(next);
