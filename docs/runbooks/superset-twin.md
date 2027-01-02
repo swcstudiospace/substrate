@@ -40,6 +40,8 @@ The bootstrap skips a database whose variable is not set, with its datasets and 
 
 Only `substrate_operator` is granted the ClickHouse datasets. The dashboard is not offered by the embedded view. The service account does not see those datasets, so the hourly drift sweep leaves this dashboard out, and `bun run dashboards:diff` compares it correctly only when signed in as a user that holds `substrate_operator`.
 
+The `agent-activity` dashboard is also operator-only and not offered by the embedded view. It shows tool-call receipts per day by surface, member and tool from `wh_v_tool_calls_daily`, with call and error counts; `substrate_operator` is the only role granted that dataset. The service account does not hold it, so `bun run dashboards:diff` compares this dashboard only when signed in as a user with `substrate_operator`.
+
 ### The ClickHouse read-only users
 
 Run each as a ClickHouse user that may manage access, with a password of your own.
@@ -92,7 +94,7 @@ docker exec -e SUPERSET_CONFIG_PATH=/app/pythonpath/superset_config.py -e SUPERS
 
 `SUPERSET_CONFIG_PATH` keeps that Superset on its own settings: without it the script loads the twin's `superset_config.py` that was copied beside it.
 
-Add `-e SUPERSET_WAREHOUSE_URI` only if that Superset has the Databend driver and can reach the warehouse. The bootstrap also creates or resets the `substrate_*` roles there; it leaves other dashboards alone. Give a user `substrate_operator` to read `memory-fabric`.
+Add `-e SUPERSET_WAREHOUSE_URI` only if that Superset has the Databend driver and can reach the warehouse. The bootstrap also creates or resets the `substrate_*` roles there; it leaves other dashboards alone. Give a user `substrate_operator` to read `memory-fabric` and `agent-activity`.
 
 **Save `substrate_service` first.** On the live instance that role also holds permissions granted by hand (88 on
 2026-12-29, 8 of them XR-100 datasets), and the bootstrap takes them back. Save them before the run and add them back after:
@@ -113,7 +115,7 @@ The compose twin runs on a bridge network, where `127.0.0.1` is the container it
 | Principal | Role | Reads |
 | --- | --- | --- |
 | Unknown, or any surface that is not an operator's | `substrate_aggregate` | Nine totals per day, hour or table |
-| An operator | `substrate_operator` | Those, progress per graph, lag per dataset, and the memory-fabric ClickHouse datasets |
+| An operator | `substrate_operator` | Those, progress per graph, lag per dataset, tool-call receipts per day, and the memory-fabric ClickHouse datasets |
 | The server's own account | `substrate_service` | The aggregate views; it may also mint guest tokens |
 | An embedded view, whoever opens it | `substrate_aggregate` | One dashboard, for five minutes |
 

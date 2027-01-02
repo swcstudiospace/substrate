@@ -122,11 +122,21 @@ describe("dashboards as code (XFD-46)", () => {
 		return { code, lines, requests: superset.requests };
 	}
 
-	test("health, recall latency and ledger, each over views an aggregate viewer may read, and each one the view route offers; memory-fabric is not offered", () => {
-		const offered = assets.dashboards.filter((dashboard) => dashboard.slug !== "memory-fabric");
+	test("health, recall latency and ledger, each over views an aggregate viewer may read, and each one the view route offers; memory-fabric and agent-activity are not offered", () => {
+		const offered = assets.dashboards.filter((dashboard) => dashboard.slug !== "memory-fabric" && dashboard.slug !== "agent-activity");
 		expect(Object.fromEntries(offered.map((dashboard) => [dashboard.slug, dashboard.title]))).toEqual({ ...OPS_DASHBOARDS });
 		for (const chart of offered.flatMap((dashboard) => dashboard.charts)) expect(SUPERSET_ROLES.substrate_aggregate).toContain(chart.dataset ?? "");
-		expect(assets.dashboards.map((dashboard) => dashboard.slug)).toContain("memory-fabric");
+		const slugs = assets.dashboards.map((dashboard) => dashboard.slug);
+		expect(slugs).toContain("memory-fabric");
+		expect(slugs).toContain("agent-activity");
+		const agentActivity = assets.dashboards.find((dashboard) => dashboard.slug === "agent-activity");
+		expect(agentActivity?.charts.map((chart) => chart.dataset)).toEqual(["wh_v_tool_calls_daily"]);
+		expect(agentActivity?.charts[0]?.params.groupby).toEqual(["day", "surface", "member"]);
+		const receiptsDataset = assets.datasets.find((dataset) => dataset.table === "wh_v_tool_calls_daily");
+		expect(receiptsDataset?.columns).toEqual(["day", "surface", "member", "calls", "errors"]);
+		expect(receiptsDataset?.metrics.map((metric) => metric.name)).toEqual(["total_calls", "total_errors"]);
+		expect(SUPERSET_ROLES.substrate_operator).toContain("wh_v_tool_calls_daily");
+		expect(SUPERSET_ROLES.substrate_aggregate).not.toContain("wh_v_tool_calls_daily");
 	});
 
 	test("every metric a chart names is one its dataset defines", () => {
@@ -135,7 +145,7 @@ describe("dashboards as code (XFD-46)", () => {
 	});
 
 	test("no drift: exit 0", async () => {
-		expect(await dryRun(live())).toMatchObject({ code: 0, lines: ["superset dashboards: 4 match the repo; nothing was imported"] });
+		expect(await dryRun(live())).toMatchObject({ code: 0, lines: ["superset dashboards: 5 match the repo; nothing was imported"] });
 	});
 
 	test("drift is listed, and nothing but the sign-in is ever posted", async () => {
@@ -150,6 +160,7 @@ describe("dashboards as code (XFD-46)", () => {
 		const { code, lines, requests } = await dryRun([health, ledger, memory, { slug: "scratch", title: "Scratch", charts: [] }]);
 		expect(code).toBe(1);
 		expect(lines).toEqual([
+			"drift: agent-activity: missing in Superset",
 			"drift: fabric-health: title differs",
 			expect.stringMatching(/^drift: fabric-health: chart ".+" missing in Superset$/),
 			'drift: ledger: chart "Hours since the newest anchor" reads wh_v_corpus_lag, not wh_v_anchor_event_gap',
@@ -157,7 +168,7 @@ describe("dashboards as code (XFD-46)", () => {
 			'drift: ledger: chart "By hand" is not in the repo',
 			"drift: recall-latency: missing in Superset",
 			"drift: scratch: dashboard is not in the repo",
-			"superset dashboards: 7 differences; nothing was imported",
+			"superset dashboards: 8 differences; nothing was imported",
 		]);
 		expect(requests.filter((request) => !request.startsWith("GET "))).toEqual(["POST /api/v1/security/login"]);
 	});
