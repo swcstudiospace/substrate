@@ -24,12 +24,12 @@ columns:
   - column_name: calls
     type: BIGINT
     is_dttm: false
-    groupby: true
+    groupby: false
     filterable: true
   - column_name: errors
     type: BIGINT
     is_dttm: false
-    groupby: true
+    groupby: false
     filterable: true
 metrics:
   - metric_name: total_calls
