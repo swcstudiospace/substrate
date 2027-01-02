@@ -70,7 +70,7 @@ describe("datasets against the sync DDL (XFD-45)", () => {
 	});
 
 	test("the DDL reader finds each view's own columns", () => {
-		expect(relations.size).toBe(57);
+		expect(relations.size).toBe(63);
 		expect([...(relations.get("wh_v_sync_lag") ?? [])]).toEqual(["table_name", "rows", "newest_ingested_at", "lag_hours"]);
 		expect([...(relations.get("wh_v_memory_health") ?? [])]).toContain("staleness_days");
 		expect(relations.get("wh_events")?.has("payload")).toBe(true);
