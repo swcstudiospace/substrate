@@ -287,6 +287,14 @@ export const TTL_TABLES = ["agent_events", "event_ingest"] as const;
 export type TtlTable = (typeof TTL_TABLES)[number];
 
 /**
+ * TWCS window of the two ledger tables. Greptime infers a window from the first data it compacts (2 h on the live
+ * ledger) and never merges a window holding fewer than four files, so the ledger collected hundreds of small files, and
+ * those written before an inverted index was added never got one: every lookup scanned them. Weekly windows let
+ * compaction merge and index them. A TTL drops whole files, so a row may outlive it by up to a week.
+ */
+const LEDGER_COMPACTION_WINDOW = "7d";
+
+/**
  * Upper bound on the ids one batched hour-read statement carries.
  *
  * The hour read walks its members in batches so the id list stays small
@@ -910,8 +918,8 @@ export class GreptimeClient {
 	 */
 	ingestAppendMode: boolean | null = null;
 	private ingestAppendModeCheckedAt = 0;
-	/** Whether `migrate()` has already checked and added the ledger's inverted indexes. */
-	private invertedIndexesChecked = false;
+	/** Whether `migrate()` has already checked the ledger's inverted indexes and compaction window. */
+	private ledgerLayoutChecked = false;
 
 	/** The budget one ledger statement gets before it is abandoned. The write path reads it to bound its own waits. */
 	readonly timeoutMs: number;
@@ -1329,7 +1337,7 @@ export class GreptimeClient {
 			warnings.push("could not confirm event_ingest is in append_mode");
 		}
 
-		await this.ensureInvertedIndexes(warnings);
+		await this.ensureLedgerLayout(warnings);
 		await this.applyTtl(warnings, this.archive);
 
 		return { warnings };
@@ -1396,15 +1404,17 @@ export class GreptimeClient {
 	}
 
 	/**
-	 * Give the ledger's hot filter columns inverted indexes on a table that
-	 * predates them. New tables carry them in the `CREATE TABLE` DDL; an older
+	 * Give the ledger tables their read layout. Inverted indexes on the hot
+	 * filter columns: new tables carry them in the `CREATE TABLE` DDL; an older
 	 * table only gains one from `ALTER TABLE ... MODIFY COLUMN ... SET INVERTED
 	 * INDEX`, and an index added that way applies to data written and compacted
-	 * afterwards. Asked once per process, and every failure is a boot warning.
+	 * afterwards. Then {@link LEDGER_COMPACTION_WINDOW}, unless the table already
+	 * names a window, so Greptime compacts the older files at its next flush.
+	 * Asked once per process, and every failure is a boot warning.
 	 */
-	private async ensureInvertedIndexes(warnings: string[]): Promise<void> {
-		if (this.invertedIndexesChecked) return;
-		this.invertedIndexesChecked = true;
+	private async ensureLedgerLayout(warnings: string[]): Promise<void> {
+		if (this.ledgerLayoutChecked) return;
+		this.ledgerLayoutChecked = true;
 		const indexed: ReadonlyArray<readonly [TtlTable, readonly string[]]> = [
 			["agent_events", ["id", "session_id", "graph_id"]],
 			["event_ingest", ["event_id", "graph_id"]],
@@ -1414,7 +1424,7 @@ export class GreptimeClient {
 			try {
 				rows = await this.sql(`SHOW CREATE TABLE "${table}"`);
 			} catch (cause) {
-				warnings.push(`${table}: could not read its DDL to check inverted indexes: ${String(cause)}`);
+				warnings.push(`${table}: could not read its DDL to check inverted indexes and the compaction window: ${String(cause)}`);
 				continue;
 			}
 			const ddl = rows
@@ -1439,6 +1449,12 @@ export class GreptimeClient {
 				} catch (cause) {
 					warnings.push(`${table}: could not add inverted index on ${column}: ${String(cause)}`);
 				}
+			}
+			if (/compaction\.twcs\.time_window/i.test(ddl)) continue;
+			try {
+				await this.send(`ALTER TABLE "${table}" SET 'compaction.twcs.time_window'='${LEDGER_COMPACTION_WINDOW}'`, this.timeoutMs, "alter");
+			} catch (cause) {
+				warnings.push(`${table}: could not set the compaction window: ${String(cause)}`);
 			}
 		}
 	}
