@@ -1,12 +1,13 @@
 /**
  * Durable sweep rotation cursors (ADR 0033): migration step 83, opt-in `dataplane`. Each row remembers the last
  * record a bounded sweep visited so the next sweep resumes after it; derived state rebuilt by later sweeps.
+ * `record_updated_at` is the record's exact ISO timestamp stored as text, so microseconds survive the round trip.
  */
 export const SWEEP_CURSORS_TABLE_SQL = `
 	create table if not exists dataplane_sweep_cursors (
 		cursor_name       text primary key,
 		record_key        text not null,
-		record_updated_at timestamptz not null,
+		record_updated_at text not null,
 		updated_at        timestamptz not null default now()
 	)`;
 

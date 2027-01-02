@@ -56,9 +56,9 @@ export function budgetedRotation<D = unknown>(
 		let after: Cursor | undefined = positions.get(deps);
 		if (durable && sql !== null && after === undefined) {
 			try {
-				const rows = (await sql`select record_key, record_updated_at from dataplane_sweep_cursors where cursor_name = ${cursorName}`) as Array<{ record_key: string; record_updated_at: string | Date }>;
+				const rows = (await sql`select record_key, record_updated_at from dataplane_sweep_cursors where cursor_name = ${cursorName}`) as Array<{ record_key: string; record_updated_at: string }>;
 				const row = rows[0];
-				if (row !== undefined) after = { key: row.record_key, updatedAt: (row.record_updated_at instanceof Date ? row.record_updated_at : new Date(row.record_updated_at)).toISOString() };
+				if (row !== undefined) after = { key: row.record_key, updatedAt: String(row.record_updated_at) };
 				unreadable.delete(deps);
 			} catch {
 				// Fail open: keep any in-memory cursor and remember this engine's read failed, so later runs with the same
@@ -70,7 +70,7 @@ export function budgetedRotation<D = unknown>(
 		const writeDurable = async (next: Cursor): Promise<void> => {
 			if (!durable || sql === null) return;
 			try {
-				await sql`insert into dataplane_sweep_cursors (cursor_name, record_key, record_updated_at) values (${cursorName}, ${next.key}, ${next.updatedAt}::timestamptz) on conflict (cursor_name) do update set record_key = excluded.record_key, record_updated_at = excluded.record_updated_at, updated_at = now()`;
+				await sql`insert into dataplane_sweep_cursors (cursor_name, record_key, record_updated_at) values (${cursorName}, ${next.key}, ${next.updatedAt}) on conflict (cursor_name) do update set record_key = excluded.record_key, record_updated_at = excluded.record_updated_at, updated_at = now()`;
 			} catch {
 				// Fail open: the in-memory cursor still continues this process's rotation.
 			}

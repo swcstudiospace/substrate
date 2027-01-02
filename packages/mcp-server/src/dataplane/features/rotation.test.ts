@@ -58,6 +58,37 @@ describe("budgetedRotation", () => {
 		expect(handled).toEqual(["a", "b", "c", "d", "e", "a"]);
 	});
 
+	test("a durable cursor keeps the exact ISO timestamp including microseconds", async () => {
+		const micros = "2026-01-01T00:00:00.123456Z";
+		const all = [
+			{ key: "a", updatedAt: "2026-01-01T00:00:00.123455Z" },
+			{ key: "b", updatedAt: micros },
+			{ key: "c", updatedAt: "2026-01-01T00:00:00.123457Z" },
+			{ key: "d", updatedAt: "2026-01-01T00:00:00.123458Z" },
+			{ key: "e", updatedAt: "2026-01-01T00:00:00.123459Z" },
+		] as FeatureRecord[];
+		const config = { host: "test-host", port: 7410 };
+		const cursorName = JSON.stringify(["CF-LEDGER-01", 4, null, null, "test-host", 7410]);
+		const rows = new Map<string, CursorRow>([[cursorName, { record_key: "b", record_updated_at: micros }]]);
+		const seenAfter: Array<Pick<FeatureRecord, "updatedAt" | "key"> | undefined> = [];
+		const context = {
+			deps: { sql: fakeSql(rows), config },
+			features: {
+				list: async (_feature: string, filter: { limit: number; after?: Pick<FeatureRecord, "updatedAt" | "key"> }) => {
+					seenAfter.push(filter.after);
+					return all.filter((record) => filter.after === undefined || record.updatedAt > filter.after.updatedAt).slice(0, filter.limit);
+				},
+			},
+		} as unknown as Pick<ServerContext, "features" | "deps">;
+		let left = 2;
+		await budgetedRotation("CF-LEDGER-01", {}, 4)(context, () => left <= 0, async () => {
+			left -= 1;
+		});
+		// The microsecond timestamp read back from the durable row reaches the feature list untouched.
+		expect(seenAfter[0]).toEqual({ key: "b", updatedAt: micros });
+		expect(rows.get(cursorName)).toEqual({ record_key: "d", record_updated_at: "2026-01-01T00:00:00.123458Z" });
+	});
+
 	test("a durable cursor resumes a rotation in a new context after a restart", async () => {
 		const all = ["a", "b", "c", "d", "e"].map((key, at) => ({ key, updatedAt: `2026-01-01T00:00:0${at}.000Z` }) as FeatureRecord);
 		const rows = new Map<string, CursorRow>();
