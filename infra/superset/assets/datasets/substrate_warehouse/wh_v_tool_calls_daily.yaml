@@ -1,5 +1,5 @@
 table_name: wh_v_tool_calls_daily
-description: "Tool call receipts per day by surface, member and tool."
+description: "Tool call receipts per day by surface and member; the caller-reported tool label is not exposed."
 main_dttm_col: day
 schema: substrate_warehouse
 uuid: "f8109ad8-6b44-595d-8b62-385a2148df4c"
@@ -21,11 +21,6 @@ columns:
     is_dttm: false
     groupby: true
     filterable: true
-  - column_name: tool
-    type: VARCHAR
-    is_dttm: false
-    groupby: true
-    filterable: true
   - column_name: calls
     type: BIGINT
     is_dttm: false
@@ -37,7 +32,7 @@ columns:
     groupby: true
     filterable: true
 metrics:
-  - metric_name: calls
+  - metric_name: total_calls
     expression: "sum(calls)"
-  - metric_name: errors
+  - metric_name: total_errors
     expression: "sum(errors)"

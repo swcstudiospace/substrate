@@ -131,6 +131,9 @@ describe("dashboards as code (XFD-46)", () => {
 		expect(slugs).toContain("agent-activity");
 		const agentActivity = assets.dashboards.find((dashboard) => dashboard.slug === "agent-activity");
 		expect(agentActivity?.charts.map((chart) => chart.dataset)).toEqual(["wh_v_tool_calls_daily"]);
+		expect(agentActivity?.charts[0]?.params.groupby).toEqual(["day", "surface", "member"]);
+		const receiptsDataset = assets.datasets.find((dataset) => dataset.table === "wh_v_tool_calls_daily");
+		expect(receiptsDataset?.columns).not.toContain("tool");
 		expect(SUPERSET_ROLES.substrate_operator).toContain("wh_v_tool_calls_daily");
 		expect(SUPERSET_ROLES.substrate_aggregate).not.toContain("wh_v_tool_calls_daily");
 	});

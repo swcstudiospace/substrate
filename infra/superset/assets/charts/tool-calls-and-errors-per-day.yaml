@@ -7,10 +7,9 @@ params:
     - day
     - surface
     - member
-    - tool
   metrics:
-    - calls
-    - errors
+    - total_calls
+    - total_errors
   row_limit: 1000
   order_desc: true
 uuid: "4666a813-4ec0-5e62-b759-bf413b821bcb"
