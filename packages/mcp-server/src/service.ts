@@ -1748,8 +1748,12 @@ export class Substrate {
 	private workDriftFailureLogged = false;
 	/** NG-169: what was delivered and not yet followed. In process. */
 	private readonly nudgeLedger = new NudgeLedger();
-	/** NG-169: when each surface or session last recalled memory; each surface/session recall is in process. */
+	/**
+	 * NG-169: when each surface last recalled memory with no session (the surface-wide fallback), and when each
+	 * session on a surface last recalled. Separate in-process maps: session traffic can never evict a surface fallback.
+	 */
 	private readonly recalledAtMs = new Map<string, number>();
+	private readonly recalledSessionAtMs = new Map<string, number>();
 	/** DM-167-02: the telemetry half of the tool-call hook, set once the planes started with tool telemetry on. */
 	private toolTelemetryRecord: ((report: ToolCallReport) => void) | null = null;
 	// phase-F6:begin
@@ -14238,20 +14242,29 @@ export class Substrate {
 		if (followed !== null && mode !== "off") this.observer.nudge?.({ tool: followed.tool, outcome: "followed", mode });
 	}
 
-	/** Remembers a recall under its session when it names one, else under its surface, and prunes recalls outside the recent window. */
+	/**
+	 * Remembers a recall under its session when it names one (refreshing its recency), else refreshes the surface-wide
+	 * fallback. The session map is only pruned when it exceeds its cap, so a normal recall write never scans it.
+	 */
 	private recordRecall(surface: string, sessionId: string | undefined, atMs: number): void {
-		const cutoff = atMs - NUDGE_RECALL_RECENT_MS;
-		for (const [key, recordedAtMs] of this.recalledAtMs) {
-			if (recordedAtMs < cutoff) this.recalledAtMs.delete(key);
-		}
 		const session = typeof sessionId === "string" ? sessionId.trim() : "";
-		const key = session === "" ? recallSurfaceKey(surface) : recallSessionKey(surface, session);
-		this.recalledAtMs.delete(key);
-		this.recalledAtMs.set(key, atMs);
-		while (this.recalledAtMs.size > NUDGE_RECALL_MAX) {
-			const oldest = this.recalledAtMs.keys().next().value;
+		if (session === "") {
+			this.recalledAtMs.delete(surface);
+			this.recalledAtMs.set(surface, atMs);
+			return;
+		}
+		const key = recallSessionKey(surface, session);
+		this.recalledSessionAtMs.delete(key);
+		this.recalledSessionAtMs.set(key, atMs);
+		if (this.recalledSessionAtMs.size <= NUDGE_RECALL_MAX) return;
+		const cutoff = atMs - NUDGE_RECALL_RECENT_MS;
+		for (const [sessionKey, recordedAtMs] of this.recalledSessionAtMs) {
+			if (recordedAtMs < cutoff) this.recalledSessionAtMs.delete(sessionKey);
+		}
+		while (this.recalledSessionAtMs.size > NUDGE_RECALL_MAX) {
+			const oldest = this.recalledSessionAtMs.keys().next().value;
 			if (oldest === undefined) break;
-			this.recalledAtMs.delete(oldest);
+			this.recalledSessionAtMs.delete(oldest);
 		}
 	}
 
@@ -14303,8 +14316,8 @@ export class Substrate {
 			}
 		}
 		const recalledRecently =
-			now - (this.recalledAtMs.get(recallSurfaceKey(surface)) ?? -Infinity) < NUDGE_RECALL_RECENT_MS ||
-			now - (this.recalledAtMs.get(recallSessionKey(surface, sessionId.trim())) ?? -Infinity) < NUDGE_RECALL_RECENT_MS;
+			now - (this.recalledAtMs.get(surface) ?? -Infinity) < NUDGE_RECALL_RECENT_MS ||
+			now - (this.recalledSessionAtMs.get(recallSessionKey(surface, sessionId.trim())) ?? -Infinity) < NUDGE_RECALL_RECENT_MS;
 		const own = holders.find((held) => held.surface === surface && held.session_id === sessionId);
 		const goal = own === undefined || own.intent === "" ? undefined : own.intent;
 		const space = spaceForSurface(surface);
@@ -21223,12 +21236,9 @@ function readSteeringHandle(raw: unknown): string | null | undefined {
 /** NG-169: the calls that count as having recalled memory, and for how long they do. */
 const RECALL_TOOL_NAMES: Readonly<Record<string, true>> = { memory_brief: true, memory_recall: true, memory_search: true };
 const NUDGE_RECALL_RECENT_MS = 30 * 60_000;
-/** NG-169: cap on `recalledAtMs` entries, so sessions creating keys without recall keep the map bounded. */
+/** NG-169: cap on `recalledSessionAtMs` entries, so sessions creating keys without recall keep the map bounded. */
 const NUDGE_RECALL_MAX = 1024;
-/** NG-169: recall keys in `recalledAtMs`: a surface-wide fallback, or one session's recall on that surface. */
-function recallSurfaceKey(surface: string): string {
-	return `surface\u0000${surface}`;
-}
+/** NG-169: a session's recall key in `recalledSessionAtMs`; surface fallbacks are keyed by the surface directly. */
 function recallSessionKey(surface: string, sessionId: string): string {
 	return `session\u0000${surface}\u0000${sessionId}`;
 }

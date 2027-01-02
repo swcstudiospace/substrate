@@ -220,6 +220,17 @@ describe("next_action", () => {
 		expect(await tools("s2")).toEqual([]);
 	});
 
+	test("a sessionless recall survives session eviction and a recalled session stays suppressed", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const tools = async (session_id: string) =>
+			((await call("next_action", { session_id, repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		w.substrate.observeToolCall("omp", "memory_brief");
+		for (let i = 0; i < 1100; i += 1) w.substrate.observeToolCall("omp", "memory_brief", Date.now(), `s${i}`);
+		expect(await tools("s-other")).not.toContain("memory_brief");
+		expect(await tools("s1099")).not.toContain("memory_brief");
+	});
+
 	test("a session-scoped recall suppression expires after 30 minutes", async () => {
 		const w = await world({ SUBSTRATE_NUDGES: "on" });
 		const call = await mcp(w.substrate, "omp");
