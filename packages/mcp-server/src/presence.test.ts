@@ -120,6 +120,30 @@ describe("work items", () => {
 		expect(state(item("completed"), item("blocked", "t2"))).toBe("idle");
 	});
 
+	test("carryClocks gives unchanged items their stored earlier since, and only those", () => {
+		let now = 10_000;
+		const board = new PresenceBoard(() => now);
+		board.carryClocks("omp", "s1", new Date(now).toISOString(), []);
+		expect(board.entry("omp", "s1")).toBeUndefined();
+
+		const items = ["t1", "t2", "t3", "t4"].map((id) => item("in_progress", id));
+		board.publish("omp", { ...input(), items }, 60);
+		const first = new Date(now).toISOString();
+		now += 1000;
+		const changed = { ...item("in_progress", "t4"), text: "port the rest" };
+		board.publish("omp", { ...input(), items: [...items.slice(0, 3), changed] }, 60);
+		const later = new Date(now).toISOString();
+
+		const earlier = new Date(0).toISOString();
+		board.carryClocks("omp", "s1", first, [
+			{ ...item("in_progress", "t1"), since: earlier },
+			{ ...item("in_progress", "t2"), text: "other", since: earlier },
+			{ ...item("pending", "t3"), since: earlier },
+			{ ...changed, since: earlier },
+		]);
+		expect(board.entry("omp", "s1")?.items.map((held) => held.since)).toEqual([earlier, first, first, later]);
+	});
+
 	test("refuses too many items, over-long fields, unknown statuses and duplicate ids", () => {
 		const refused = (raw: unknown) => expect(readWorkItems(raw).ok).toBe(false);
 		refused(Array.from({ length: PRESENCE_MAX_ITEMS + 1 }, (_, i) => item("pending", `t${i}`)));
