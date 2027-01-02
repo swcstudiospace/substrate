@@ -374,7 +374,7 @@ import { UnavailableFeatureStore } from "./dataplane/engine/store.ts";
 import { BankSink, type BankSinkCounts } from "./dataplane/bank-sink.ts";
 import { memberForTool, ownToolName, receiptId } from "./dataplane/contracts.ts";
 import { buildToolCallReceipt, captureOf, inputCapture, isReceiptEvent, pinReceipt, receiptKey } from "./dataplane/receipts.ts";
-import { ServerReceipts, SYNTHETIC_RECEIPT_SESSION_PREFIX } from "./dataplane/server-receipts.ts";
+import { ServerReceipts, syntheticReceiptSessionId } from "./dataplane/server-receipts.ts";
 import { ReceiptWriter, type ReceiptCounts } from "./dataplane/receipts-store.ts";
 import { emitRetainWarning, forwardRetain, replayRetain, retainDocumentId, type ForwardOutcome, type RetainDeps, type RetainOutboxSink } from "./memory-retain.ts";
 import { mergeDerivedHits, type MergedMemoryResults } from "./memory-search.ts";
@@ -4453,7 +4453,7 @@ export class Substrate {
 		const parsed = Date.parse(event.ts);
 		if (!Number.isFinite(parsed)) return;
 		// A synthetic chain id is not a caller's session: suppressing for it would miss the surface fallback.
-		const session = event.session_id === null || event.session_id.startsWith(SYNTHETIC_RECEIPT_SESSION_PREFIX) ? undefined : event.session_id;
+		const session = event.session_id === null || event.session_id === syntheticReceiptSessionId(event.surface, capture.started_at) ? undefined : event.session_id;
 		this.observeToolCall(event.surface, ownToolName(memberForTool(capture.tool), capture.tool), parsed, session);
 	}
 
@@ -14245,7 +14245,14 @@ export class Substrate {
 			if (recordedAtMs < cutoff) this.recalledAtMs.delete(key);
 		}
 		const session = typeof sessionId === "string" ? sessionId.trim() : "";
-		this.recalledAtMs.set(session === "" ? recallSurfaceKey(surface) : recallSessionKey(surface, session), atMs);
+		const key = session === "" ? recallSurfaceKey(surface) : recallSessionKey(surface, session);
+		this.recalledAtMs.delete(key);
+		this.recalledAtMs.set(key, atMs);
+		while (this.recalledAtMs.size > NUDGE_RECALL_MAX) {
+			const oldest = this.recalledAtMs.keys().next().value;
+			if (oldest === undefined) break;
+			this.recalledAtMs.delete(oldest);
+		}
 	}
 
 	/**
@@ -21216,6 +21223,8 @@ function readSteeringHandle(raw: unknown): string | null | undefined {
 /** NG-169: the calls that count as having recalled memory, and for how long they do. */
 const RECALL_TOOL_NAMES: Readonly<Record<string, true>> = { memory_brief: true, memory_recall: true, memory_search: true };
 const NUDGE_RECALL_RECENT_MS = 30 * 60_000;
+/** NG-169: cap on `recalledAtMs` entries, so sessions creating keys without recall keep the map bounded. */
+const NUDGE_RECALL_MAX = 1024;
 /** NG-169: recall keys in `recalledAtMs`: a surface-wide fallback, or one session's recall on that surface. */
 function recallSurfaceKey(surface: string): string {
 	return `surface\u0000${surface}`;

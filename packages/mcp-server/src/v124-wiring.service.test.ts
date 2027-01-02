@@ -71,14 +71,40 @@ async function http(w: World) {
 		await closed.promise;
 	});
 	const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-	return async (path: string, body: unknown, token: string | null = OMP_TOKEN) => {
-		const reply = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(token === null ? {} : { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body), signal: AbortSignal.timeout(4_000) });
+	return async (path: string, body: unknown, token: string | null = OMP_TOKEN, headers: Record<string, string> = {}) => {
+		const reply = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(token === null ? {} : { authorization: `Bearer ${token}` }), ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(4_000) });
 		const text = await reply.text();
 		try {
 			return { status: reply.status, body: JSON.parse(text) as Record<string, unknown> };
 		} catch {
 			return { status: reply.status, body: { text } };
 		}
+	};
+}
+
+/** An MCP client over the server's real `/mcp` door: every call runs through the production dispatch hook. */
+async function mcpOverHttp(w: World) {
+	const post = await http(w);
+	return async (name: string, args: Record<string, unknown>) => {
+		const reply = await post(
+			"/mcp",
+			{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+			OMP_TOKEN,
+			{ accept: "application/json, text/event-stream" },
+		);
+		const raw = typeof reply.body.text === "string" ? reply.body.text : JSON.stringify(reply.body);
+		const data = raw.split("\n").find((line) => line.startsWith("data: "))?.slice(6) ?? raw;
+		const envelope = JSON.parse(data) as { result?: { content?: Array<{ text?: string }>; isError?: boolean }; error?: unknown };
+		if (envelope.error !== undefined) throw new Error(`MCP call ${name} failed: ${JSON.stringify(envelope.error)}`);
+		const [first] = envelope.result?.content ?? [];
+		const text = first?.text ?? "null";
+		let body: Record<string, unknown>;
+		try {
+			body = JSON.parse(text) as Record<string, unknown>;
+		} catch {
+			body = { text };
+		}
+		return { isError: envelope.result?.isError === true, body };
 	};
 }
 
@@ -208,14 +234,15 @@ describe("next_action", () => {
 		expect(await tools()).toEqual(["memory_brief"]);
 	});
 
-	test("the tool-call hook suppresses the recall nudge for that session only", async () => {
+	test("an MCP recall call suppresses the recall nudge for that session only", async () => {
 		const w = await world({ SUBSTRATE_NUDGES: "on" });
-		const call = await mcp(w.substrate, "omp");
+		const call = await mcpOverHttp(w);
 		const tools = async (session_id: string) =>
 			((await call("next_action", { session_id, repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
 		expect(await tools("s1")).toEqual(["memory_brief"]);
 		expect(await tools("s2")).toEqual(["memory_brief"]);
-		w.observability.onToolCall?.({ surface: "omp", tool: "memory_brief", outcome: "ok", latencyMs: 1, sessionId: "s1" } as Parameters<NonNullable<Observability["onToolCall"]>>[0]);
+		const recall = await call("memory_brief", { repo: REPO, session_id: "s1" });
+		expect(recall.isError).toBe(false);
 		expect(await tools("s1")).toEqual([]);
 		expect(await tools("s2")).toEqual(["memory_brief"]);
 	});
@@ -301,13 +328,15 @@ describe("next_action", () => {
 	test("a server receipt carrying a session suppresses the recall nudge for that session only", async () => {
 		const w = await world({ SUBSTRATE_NUDGES: "on", SUBSTRATE_TOOL_RECEIPTS: "on" });
 		const call = await mcp(w.substrate, "omp");
+		const callerSession = "mcp-receipts:omp:1999-01-01T00";
 		const tools = async (session_id: string) =>
 			((await call("next_action", { session_id, repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
-		expect(await tools("s1")).toEqual(["memory_brief"]);
+		expect(await tools(callerSession)).toEqual(["memory_brief"]);
 		expect(await tools("s2")).toEqual(["memory_brief"]);
-		w.substrate.serverReceipts?.offer({ surface: "omp", call: { id: null, tool: "memory_brief", args: { session_id: "s1" } }, outcome: "ok", startedAt: Date.now(), durationMs: 1 });
+		// A caller session sharing only the synthetic prefix is a real session; only the receipt's exact synthetic id falls back to the surface.
+		w.substrate.serverReceipts?.offer({ surface: "omp", call: { id: null, tool: "memory_brief", args: { session_id: callerSession } }, outcome: "ok", startedAt: Date.now(), durationMs: 1 });
 		await w.substrate.serverReceipts?.flush();
-		expect(await tools("s1")).toEqual([]);
+		expect(await tools(callerSession)).toEqual([]);
 		expect(await tools("s2")).toEqual(["memory_brief"]);
 	});
 
