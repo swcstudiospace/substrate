@@ -34,10 +34,10 @@
  *
  * v1.24 (AW-168-04, NG-169-03). `todo` publishes the list of a Claude Code `TodoWrite` call as the session's work board,
  * and on `SessionEnd` retracts it. `TaskCreate` and `TaskUpdate` name one task each, so the session's list is kept in the
- * worktree's git directory, one file per task, and published whole. A task-file publish re-reads the files after every
- * successful publish, including the last allowed round, and republishes while they changed, for at most
- * `TASK_PUBLISH_MAX_ROUNDS` (16) publishes and within the hook's time budget; files that change after the final read
- * wait for the next hook. If a later round's publish fails
+ * worktree's git directory, one file per task, and published whole. After every convergence publish the task directory
+ * is read again; while it changed, the whole list is published again, and the final allowed publish carries the freshest
+ * list just read, for at most `TASK_PUBLISH_MAX_ROUNDS` (16) publishes and within the hook's time budget; files that
+ * change after that final read wait for the next hook. If a later round's publish fails
  * after an earlier one was taken, the run still reports the board published. The list outlives `SessionEnd`, so a resumed session
  * publishes it again; `SessionEnd` removes the lists of other sessions unchanged for 7 days. `--steering-session` (or `steering_session_id`, or
  * `STEERING_SESSION_ID`) goes with a publish and a nudge read; `nudges` prints the server's tool nudges as added context
@@ -247,9 +247,9 @@ const TASK_PUBLISH_MAX_ROUNDS = 16;
 /**
  * Publishes a task-file list, re-reading and republishing while it changes: parallel `TaskCreate`/`TaskUpdate` hooks can
  * interleave, and a slower hook normally republishes a fresher list before finishing, for at most
- * `TASK_PUBLISH_MAX_ROUNDS` (16) publishes and within the hook's time budget. After every successful publish, including
- * the last allowed round, the task directory is read again; the loop returns when the list matches, the deadline passes,
- * or the 16-round cap is reached, and files that change after the final read wait for the next hook. A task directory
+ * `TASK_PUBLISH_MAX_ROUNDS` (16) publishes and within the hook's time budget. After every convergence publish the task
+ * directory is read again; the final allowed publish (the last round's slot or the deadline) carries the freshest list
+ * just read before returning, and files that change after that final read wait for the next hook. A task directory
  * that cannot be read after a publish is fail-open: the successful publish stands. Returns whether any publish in this
  * run was taken: a later round's failure after an earlier publish succeeded still returns true, and false only when no
  * publish was.
@@ -275,7 +275,11 @@ async function publishTaskList(
 		} catch {
 			return true;
 		}
-		if (sameTaskList(todos, fresh) || clock().getTime() >= deadlineMs || round >= TASK_PUBLISH_MAX_ROUNDS) return true;
+		if (sameTaskList(todos, fresh)) return true;
+		if (round >= TASK_PUBLISH_MAX_ROUNDS - 1 || clock().getTime() >= deadlineMs) {
+			const finalResult = await publishWork(link, sessionId, repo, fresh, liveSession);
+			return publishedOnce || finalResult;
+		}
 		todos = fresh;
 	}
 }
