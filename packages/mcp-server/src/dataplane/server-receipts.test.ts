@@ -199,6 +199,15 @@ describe("server receipts", () => {
 		expect(emitted).toEqual([member("realm_run", "own-2", "realm:p-1")]);
 	});
 
+	test("a shell-mounted capture on another surface does not cancel a held member's receipt", async () => {
+		const { store, emitted } = receipts();
+		const shell = { ...harness("toolu_1"), tool: "mcp__agent-realm__run", args_digest: argsDigest({ command: "mcp-agent-realm run" }), args_keys: ["command"] };
+		expect(store.hold(member("realm_run", "own-1", "realm:p-1"))).toBe("held");
+		store.reported("claude-code", shell);
+		await store.flush();
+		expect(emitted).toEqual([member("realm_run", "own-1", "realm:p-1")]);
+	});
+
 	test("what does not fit is dropped and counted", async () => {
 		const { store, emitted } = receipts(1);
 		store.offer(call("a"));

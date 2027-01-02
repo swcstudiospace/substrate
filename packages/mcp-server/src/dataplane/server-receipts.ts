@@ -10,8 +10,9 @@
  * BD-171-01: a member (Ultrathink, Swarm, Realm, Core) reports its own call too, under a session of its own. Its report
  * is held the same way and gives way to the harness's: on the same surface by equal call id, else by member and own tool
  * name with equal argument digests (a shell-mounted call's harness digest is of the shell input, so it is matched
- * without the digest). Across surfaces only a member's own report gives way, and only for the same member, tool and
- * arguments; call id equality alone never matches across surfaces.
+ * without the digest on the same surface only). Across surfaces only a member's own report gives way, and only for the
+ * same member, tool and equal digests; the shell-digest exception does not apply across surfaces, and call id equality
+ * alone never matches across surfaces.
  */
 import { type McpToolCall, PRIVATE_LIVE_TARGET_TOOLS } from "../observe.ts";
 import { normalizeEvent } from "../event.ts";
@@ -67,9 +68,11 @@ function sameCall(own: Identity, harness: Identity): boolean {
 		return harness.shell || ((own.callId === null || own.minted) && own.digest === harness.digest);
 	}
 	// Across surfaces a call id is never enough: another surface could reuse one or make it up. Only a member's own
-	// report gives way to a harness report on another surface, and only for the same member, tool and arguments.
+	// report gives way to a harness report on another surface, and only for the same member, tool and equal digests.
+	// The shell-digest exception is same-surface only: a shell-mounted capture's digest is of the shell input, never
+	// the tool's arguments, so it cannot identify a cross-surface call.
 	if (!own.minted || own.member === null || own.member !== harness.member || own.tool !== harness.tool) return false;
-	return harness.shell || own.digest === harness.digest;
+	return !harness.shell && own.digest === harness.digest;
 }
 
 /**

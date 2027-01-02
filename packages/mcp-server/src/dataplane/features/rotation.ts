@@ -30,7 +30,10 @@ export function deadline(deps: Pick<FeatureDeps, "now">, ms: number): () => bool
  * `dataplane_sweep_cursors`, one row per deployment scope (config host and port) and rotation (feature, filter and
  * limit), so a restart resumes after the last handled record and deployments sharing a database do not collide. An
  * in-process cursor takes precedence over the durable row, so a failed cursor write cannot let a stale or absent row
- * rewind the rotation. Without an index database, or when a cursor read or write fails, it falls back to memory per engine.
+ * rewind the rotation. Reaching the end clears the in-process cursor and deletes the durable row; if that delete fails,
+ * the rotation stays at the last handled record in memory and best-effort rewrites the durable row to it, so this
+ * process wraps to the start and a fresh context resumes after that record instead of repeating from a stale row.
+ * Without an index database, or when a cursor read or write fails, it falls back to memory per engine.
  */
 export function budgetedRotation<D = unknown>(
 	feature: FeatureId,
@@ -51,6 +54,14 @@ export function budgetedRotation<D = unknown>(
 				// Fail open: keep the in-memory cursor when the cursor table cannot be read.
 			}
 		}
+		const writeDurable = async (next: Cursor): Promise<void> => {
+			if (sql === null) return;
+			try {
+				await sql`insert into dataplane_sweep_cursors (cursor_name, record_key, record_updated_at) values (${cursorName}, ${next.key}, ${next.updatedAt}::timestamptz) on conflict (cursor_name) do update set record_key = excluded.record_key, record_updated_at = excluded.record_updated_at, updated_at = now()`;
+			} catch {
+				// Fail open: the in-memory cursor still continues this process's rotation.
+			}
+		};
 		const page = await pageAfter<D>(features, feature, filter, limit, after);
 		let handled: FeatureRecord<D> | undefined;
 		let failure: unknown;
@@ -64,24 +75,26 @@ export function budgetedRotation<D = unknown>(
 			}
 		}
 		if (handled === undefined || (handled === page.at(-1) && page.length < limit)) {
-			positions.delete(deps);
-			if (sql !== null) {
+			if (sql === null) {
+				positions.delete(deps);
+			} else {
 				try {
 					await sql`delete from dataplane_sweep_cursors where cursor_name = ${cursorName}`;
+					positions.delete(deps);
 				} catch {
-					// Fail open: a stale row only means the next run repeats records.
+					// Fail open: hold the rotation at the last handled record so this process wraps to the start instead of
+					// rewinding, and best-effort move the durable row there so a fresh context does not repeat from a stale one.
+					if (handled !== undefined) {
+						const next: Cursor = { updatedAt: handled.updatedAt, key: handled.key };
+						positions.set(deps, next);
+						await writeDurable(next);
+					}
 				}
 			}
 		} else {
 			const next: Cursor = { updatedAt: handled.updatedAt, key: handled.key };
 			positions.set(deps, next);
-			if (sql !== null) {
-				try {
-					await sql`insert into dataplane_sweep_cursors (cursor_name, record_key, record_updated_at) values (${cursorName}, ${next.key}, ${next.updatedAt}::timestamptz) on conflict (cursor_name) do update set record_key = excluded.record_key, record_updated_at = excluded.record_updated_at, updated_at = now()`;
-				} catch {
-					// Fail open: the in-memory cursor still continues this process's rotation.
-				}
-			}
+			await writeDurable(next);
 		}
 		if (failure !== undefined) throw failure;
 	};

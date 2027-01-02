@@ -12,7 +12,7 @@ function listing(all: readonly FeatureRecord[]) {
 }
 
 /** A tagged-template SQL double over one cursor table. */
-function fakeSql(rows: Map<string, CursorRow>, options: { breakInsert?: boolean } = {}): SQL {
+function fakeSql(rows: Map<string, CursorRow>, options: { breakInsert?: boolean; breakDelete?: boolean } = {}): SQL {
 	return (async (strings: TemplateStringsArray, ...values: unknown[]) => {
 		const query = strings.join("?");
 		if (query.includes("select record_key, record_updated_at from dataplane_sweep_cursors")) {
@@ -25,6 +25,7 @@ function fakeSql(rows: Map<string, CursorRow>, options: { breakInsert?: boolean 
 			return [];
 		}
 		if (query.includes("delete from dataplane_sweep_cursors")) {
+			if (options.breakDelete) throw new Error("cursor delete unavailable");
 			rows.delete(String(values[0]));
 			return [];
 		}
@@ -123,6 +124,32 @@ describe("budgetedRotation", () => {
 			await once(9);
 			expect(handled).toEqual(seed === undefined ? ["a", "b", "c", "d", "e"] : ["b", "c", "d", "e"]);
 		}
+	});
+
+	test("a failed end-of-cycle cursor delete wraps to the start and moves the durable row to the last handled record", async () => {
+		const all = ["a", "b", "c", "d", "e"].map((key, at) => ({ key, updatedAt: `2026-01-01T00:00:0${at}.000Z` }) as FeatureRecord);
+		const config = { host: "test-host", port: 7410 };
+		const cursorName = JSON.stringify(["CF-LEDGER-01", 4, null, null, "test-host", 7410]);
+		const rows = new Map<string, CursorRow>();
+		const context = { deps: { sql: fakeSql(rows, { breakDelete: true }), config }, features: { list: listing(all) } } as unknown as Pick<ServerContext, "features" | "deps">;
+		const run = budgetedRotation("CF-LEDGER-01", {}, 4);
+		const handled: string[] = [];
+		const once = async (allowed: number): Promise<void> => {
+			let left = allowed;
+			await run(context, () => left <= 0, async (record) => {
+				left -= 1;
+				handled.push(record.key);
+			});
+		};
+		await once(2);
+		expect(rows.get(cursorName)?.record_key).toBe("b");
+		// The completing pass over c, d, e cannot delete the durable row, yet moving it to "e" keeps a fresh context at the end.
+		await once(9);
+		expect(handled).toEqual(["a", "b", "c", "d", "e"]);
+		expect(rows.get(cursorName)).toEqual({ record_key: "e", record_updated_at: "2026-01-01T00:00:04.000Z" });
+		// The same context resumes after "e", finds an empty page and wraps to "a" instead of repeating from "b".
+		await once(1);
+		expect(handled).toEqual(["a", "b", "c", "d", "e", "a"]);
 	});
 
 	test("two deployments with different host and port use distinct durable cursor rows", async () => {
