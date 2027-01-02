@@ -250,6 +250,27 @@ describe("session hook todo and nudges", () => {
 		expect(published.some((items) => JSON.stringify(items) === JSON.stringify([["first", "pending"]]))).toBe(true);
 		expect(published.at(-1)).toEqual([["first", "pending"], ["second", "pending"]]);
 	});
+
+	test("task publishing terminates at the round cap even when the clock never advances", async () => {
+		const TASK_PUBLISH_MAX_ROUNDS = 16;
+		let round = 0;
+		let taskDir = "";
+		const { r, sent } = meshRig(async (url) => {
+			if (url.endsWith("/presence/publish")) {
+				if (taskDir === "") taskDir = join(dirname(await resolvePendingDir(r.dir, spawnRunner)), "substrate-tasks", createHash("sha256").update(SESSION).digest("hex"));
+				round++;
+				mkdirSync(taskDir, { recursive: true });
+				writeFileSync(join(taskDir, `${1000 + round}.json`), JSON.stringify({ content: `changed ${round}`, status: "pending" }));
+			}
+			return Response.json({ ok: true });
+		});
+		const stdin = envelope(r, { hook_event_name: "PostToolUse", tool_name: "TaskCreate", tool_input: { subject: "first", description: "d" }, tool_response: { task: { id: "1", subject: "first" } } });
+		expect(await hook(r, stdin, "todo")).toBe(EXIT_DONE);
+		expect(r.clock.ms).toBe(T0);
+		expect(sent).toHaveLength(TASK_PUBLISH_MAX_ROUNDS);
+		expect(r.out).toEqual([]);
+		expect(r.err).toEqual([]);
+	});
 });
 
 /** The one stderr line of a `--verbose` run. */

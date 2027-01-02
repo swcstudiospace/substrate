@@ -239,11 +239,15 @@ function sameTaskList(a: readonly Todo[], b: readonly Todo[]): boolean {
 	return a.length === b.length && a.every((task, index) => task.text === b[index]?.text && task.status === b[index]?.status);
 }
 
+/** Hard cap on publishes in one hook run, independent of the clock. */
+const TASK_PUBLISH_MAX_ROUNDS = 16;
+
 /**
  * Publishes a task-file list and converges on the newest on-disk list: parallel `TaskCreate`/`TaskUpdate` hooks can
- * land an older list last, so after each successful publish the files are read again and published while they differ,
- * until the list stabilizes or the hook's time budget is spent. A task directory that cannot be read after a publish
- * is fail-open: the successful publish stands. Returns the last publish's result.
+ * interleave, and a slower hook republishes a fresher list before finishing, within the hook's time budget and
+ * bounded rounds. After each successful publish the files are read again and published while they differ, until the
+ * list stabilizes, the hook's time budget is spent, or `TASK_PUBLISH_MAX_ROUNDS` publishes have run. A task directory
+ * that cannot be read after a publish is fail-open: the successful publish stands. Returns the last publish's result.
  */
 async function publishTaskList(
 	link: MeshLink,
@@ -256,7 +260,7 @@ async function publishTaskList(
 	clock: Clock,
 ): Promise<boolean> {
 	let todos = initialTodos;
-	for (;;) {
+	for (let round = 1; ; round++) {
 		if (!(await publishWork(link, sessionId, repo, todos, liveSession))) return false;
 		let fresh: Todo[];
 		try {
@@ -264,7 +268,7 @@ async function publishTaskList(
 		} catch {
 			return true;
 		}
-		if (sameTaskList(todos, fresh) || clock().getTime() >= deadlineMs) return true;
+		if (sameTaskList(todos, fresh) || clock().getTime() >= deadlineMs || round >= TASK_PUBLISH_MAX_ROUNDS) return true;
 		todos = fresh;
 	}
 }
