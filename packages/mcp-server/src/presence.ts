@@ -216,6 +216,30 @@ export class PresenceBoard {
 		return { ok: true, entry };
 	}
 
+	/** The live entry of the caller's own session, if any. */
+	entry(surface: Surface, sessionId: string): PresenceEntry | undefined {
+		this.prune();
+		return this.entries.get(keyOf(surface, sessionId));
+	}
+
+	/**
+	 * Restores stall clocks from the stored focus after a restart. `publishedAt` is the first publish since the board held
+	 * nothing: an item still stamped with it has not changed since, so a matching stored item's earlier `since` still holds.
+	 */
+	carryClocks(surface: Surface, sessionId: string, publishedAt: string, stored: readonly PresenceItem[]): void {
+		const live = this.entry(surface, sessionId);
+		if (live === undefined) return;
+		const held = new Map(stored.map((item) => [item.id, item]));
+		const first = Date.parse(publishedAt);
+		const items = live.items.map((item) => {
+			if (item.since !== publishedAt) return item;
+			const before = held.get(item.id);
+			if (before === undefined || before.text !== item.text || before.status !== item.status || !(Date.parse(before.since) < first)) return item;
+			return { ...item, since: before.since };
+		});
+		this.entries.set(keyOf(surface, sessionId), { ...live, items });
+	}
+
 	/** Retracts the caller's own focus for a session. Returns whether anything was removed. */
 	clear(surface: Surface, sessionId: string): boolean {
 		this.prune();

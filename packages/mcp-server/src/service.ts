@@ -786,7 +786,8 @@ import { ObservationLog, parseShadowGrant, SHADOW_WINDOW, shadowAllowed, shadowL
 // phase-F13:end
 // phase-F1:begin
 import { derivePresenceState, PRESENCE_MAX_FILE_LENGTH, PRESENCE_MAX_FILES, PRESENCE_MAX_INTENT, PRESENCE_MAX_ITEM_ID, PRESENCE_MAX_ITEM_TEXT, PresenceBoard, normalizePresencePath, pathsOverlap, presenceTtlS, readWorkItems, type PresenceEntry, type PresenceHolder } from "./presence.ts";
-import { evaluate as evaluateWorkDrift, restoreUnqueued, type WorkDriftMemory } from "./work-drift.ts";
+import { adoptRestored, evaluate as evaluateWorkDrift, restoreUnqueued, type WorkDriftMemory, type WorkItemMemory } from "./work-drift.ts";
+import { readWorkDriftState, workDriftStatePath, writeWorkDriftState } from "./work-drift-state.ts";
 import { peekContext, type Peek, type PEEK_INPUT, type PeekRefused } from "./context-window/peek.ts";
 import { followAccess, followJudge, noteObserved } from "./dataplane/features/sessions/shadow.ts";
 import { NUDGE_LIMIT, proposeNudges, rankPeers } from "./nudges/engine.ts";
@@ -1746,6 +1747,11 @@ export class Substrate {
 	private readonly workDrift = new Map<string, { checkedAtMs: number; memory: WorkDriftMemory; pass: Promise<void> | null }>();
 	private workDriftRefusalLogged = false;
 	private workDriftFailureLogged = false;
+	/** The redirect limits stored before this process started, read once; entries move into `workDrift` per surface. */
+	private workDriftRestore: Promise<Map<string, WorkItemMemory>> | null = null;
+	/** The last state write, so writes never overlap. */
+	private workDriftWrite: Promise<void> = Promise.resolve();
+	private workDriftWriteFailureLogged = false;
 	/** NG-169: what was delivered and not yet followed. In process. */
 	private readonly nudgeLedger = new NudgeLedger();
 	/**
@@ -14045,10 +14051,25 @@ export class Substrate {
 		if (handle === null) return invalid(STEERING_HANDLE_PROBLEM);
 		const items = read.items.map((item) => ({ ...item, id: redact(item.id).slice(0, PRESENCE_MAX_ITEM_ID), text: redact(item.text).slice(0, PRESENCE_MAX_ITEM_TEXT) }));
 		const ttlS = presenceTtlS(this.config.presence, items);
+		// A board that holds nothing for this session (a restart, or an expired entry) stamps every item as new.
+		const fresh = board.entry(callerSurface, sessionId) === undefined;
 		const outcome = board.publish(callerSurface, { repo, session_id: sessionId, files, intent: redact(intentRaw.trim()), items, ...(handle === undefined ? {} : { steering_session_id: handle }) }, ttlS);
 		if (!outcome.ok) return { status: 429, body: { ok: false, error: "presence.capacity", reason: outcome.reason, problem: "the presence board is full; retract an entry or wait for one to expire" } };
 		mirror?.publishPresence({ surface: callerSurface, sessionId, repo, files, intent: outcome.entry.intent, ttlS });
-		if (focus !== null) await publishFocus(focus.serverContext(), callerSurface, { repo, sessionId, files, intent: outcome.entry.intent, items: outcome.entry.items, ttlS });
+		if (focus !== null) {
+			if (fresh && items.length > 0) {
+				try {
+					const stored = await focusHolders(focus.serverContext(), { repo, repos: null, surface: callerSurface });
+					const holder = stored.holders.find((candidate) => candidate.sessionId === sessionId && candidate.trusted === true);
+					if (holder?.items !== undefined) board.carryClocks(callerSurface, sessionId, outcome.entry.published_at, holder.items);
+				} catch {
+					// The durable read only enriches the board: when context or storage fails, the new stall clocks stand.
+				}
+			}
+			// The board's current entry, so a later publish or clear during the read is never overwritten by an older list.
+			const held = board.entry(callerSurface, sessionId);
+			if (held !== undefined) await publishFocus(focus.serverContext(), callerSurface, { repo: held.repo, sessionId, files: held.files, intent: held.intent, items: held.items, ttlS: presenceTtlS(this.config.presence, held.items) });
+		}
 		return { status: 200, body: { ok: true, expires_at: outcome.entry.expires_at, published_at: outcome.entry.published_at } };
 	}
 
@@ -14155,8 +14176,13 @@ export class Substrate {
 		await Promise.all(Array.from(this.workDrift.values(), (held) => held.pass));
 	}
 
-	/** Each due finding of `surface` is queued as an `annotate` for a live session matched by repo, session id and surface; only a queued one counts as steered. */
+	/**
+	 * Each due finding of `surface` is queued as an `annotate` for a live session matched by repo, session id and surface;
+	 * only a queued one counts as steered. The redirect limit of recently steered items survives a restart.
+	 */
 	private async queueWorkDrift(surface: string, state: { memory: WorkDriftMemory }, nowMs: number): Promise<void> {
+		const restored = await this.restoredWorkDrift();
+		state.memory = adoptRestored(state.memory, restored, surface);
 		const previous = state.memory;
 		const board = this.presenceBoardOf();
 		const boardEntries: readonly PresenceEntry[] = board.who({}).filter((entry) => entry.surface === surface);
@@ -14197,7 +14223,34 @@ export class Substrate {
 			}
 		} finally {
 			state.memory = restoreUnqueued(memory, previous, unqueued);
+			if (unqueued.size < findings.length) await this.persistWorkDrift(restored, nowMs);
 		}
+	}
+
+	private restoredWorkDrift(): Promise<Map<string, WorkItemMemory>> {
+		if (this.workDriftRestore !== null) return this.workDriftRestore;
+		const path = workDriftStatePath(this.config.sloCheckpointPath);
+		this.workDriftRestore = path === null
+			? Promise.resolve(new Map<string, WorkItemMemory>())
+			: readWorkDriftState(path).catch((cause: unknown) => {
+				process.stderr.write(`[substrate] work drift state ${path} not usable (${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}); redirect limits start empty\n`);
+				return new Map<string, WorkItemMemory>();
+			});
+		return this.workDriftRestore;
+	}
+
+	/** Stores what every surface remembers, plus the restored entries no surface has adopted yet. A failure never reaches the check. */
+	private persistWorkDrift(restored: Map<string, WorkItemMemory>, nowMs: number): Promise<void> {
+		const path = workDriftStatePath(this.config.sloCheckpointPath);
+		if (path === null) return Promise.resolve();
+		this.workDriftWrite = this.workDriftWrite
+			.then(() => writeWorkDriftState(path, [...restored, ...Array.from(this.workDrift.values()).flatMap((held) => [...held.memory])], nowMs, this.config.workDrift.redirectEveryMs))
+			.catch((cause: unknown) => {
+				if (this.workDriftWriteFailureLogged) return;
+				this.workDriftWriteFailureLogged = true;
+				process.stderr.write(`[substrate] work drift state ${path} not written: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			});
+		return this.workDriftWrite;
 	}
 
 	/** `context_peek` (AW-168-01): the session-shadow gate exactly as `followAccess` applies it; without the data plane there is no gate, so nothing is found. */

@@ -40,11 +40,11 @@ This needs all of:
 - `substrate` in `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS`.
 - The target (`steering_session_id`, else `session_id`) is a live session in that repository held by the publishing surface.
 
-There is no timer: a surface's items are checked when that surface makes a tool call that is not denied, or asks for nudges, at most once a minute. The rate limit is kept in memory, like the board.
+There is no timer: a surface's items are checked when that surface makes a tool call that is not denied, or asks for nudges, at most once a minute. Items redirected within the last 2 hours are also kept in `work-drift.json` beside the SLO checkpoint, so a restart does not redirect them again; with no checkpoint path (`SUBSTRATE_SLO_CHECKPOINT` off) the limit is in memory only.
 
 ## Storage and degraded answers
 
-The board is in-process; there is no table and no migration. A restart empties it. `degraded` is true when the registry could not answer, or when the server started less than the longer of the two TTLs ago and a focus published before the restart may therefore be gone.
+The board is in-process; there is no table and no migration. A restart empties it, but when the sessions features run, stored focus answers reads, and a session's first publish after a restart keeps the stall clock of unchanged items. `degraded` is true when the registry could not answer, or when the server started less than the longer of the two TTLs ago and a focus published before the restart may therefore be gone.
 
 ## Gates
 

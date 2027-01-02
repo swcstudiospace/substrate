@@ -1,16 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { PresenceBoard, type WorkItemInput } from "./presence.ts";
-import { evaluate, restoreUnqueued, WORK_DIRECTIVE_MAX, type WorkDriftMemory, workDriftFromEnv } from "./work-drift.ts";
+import { adoptRestored, evaluate, restoreUnqueued, WORK_DIRECTIVE_MAX, type WorkDriftMemory, type WorkItemMemory, workDriftFromEnv } from "./work-drift.ts";
 
 const MINUTE = 60_000;
 const settings = workDriftFromEnv({});
 const item = (over: Partial<WorkItemInput> = {}): WorkItemInput => ({ id: "t1", text: "port the parser", status: "in_progress", ...over });
 
-function session() {
+function session(initial: WorkDriftMemory = new Map()) {
 	let now = 0;
-	let memory: WorkDriftMemory = new Map();
+	let memory = initial;
 	const board = new PresenceBoard(() => now);
 	return {
+		memory: () => memory,
 		publish(...items: WorkItemInput[]) {
 			board.publish("omp", { repo: "o/r", session_id: "s1", files: [], intent: "", items }, 86_400);
 		},
@@ -72,6 +73,34 @@ describe("work drift", () => {
 		const second = evaluate(board.who({}), 46 * MINUTE, settings, memory);
 		expect(second.findings).toHaveLength(1);
 		expect(evaluate(board.who({}), 47 * MINUTE, settings, second.memory).findings).toEqual([]);
+	});
+
+	test("adopting restored memory takes only its surface, and held entries win", () => {
+		const held = (steeredAtMs: number): WorkItemMemory => ({ state: "steered", since: "x", steeredAtMs });
+		const restored = new Map([
+			["omp\u0000s1\u0000t1", held(1)],
+			["omp\u0000s1\u0000t2", held(2)],
+			["omp2\u0000s1\u0000t1", held(3)],
+		]);
+		const adopted = adoptRestored(new Map([["omp\u0000s1\u0000t1", held(9)]]), restored, "omp");
+		expect([...adopted]).toEqual([
+			["omp\u0000s1\u0000t1", held(9)],
+			["omp\u0000s1\u0000t2", held(2)],
+		]);
+		expect([...restored.keys()]).toEqual(["omp2\u0000s1\u0000t1"]);
+	});
+
+	test("a restart does not redirect an item again inside its window", () => {
+		const first = session();
+		first.publish(item());
+		expect(first.at(45)).toHaveLength(1);
+
+		// The fresh board's clock starts where the first did, so the item keeps its `since`.
+		const second = session(adoptRestored(new Map(), new Map(first.memory()), "omp"));
+		second.publish(item());
+		expect(second.at(50)).toEqual([]);
+		expect(second.at(164)).toEqual([]);
+		expect(second.at(165)).toHaveLength(1);
 	});
 
 	test("the directive stays within its bound", () => {

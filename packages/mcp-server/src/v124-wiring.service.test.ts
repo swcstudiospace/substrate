@@ -2,7 +2,10 @@
 import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { loadConfig, type SubstrateConfig } from "./config.ts";
 import { MemoryContextStore } from "./context-window/store.ts";
 import { ContextWindow, useContextWindow } from "./context-window/tool.ts";
@@ -464,6 +467,52 @@ describe("work drift", () => {
 		await first.substrate.presencePublish("muse", { ...board, session_id: target.sessionId });
 		// The restarted process has an empty in-process board and only the stored focus, whose session id addresses the live session.
 		const second = await world(env, { index: fake, steering: { history, liveSessions: authority } });
+		setSystemTime(start + 46 * MINUTE);
+		await toolCall(second, "muse");
+		expect(second.substrate.steering.inbox?.queuedFor(target.sessionId).map(({ record }) => record.directive.action)).toEqual(["annotate"]);
+	});
+
+	test("the redirect limit of a stalled item holds across a restart", async () => {
+		const start = Date.now();
+		setSystemTime(start);
+		const authority = createTestLiveSessionAuthority({ nowMs: start });
+		const target = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, repoId: REPO });
+		const history: SteeringHistorySink = { append: async () => undefined };
+		const store = new MemoryFeatureStore();
+		const fake = { featureStore: () => store, featureSql: () => null, close: async () => {} } as unknown as IndexStore;
+		const dir = await mkdtemp(join(tmpdir(), "v124-drift-"));
+		// Closers run in reverse, so the directory goes after both worlds have stopped.
+		closers.push(() => rm(dir, { recursive: true, force: true }));
+		const env = { ...steeringEnv, SUBSTRATE_DATAPLANE: "on", SUBSTRATE_SLO_CHECKPOINT: join(dir, "slo-checkpoint.json") };
+		const first = await world(env, { index: fake, steering: { history, liveSessions: authority } });
+		const queuedAt = async (w: World, minutes: number) => {
+			setSystemTime(start + minutes * MINUTE);
+			await toolCall(w, "muse");
+			return w.substrate.steering.inbox?.queuedFor(target.sessionId).map(({ record }) => record.directive.action);
+		};
+		await first.substrate.presencePublish("muse", { ...board, session_id: target.sessionId });
+		expect(await queuedAt(first, 46)).toEqual(["annotate"]);
+		// The restarted process has a fresh inbox: only the persisted limit keeps it quiet inside the window.
+		const second = await world(env, { index: fake, steering: { history, liveSessions: authority } });
+		expect(await queuedAt(second, 48)).toEqual([]);
+		expect(await queuedAt(second, 167)).toEqual(["annotate"]);
+	});
+
+	test("republishing an unchanged board after a restart keeps its stall clock", async () => {
+		const start = Date.now();
+		setSystemTime(start);
+		const authority = createTestLiveSessionAuthority({ nowMs: start });
+		const target = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, repoId: REPO });
+		const history: SteeringHistorySink = { append: async () => undefined };
+		const store = new MemoryFeatureStore();
+		const fake = { featureStore: () => store, featureSql: () => null, close: async () => {} } as unknown as IndexStore;
+		const env = { ...steeringEnv, SUBSTRATE_DATAPLANE: "on" };
+		const first = await world(env, { index: fake, steering: { history, liveSessions: authority } });
+		await first.substrate.presencePublish("muse", { ...board, session_id: target.sessionId });
+		const second = await world(env, { index: fake, steering: { history, liveSessions: authority } });
+		setSystemTime(start + 40 * MINUTE);
+		await second.substrate.presencePublish("muse", { ...board, session_id: target.sessionId });
+		// Stalled since the first publish, not since the one six minutes ago.
 		setSystemTime(start + 46 * MINUTE);
 		await toolCall(second, "muse");
 		expect(second.substrate.steering.inbox?.queuedFor(target.sessionId).map(({ record }) => record.directive.action)).toEqual(["annotate"]);
