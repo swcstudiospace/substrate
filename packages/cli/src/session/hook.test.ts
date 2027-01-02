@@ -201,6 +201,36 @@ describe("session hook todo and nudges", () => {
 			}
 		}
 	});
+
+	test("parallel TaskCreate hooks cannot leave an older list published", async () => {
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const published: Array<Array<[string, string]>> = [];
+		let gated = false;
+		const r = rig({
+			fetch: async (_url, init) => {
+				const body = JSON.parse(init.body) as { items?: Array<{ text: string; status: string }> };
+				const items = (body.items ?? []).map(({ text, status }): [string, string] => [text, status]);
+				published.push(items);
+				if (!gated && items.some(([text]) => text === "first")) {
+					gated = true;
+					started.resolve();
+					await release.promise;
+				}
+				return Response.json({ ok: true });
+			},
+		});
+		git(r.dir, ["remote", "add", "origin", "git@github.com:o/r.git"]);
+		const call = (id: string, subject: string) =>
+			hook(r, envelope(r, { hook_event_name: "PostToolUse", tool_name: "TaskCreate", tool_input: { subject, description: "d" }, tool_response: { task: { id, subject } } }), "todo");
+		const first = call("1", "first");
+		await started.promise;
+		await call("2", "second");
+		release.resolve();
+		expect(await first).toBe(EXIT_DONE);
+		expect(published.some((items) => JSON.stringify(items) === JSON.stringify([["first", "pending"]]))).toBe(true);
+		expect(published.at(-1)).toEqual([["first", "pending"], ["second", "pending"]]);
+	});
 });
 
 /** The one stderr line of a `--verbose` run. */

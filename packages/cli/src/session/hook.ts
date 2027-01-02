@@ -34,7 +34,9 @@
  *
  * v1.24 (AW-168-04, NG-169-03). `todo` publishes the list of a Claude Code `TodoWrite` call as the session's work board,
  * and on `SessionEnd` retracts it. `TaskCreate` and `TaskUpdate` name one task each, so the session's list is kept in the
- * worktree's git directory, one file per task, and published whole. The list outlives `SessionEnd`, so a resumed session
+ * worktree's git directory, one file per task, and published whole. A task-file publish converges: after publishing it
+ * re-reads the files and republishes while they changed (at most `TASK_PUBLISH_ROUNDS` rounds), so parallel hooks cannot
+ * leave an older list last. The list outlives `SessionEnd`, so a resumed session
  * publishes it again; `SessionEnd` removes the lists of other sessions unchanged for 7 days. `--steering-session` (or `steering_session_id`, or
  * `STEERING_SESSION_ID`) goes with a publish and a nudge read; `nudges` prints the server's tool nudges as added context
  * when it has any. Every server refusal of either is silent.
@@ -75,6 +77,8 @@ const MAX_ENTRY_ID = 256;
 const MAX_TRANSCRIPT_PATH = 4096;
 /** A session's task list unchanged this long is removed at another session's `SessionEnd`. */
 const TASK_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** The most publishes a task-file change may take to converge on the newest on-disk list. */
+const TASK_PUBLISH_ROUNDS = 4;
 
 export type HookOutcome = (
 	| { status: "checkpointed"; ckpt_id: string; seq: number; created: boolean; ledger: CheckpointResult["server"]["status"] }
@@ -206,6 +210,15 @@ function readTask(path: string): Todo | null {
 	}
 }
 
+/** The stored task list in id order. */
+function readTaskList(dir: string): Todo[] {
+	return readdirSync(dir)
+		.filter((name) => name.endsWith(".json"))
+		.sort((a, b) => a.localeCompare(b, "en", { numeric: true }))
+		.map((name) => readTask(join(dir, name)))
+		.filter((task): task is Todo => task !== null);
+}
+
 /**
  * Applies one task change and returns the whole list in id order. One file per task, replaced by a rename, so hooks of
  * different tasks running at once cannot lose each other's.
@@ -220,11 +233,38 @@ function applyTaskChange(dir: string, change: TaskChange): Todo[] {
 		writeFileSync(temporary, JSON.stringify({ content: change.text ?? held?.text ?? `Task #${change.id}`, status: change.status ?? held?.status ?? "pending" }), { mode: 0o600 });
 		renameSync(temporary, path);
 	}
-	return readdirSync(dir)
-		.filter((name) => name.endsWith(".json"))
-		.sort((a, b) => a.localeCompare(b, "en", { numeric: true }))
-		.map((name) => readTask(join(dir, name)))
-		.filter((task): task is Todo => task !== null);
+	return readTaskList(dir);
+}
+
+/** Whether two todo lists hold the same tasks in the same order with the same text and status. */
+function sameTaskList(a: readonly Todo[], b: readonly Todo[]): boolean {
+	return a.length === b.length && a.every((task, index) => task.text === b[index]?.text && task.status === b[index]?.status);
+}
+
+/**
+ * Publishes a task-file list and converges on the newest on-disk list: parallel `TaskCreate`/`TaskUpdate` hooks can
+ * land an older list last, so after each successful publish the files are read again and published while they differ,
+ * at most `TASK_PUBLISH_ROUNDS` publish rounds. Returns the last publish's result.
+ */
+async function publishTaskList(
+	link: MeshLink,
+	sessionId: string,
+	repo: string,
+	dir: string,
+	initialTodos: Todo[],
+	liveSession: string | undefined,
+): Promise<boolean> {
+	let todos = initialTodos;
+	let published = false;
+	for (let round = 0; round < TASK_PUBLISH_ROUNDS; round++) {
+		published = await publishWork(link, sessionId, repo, todos, liveSession);
+		if (!published) return false;
+		if (round === TASK_PUBLISH_ROUNDS - 1) break;
+		const fresh = readTaskList(dir);
+		if (sameTaskList(todos, fresh)) break;
+		todos = fresh;
+	}
+	return published;
 }
 
 /** Removes the other sessions' task lists last changed before `cutoffMs`. Fail-open: what cannot be read or removed stays. */
@@ -429,8 +469,13 @@ async function meshOutcome(params: HookParams, envelope: Envelope, worktree: str
 	}
 	const liveSession = params.steeringSessionId ?? envelope.steering_session_id ?? params.env?.["STEERING_SESSION_ID"]?.trim();
 	if (trigger === "todo") {
-		const todos = envelope.task === undefined ? (envelope.todos as Todo[]) : applyTaskChange(await taskDir(), envelope.task);
-		return (await publishWork(link, sessionId, repo, todos, liveSession)) ? { status: "published" } : { status: "skipped", reason: "the server did not take the work board" };
+		if (envelope.task === undefined) {
+			const todos = envelope.todos as Todo[];
+			return (await publishWork(link, sessionId, repo, todos, liveSession)) ? { status: "published" } : { status: "skipped", reason: "the server did not take the work board" };
+		}
+		const dir = await taskDir();
+		const todos = applyTaskChange(dir, envelope.task);
+		return (await publishTaskList(link, sessionId, repo, dir, todos, liveSession)) ? { status: "published" } : { status: "skipped", reason: "the server did not take the work board" };
 	}
 	const text = await fetchNudgeText(link, sessionId, repo, liveSession);
 	return text === null ? { status: "skipped", reason: "no nudge" } : { status: "notice", text: hostReply(event, text) };
