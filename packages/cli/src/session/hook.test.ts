@@ -4,7 +4,8 @@
  * stdout. The clock is injected; nothing sleeps.
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { roomNotice } from "../../../mcp-server/src/room-wake.ts";
 import { type Runner, spawnRunner } from "../../../worktree-snapshot/src/index.ts";
@@ -104,12 +105,12 @@ async function hook(r: Rig, stdin: string, ...argv: string[]): Promise<number> {
 const mine = async (r: Rig): Promise<LocalCheckpoint[]> => (await listLocalCheckpoints({ worktree: r.dir })).checkpoints.filter((c) => c.session_id === SESSION);
 
 /** A repository with an origin, and a server that answers the two mesh routes with `reply`. */
-function meshRig(reply: () => Response): { r: Rig; sent: Array<{ url: string; body: unknown }> } {
+function meshRig(reply: (url: string) => Response | Promise<Response>): { r: Rig; sent: Array<{ url: string; body: unknown }> } {
 	const sent: Array<{ url: string; body: unknown }> = [];
 	const r = rig({
 		fetch: async (url, init) => {
 			sent.push({ url, body: JSON.parse(init.body) });
-			return reply();
+			return reply(url);
 		},
 	});
 	git(r.dir, ["remote", "add", "origin", "git@github.com:o/r.git"]);
@@ -142,6 +143,24 @@ describe("session hook todo and nudges", () => {
 		await call("TaskUpdate", { taskId: "1", status: "deleted" }, { success: true, taskId: "1", updatedFields: ["deleted"] });
 		await call("TaskUpdate", { taskId: "7", status: "completed" }, { success: true, taskId: "7", updatedFields: ["status"] });
 		expect(items()).toEqual([["second", "pending"], ["Task #7", "completed"]]);
+	});
+
+	test("a task directory removed after publishing keeps the publish and fails open", async () => {
+		let removed = false;
+		const { r, sent } = meshRig(async (url) => {
+			if (url.endsWith("/presence/publish") && !removed) {
+				removed = true;
+				const taskDir = join(dirname(await resolvePendingDir(r.dir, spawnRunner)), "substrate-tasks", createHash("sha256").update(SESSION).digest("hex"));
+				rmSync(taskDir, { recursive: true, force: true });
+			}
+			return Response.json({ ok: true });
+		});
+		const stdin = envelope(r, { hook_event_name: "PostToolUse", tool_name: "TaskCreate", tool_input: { subject: "first", description: "d" }, tool_response: { task: { id: "1", subject: "first" } } });
+		expect(await hook(r, stdin, "todo")).toBe(EXIT_DONE);
+		expect(removed).toBe(true);
+		expect(sent).toHaveLength(1);
+		expect(r.out).toEqual([]);
+		expect(r.err).toEqual([]);
 	});
 
 	test("SessionEnd retracts the board, keeps the session's tasks for a resume and removes lists unchanged for 7 days", async () => {
@@ -200,6 +219,82 @@ describe("session hook todo and nudges", () => {
 				expect(r.err).toEqual([]);
 			}
 		}
+	});
+
+	test("parallel TaskCreate hooks cannot leave an older list published", async () => {
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const published: Array<Array<[string, string]>> = [];
+		let gated = false;
+		const r = rig({
+			fetch: async (_url, init) => {
+				const body = JSON.parse(init.body) as { items?: Array<{ text: string; status: string }> };
+				const items = (body.items ?? []).map(({ text, status }): [string, string] => [text, status]);
+				published.push(items);
+				if (!gated && items.some(([text]) => text === "first")) {
+					gated = true;
+					started.resolve();
+					await release.promise;
+				}
+				return Response.json({ ok: true });
+			},
+		});
+		git(r.dir, ["remote", "add", "origin", "git@github.com:o/r.git"]);
+		const call = (id: string, subject: string) =>
+			hook(r, envelope(r, { hook_event_name: "PostToolUse", tool_name: "TaskCreate", tool_input: { subject, description: "d" }, tool_response: { task: { id, subject } } }), "todo");
+		const first = call("1", "first");
+		await started.promise;
+		await call("2", "second");
+		release.resolve();
+		expect(await first).toBe(EXIT_DONE);
+		expect(published.some((items) => JSON.stringify(items) === JSON.stringify([["first", "pending"]]))).toBe(true);
+		expect(published.at(-1)).toEqual([["first", "pending"], ["second", "pending"]]);
+	});
+
+	test("task publishing terminates at the round cap even when the clock never advances", async () => {
+		const TASK_PUBLISH_MAX_ROUNDS = 16;
+		let round = 0;
+		let taskDir = "";
+		const { r, sent } = meshRig(async (url) => {
+			if (url.endsWith("/presence/publish")) {
+				if (taskDir === "") taskDir = join(dirname(await resolvePendingDir(r.dir, spawnRunner)), "substrate-tasks", createHash("sha256").update(SESSION).digest("hex"));
+				round++;
+				mkdirSync(taskDir, { recursive: true });
+				writeFileSync(join(taskDir, `${1000 + round}.json`), JSON.stringify({ content: `changed ${round}`, status: "pending" }));
+			}
+			return Response.json({ ok: true });
+		});
+		const stdin = envelope(r, { hook_event_name: "PostToolUse", tool_name: "TaskCreate", tool_input: { subject: "first", description: "d" }, tool_response: { task: { id: "1", subject: "first" } } });
+		expect(await hook(r, stdin, "todo")).toBe(EXIT_DONE);
+		expect(r.clock.ms).toBe(T0);
+		expect(sent).toHaveLength(TASK_PUBLISH_MAX_ROUNDS);
+		expect(r.out).toEqual([]);
+		expect(r.err).toEqual([]);
+	});
+
+	test("a first publish that succeeded stands when a later convergence publish fails", async () => {
+		let round = 0;
+		const { r, sent } = meshRig(async (url) => {
+			if (url.endsWith("/presence/publish")) {
+				round += 1;
+				if (round === 1) {
+					const taskDir = join(dirname(await resolvePendingDir(r.dir, spawnRunner)), "substrate-tasks", createHash("sha256").update(SESSION).digest("hex"));
+					mkdirSync(taskDir, { recursive: true });
+					writeFileSync(join(taskDir, "1000.json"), JSON.stringify({ content: "changed", status: "pending" }));
+					return Response.json({ ok: true });
+				}
+				return new Response("{}", { status: 503 });
+			}
+			return Response.json({ ok: true });
+		});
+		const stdin = envelope(r, { hook_event_name: "PostToolUse", tool_name: "TaskCreate", tool_input: { subject: "first", description: "d" }, tool_response: { task: { id: "1", subject: "first" } } });
+		expect(await hook(r, stdin, "todo", "--verbose")).toBe(EXIT_DONE);
+		expect(sent).toHaveLength(2);
+		expect(r.out).toEqual([]);
+		const line = verboseLine(r);
+		expect(line).toContain("published the work board");
+		expect(line).not.toContain("skipped");
+		expect(line).not.toContain("did not take");
 	});
 });
 
