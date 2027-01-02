@@ -35,9 +35,9 @@ export function deadline(deps: Pick<FeatureDeps, "now">, ms: number): () => bool
  * process wraps to the start and a fresh context resumes after that record instead of repeating from a stale row.
  * Without an index database, without a deployment scope (a non-empty string config host and a finite numeric config
  * port), or when a cursor read or write fails, it falls back to memory per engine. When a durable read fails, that
- * engine is marked unreadable for this rotation and does no durable writes or deletes at all, even on later runs with an
- * in-memory cursor, so an unreadable row is never overwritten, rewound or deleted by this process's in-memory position;
- * a fresh engine after a restart retries the read and recovers once the table is readable again.
+ * engine is marked unreadable for this rotation and that run does no durable writes or deletes, so an unreadable row is
+ * never overwritten, rewound or deleted by this process's in-memory position; later runs with the same engine retry the
+ * read, and once it succeeds the in-memory cursor again takes precedence and durable writes and deletes resume.
  */
 export function budgetedRotation<D = unknown>(
 	feature: FeatureId,
@@ -51,18 +51,18 @@ export function budgetedRotation<D = unknown>(
 		const port = deps.config?.port;
 		const scoped = typeof host === "string" && host.length > 0 && typeof port === "number" && Number.isFinite(port);
 		const sql = scoped ? (deps.sql ?? null) : null;
-		let durable = sql !== null && !unreadable.has(deps);
+		let durable = sql !== null;
 		const cursorName = JSON.stringify([feature, limit, filter.state ?? null, filter.keyPrefix ?? null, host ?? "", port ?? 0]);
 		let after: Cursor | undefined = positions.get(deps);
-		if (durable && sql !== null && after === undefined) {
+		if (sql !== null && (after === undefined || unreadable.has(deps))) {
 			try {
 				const rows = (await sql`select record_key, record_updated_at from dataplane_sweep_cursors where cursor_name = ${cursorName}`) as Array<{ record_key: string; record_updated_at: string }>;
 				const row = rows[0];
-				if (row !== undefined) after = { key: row.record_key, updatedAt: String(row.record_updated_at) };
+				if (after === undefined && row !== undefined) after = { key: row.record_key, updatedAt: String(row.record_updated_at) };
 				unreadable.delete(deps);
 			} catch {
-				// Fail open: keep any in-memory cursor and remember this engine's read failed, so later runs with the same
-				// engine do not touch the durable row (no writes or deletes) either; a fresh engine retries the read.
+				// Fail open: keep any in-memory cursor and remember this engine's read failed, so this run leaves the durable
+				// row untouched (no writes or deletes); a later run with the same engine retries the read.
 				unreadable.add(deps);
 				durable = false;
 			}

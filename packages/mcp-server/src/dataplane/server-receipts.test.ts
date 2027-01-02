@@ -138,14 +138,14 @@ describe("server receipts", () => {
 
 	test("a member's report gives way to a harness report of the same call on another surface (ULTRA-1)", async () => {
 		const held = receipts();
-		expect(held.store.hold(member("ultrathink_plan"))).toBe("held");
+		expect(held.store.hold(member("ultrathink_plan", "toolu_1"))).toBe("held");
 		held.store.reported("claude-code", { ...harness("toolu_1"), tool: "mcp__ultrathink__ultrathink_plan" });
 		await held.store.flush();
 		expect(held.emitted).toEqual([]);
 
 		const early = receipts();
 		early.store.reported("codex", { ...harness("toolu_1"), tool: "mcp__ultrathink__ultrathink_plan" });
-		expect(early.store.hold(member("ultrathink_plan"))).toBe("reported");
+		expect(early.store.hold(member("ultrathink_plan", "toolu_1"))).toBe("reported");
 		await early.store.flush();
 		expect(early.emitted).toEqual([]);
 	});
@@ -168,6 +168,20 @@ describe("server receipts", () => {
 		expect(early.store.hold(member("ultrathink_plan"))).toBe("held");
 		await early.store.flush();
 		expect(early.emitted).toEqual([member("ultrathink_plan")]);
+	});
+
+	test("a report on another surface with the same member, tool and digest but a different call id does not cancel the held member receipt (F-17)", async () => {
+		const held = receipts();
+		expect(held.store.hold(member("ultrathink_plan", "toolu_1"))).toBe("held");
+		held.store.reported("claude-code", { ...harness("toolu_forged"), tool: "mcp__ultrathink__ultrathink_plan" });
+		await held.store.flush();
+		expect(held.emitted).toEqual([member("ultrathink_plan", "toolu_1")]);
+
+		const early = receipts();
+		early.store.reported("codex", { ...harness("toolu_forged"), tool: "mcp__ultrathink__ultrathink_plan" });
+		expect(early.store.hold(member("ultrathink_plan", "toolu_1"))).toBe("held");
+		await early.store.flush();
+		expect(early.emitted).toEqual([member("ultrathink_plan", "toolu_1")]);
 	});
 
 	test("Ultrathink's mount-named Plane report gives way to Omp's report of the same call", async () => {

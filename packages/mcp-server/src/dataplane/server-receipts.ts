@@ -11,8 +11,8 @@
  * is held the same way and gives way to the harness's: on the same surface by equal call id, else by member and own tool
  * name with equal argument digests (a shell-mounted call's harness digest is of the shell input, so it is matched
  * without the digest on the same surface only). Across surfaces only a member's own report gives way, and only for the
- * same member, tool and equal digests; the shell-digest exception does not apply across surfaces, and call id equality
- * alone never matches across surfaces.
+ * same member and tool with both equal non-null call ids and equal argument digests; the shell-digest exception does
+ * not apply across surfaces, so a shell-mounted capture never matches there.
  */
 import { type McpToolCall, PRIVATE_LIVE_TARGET_TOOLS } from "../observe.ts";
 import { normalizeEvent } from "../event.ts";
@@ -67,11 +67,13 @@ function sameCall(own: Identity, harness: Identity): boolean {
 		// A shell-mounted call shares neither the digest nor, where the request named one, the call id.
 		return harness.shell || ((own.callId === null || own.minted) && own.digest === harness.digest);
 	}
-	// Across surfaces a call id is never enough: another surface could reuse one or make it up. Only a member's own
-	// report gives way to a harness report on another surface, and only for the same member, tool and equal digests.
+	// Across surfaces only a member's own report gives way to a harness report, and only for the same member and tool,
+	// with both equal non-null call ids and equal digests: the member's own receipt carries the client's call id, so a
+	// caller-controlled harness on another surface cannot suppress it by reproducing the arguments alone.
 	// The shell-digest exception is same-surface only: a shell-mounted capture's digest is of the shell input, never
 	// the tool's arguments, so it cannot identify a cross-surface call.
-	if (!own.minted || own.member === null || own.member !== harness.member || own.tool !== harness.tool) return false;
+	if (!own.minted || own.callId === null || own.callId !== harness.callId) return false;
+	if (own.member === null || own.member !== harness.member || own.tool !== harness.tool) return false;
 	return !harness.shell && own.digest === harness.digest;
 }
 

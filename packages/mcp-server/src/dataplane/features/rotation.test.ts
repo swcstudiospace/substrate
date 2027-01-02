@@ -12,11 +12,13 @@ function listing(all: readonly FeatureRecord[]) {
 }
 
 /** A tagged-template SQL double over one cursor table. */
-function fakeSql(rows: Map<string, CursorRow>, options: { breakSelect?: boolean; breakInsert?: boolean; breakDelete?: boolean } = {}): SQL {
+function fakeSql(rows: Map<string, CursorRow>, options: { breakSelect?: boolean; failFirstSelect?: boolean; breakInsert?: boolean; breakDelete?: boolean } = {}): SQL {
+	let selectCalls = 0;
 	return (async (strings: TemplateStringsArray, ...values: unknown[]) => {
 		const query = strings.join("?");
 		if (query.includes("select record_key, record_updated_at from dataplane_sweep_cursors")) {
-			if (options.breakSelect) throw new Error("cursor read unavailable");
+			selectCalls += 1;
+			if (options.breakSelect || (options.failFirstSelect && selectCalls === 1)) throw new Error("cursor read unavailable");
 			const row = rows.get(String(values[0]));
 			return row === undefined ? [] : [{ ...row }];
 		}
@@ -224,6 +226,35 @@ describe("budgetedRotation", () => {
 		await once(9);
 		expect(handled).toEqual(["a", "b", "c", "d", "e"]);
 		expect(rows.get(cursorName)?.record_key).toBe("b");
+	});
+
+	test("a failed cursor read is retried on the next run and durable writes and deletes resume", async () => {
+		const all = ["a", "b", "c", "d", "e"].map((key, at) => ({ key, updatedAt: `2026-01-01T00:00:0${at}.000Z` }) as FeatureRecord);
+		const config = { host: "test-host", port: 7410 };
+		const cursorName = JSON.stringify(["CF-LEDGER-01", 4, null, null, "test-host", 7410]);
+		const rows = new Map<string, CursorRow>([[cursorName, { record_key: "b", record_updated_at: "2026-01-01T00:00:01.000Z" }]]);
+		const context = { deps: { sql: fakeSql(rows, { failFirstSelect: true }), config }, features: { list: listing(all) } } as unknown as Pick<ServerContext, "features" | "deps">;
+		const run = budgetedRotation("CF-LEDGER-01", {}, 4);
+		const handled: string[] = [];
+		const once = async (allowed: number): Promise<void> => {
+			let left = allowed;
+			await run(context, () => left <= 0, async (record) => {
+				left -= 1;
+				handled.push(record.key);
+			});
+		};
+		// The first run cannot read the durable row, advances in memory after "b", and leaves the row untouched.
+		await once(2);
+		expect(handled).toEqual(["a", "b"]);
+		expect(rows.get(cursorName)?.record_key).toBe("b");
+		// The next run retries the read, clears the unreadable state, keeps the in-memory cursor ahead, and writes the next position.
+		await once(2);
+		expect(handled).toEqual(["a", "b", "c", "d"]);
+		expect(rows.get(cursorName)?.record_key).toBe("d");
+		// Once the read succeeded, the completing pass deletes the durable row instead of leaving it stuck.
+		await once(9);
+		expect(handled).toEqual(["a", "b", "c", "d", "e"]);
+		expect(rows.size).toBe(0);
 	});
 
 	test("without a configured host and port the durable cursor table is never touched", async () => {
