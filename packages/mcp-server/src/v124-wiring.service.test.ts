@@ -170,6 +170,56 @@ describe("next_action", () => {
 		expect((await call("next_action", { session_id: "s1", repo: REPO, steering_session_id: " " })).body).toMatchObject({ error: "nudges.invalid" });
 	});
 
+	test("a session-scoped recall retires memory_brief only for that session", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const tools = async (session_id: string) =>
+			((await call("next_action", { session_id, repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		expect(await tools("s1")).toEqual(["memory_brief"]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
+		w.substrate.observeToolCall("omp", "memory_brief", Date.now(), "s1");
+		expect(await tools("s1")).toEqual([]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
+	});
+
+	test("a sessionless recall still retires memory_brief for every session of the surface", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const tools = async (session_id: string) =>
+			((await call("next_action", { session_id, repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		expect(await tools("s1")).toEqual(["memory_brief"]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
+		w.substrate.observeToolCall("omp", "memory_brief");
+		expect(await tools("s1")).toEqual([]);
+		expect(await tools("s2")).toEqual([]);
+	});
+
+	test("a session-scoped recall suppression expires after 30 minutes", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on" });
+		const call = await mcp(w.substrate, "omp");
+		closers.push(() => setSystemTime());
+		const tools = async () =>
+			((await call("next_action", { session_id: "s1", repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		setSystemTime(new Date());
+		expect(await tools()).toEqual(["memory_brief"]);
+		w.substrate.observeToolCall("omp", "memory_brief", Date.now(), "s1");
+		expect(await tools()).toEqual([]);
+		setSystemTime(new Date(Date.now() + 30 * 60_000 + 1));
+		expect(await tools()).toEqual(["memory_brief"]);
+	});
+
+	test("the tool-call hook suppresses the recall nudge for that session only", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const tools = async (session_id: string) =>
+			((await call("next_action", { session_id, repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		expect(await tools("s1")).toEqual(["memory_brief"]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
+		w.observability.onToolCall?.({ surface: "omp", tool: "memory_brief", outcome: "ok", latencyMs: 1, sessionId: "s1" } as Parameters<NonNullable<Observability["onToolCall"]>>[0]);
+		expect(await tools("s1")).toEqual([]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
+	});
+
 	test("a peer is nudged toward context_peek only when the peek would answer", async () => {
 		const env = {
 			SUBSTRATE_NUDGES: "on",
@@ -246,6 +296,19 @@ describe("next_action", () => {
 		await w.substrate.serverReceipts?.flush();
 		expect(observed).toHaveBeenCalledWith({ tool: "memory_brief", outcome: "followed", mode: "on" });
 		expect(await nudges()).toEqual([]);
+	});
+
+	test("a server receipt carrying a session suppresses the recall nudge for that session only", async () => {
+		const w = await world({ SUBSTRATE_NUDGES: "on", SUBSTRATE_TOOL_RECEIPTS: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const tools = async (session_id: string) =>
+			((await call("next_action", { session_id, repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		expect(await tools("s1")).toEqual(["memory_brief"]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
+		w.substrate.serverReceipts?.offer({ surface: "omp", call: { id: null, tool: "memory_brief", args: { session_id: "s1" } }, outcome: "ok", startedAt: Date.now(), durationMs: 1 });
+		await w.substrate.serverReceipts?.flush();
+		expect(await tools("s1")).toEqual([]);
+		expect(await tools("s2")).toEqual(["memory_brief"]);
 	});
 
 	test("a served REST route for a nudged tool follows the nudge", async () => {

@@ -828,8 +828,22 @@ export const PRIVATE_LIVE_TARGET_TOOLS: Readonly<Record<string, true>> = {
 	steering_wait: true,
 };
 
+function sessionIdOf(args: unknown): string | undefined {
+	const raw = stringAt(args, "session_id");
+	if (raw === null) return undefined;
+	const trimmed = raw.trim();
+	return trimmed.length >= 1 && trimmed.length <= 200 ? trimmed : undefined;
+}
+
 function reportToolCall(observability: Pick<Observability, "onToolCall">, surface: Surface | null, call: McpToolCall, outcome: ToolTelemetryEvent["outcome"], latencyMs: number): void {
-	observability.onToolCall?.({ surface: surface ?? "unknown", tool: toolLabel(call.tool), outcome, latencyMs });
+	const sessionId = sessionIdOf(call.args);
+	observability.onToolCall?.({
+		surface: surface ?? "unknown",
+		tool: toolLabel(call.tool),
+		outcome,
+		latencyMs,
+		...(sessionId === undefined ? {} : { sessionId }),
+	});
 }
 
 /** Reports calls refused before dispatch: none of them ran, so none has a latency. */

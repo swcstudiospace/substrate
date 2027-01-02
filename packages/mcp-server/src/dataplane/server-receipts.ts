@@ -16,6 +16,9 @@ import type { EventInput, Surface } from "../types.ts";
 import { argsDigest, argsKeys, CAPTURE_LIMITS, memberForTool, ownToolName, SERVER_RECEIPT_MARK, SPOOL_MANIFEST_ACTION, TOOL_RECEIPT_ACTION, type ContinuumMember, type ToolCallCapture, type ToolOutcome } from "./contracts.ts";
 import { inputCapture } from "./receipts.ts";
 
+/** Prefix of the synthetic session id a server receipt without a session of its own joins for the hour. */
+export const SYNTHETIC_RECEIPT_SESSION_PREFIX = "mcp-receipts:";
+
 export interface ServerCall {
 	surface: Surface;
 	call: McpToolCall;
@@ -131,7 +134,7 @@ export class ServerReceipts {
 				kind: "tool.call",
 				actor: "agent",
 				// Without a session of its own a call joins its surface's chain for the hour, which keeps each chain short.
-				session_id: session ?? `mcp-receipts:${surface}:${started.slice(0, 13)}`,
+				session_id: session ?? `${SYNTHETIC_RECEIPT_SESSION_PREFIX}${surface}:${started.slice(0, 13)}`,
 				summary,
 				payload: { action: TOOL_RECEIPT_ACTION, ...capture },
 			};
