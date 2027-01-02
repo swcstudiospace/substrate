@@ -374,7 +374,7 @@ import { UnavailableFeatureStore } from "./dataplane/engine/store.ts";
 import { BankSink, type BankSinkCounts } from "./dataplane/bank-sink.ts";
 import { memberForTool, ownToolName, receiptId } from "./dataplane/contracts.ts";
 import { buildToolCallReceipt, captureOf, inputCapture, isReceiptEvent, pinReceipt, receiptKey } from "./dataplane/receipts.ts";
-import { ServerReceipts } from "./dataplane/server-receipts.ts";
+import { ServerReceipts, syntheticReceiptSessionId } from "./dataplane/server-receipts.ts";
 import { ReceiptWriter, type ReceiptCounts } from "./dataplane/receipts-store.ts";
 import { emitRetainWarning, forwardRetain, replayRetain, retainDocumentId, type ForwardOutcome, type RetainDeps, type RetainOutboxSink } from "./memory-retain.ts";
 import { mergeDerivedHits, type MergedMemoryResults } from "./memory-search.ts";
@@ -1746,9 +1746,14 @@ export class Substrate {
 	private readonly workDrift = new Map<string, { checkedAtMs: number; memory: WorkDriftMemory; pass: Promise<void> | null }>();
 	private workDriftRefusalLogged = false;
 	private workDriftFailureLogged = false;
-	/** NG-169: what was delivered and not yet followed, and when each surface last recalled memory. Both are in process. */
+	/** NG-169: what was delivered and not yet followed. In process. */
 	private readonly nudgeLedger = new NudgeLedger();
+	/**
+	 * NG-169: when each surface last recalled memory with no session (the surface-wide fallback), and when each
+	 * session on a surface last recalled. Separate in-process maps: session traffic can never evict a surface fallback.
+	 */
 	private readonly recalledAtMs = new Map<string, number>();
+	private readonly recalledSessionAtMs = new Map<string, number>();
 	/** DM-167-02: the telemetry half of the tool-call hook, set once the planes started with tool telemetry on. */
 	private toolTelemetryRecord: ((report: ToolCallReport) => void) | null = null;
 	// phase-F6:begin
@@ -4451,7 +4456,9 @@ export class Substrate {
 		if (capture === null || capture.outcome !== "ok") return;
 		const parsed = Date.parse(event.ts);
 		if (!Number.isFinite(parsed)) return;
-		this.observeToolCall(event.surface, ownToolName(memberForTool(capture.tool), capture.tool), parsed);
+		// A synthetic chain id is not a caller's session: suppressing for it would miss the surface fallback.
+		const session = event.session_id === null || event.session_id === syntheticReceiptSessionId(event.surface, capture.started_at) ? undefined : event.session_id;
+		this.observeToolCall(event.surface, ownToolName(memberForTool(capture.tool), capture.tool), parsed, session);
 	}
 
 	/** Reports a non-SQL dataset this server writes (CF-SUBSTRATE-01). */
@@ -14220,7 +14227,7 @@ export class Substrate {
 	private hookToolCalls(): void {
 		this.observer.toolEvents?.((report) => {
 			if (report.outcome !== "denied") {
-				if (this.config.nudges !== "off") this.observeToolCall(report.surface, report.tool);
+				if (this.config.nudges !== "off") this.observeToolCall(report.surface, report.tool, undefined, report.sessionId);
 				this.triggerWorkDrift(report.surface);
 			}
 			this.toolTelemetryRecord?.(report);
@@ -14228,11 +14235,37 @@ export class Substrate {
 	}
 
 	/** One served tool call: it may follow a delivered nudge, and a recall is remembered for the signals. */
-	observeToolCall(surface: string, tool: string, atMs: number = Date.now()): void {
-		if (Object.hasOwn(RECALL_TOOL_NAMES, tool)) this.recalledAtMs.set(surface, atMs);
+	observeToolCall(surface: string, tool: string, atMs: number = Date.now(), sessionId?: string): void {
+		if (Object.hasOwn(RECALL_TOOL_NAMES, tool)) this.recordRecall(surface, sessionId, atMs);
 		const followed = this.nudgeLedger.observeCall(surface, tool, atMs);
 		const mode = this.config.nudges;
 		if (followed !== null && mode !== "off") this.observer.nudge?.({ tool: followed.tool, outcome: "followed", mode });
+	}
+
+	/**
+	 * Remembers a recall under its session when it names one (refreshing its recency), else refreshes the surface-wide
+	 * fallback. The session map is only pruned when it exceeds its cap, so a normal recall write never scans it.
+	 */
+	private recordRecall(surface: string, sessionId: string | undefined, atMs: number): void {
+		const session = typeof sessionId === "string" ? sessionId.trim() : "";
+		if (session === "") {
+			this.recalledAtMs.delete(surface);
+			this.recalledAtMs.set(surface, atMs);
+			return;
+		}
+		const key = recallSessionKey(surface, session);
+		this.recalledSessionAtMs.delete(key);
+		this.recalledSessionAtMs.set(key, atMs);
+		if (this.recalledSessionAtMs.size <= NUDGE_RECALL_MAX) return;
+		const cutoff = atMs - NUDGE_RECALL_RECENT_MS;
+		for (const [sessionKey, recordedAtMs] of this.recalledSessionAtMs) {
+			if (recordedAtMs < cutoff) this.recalledSessionAtMs.delete(sessionKey);
+		}
+		while (this.recalledSessionAtMs.size > NUDGE_RECALL_MAX) {
+			const oldest = this.recalledSessionAtMs.keys().next().value;
+			if (oldest === undefined) break;
+			this.recalledSessionAtMs.delete(oldest);
+		}
 	}
 
 	/**
@@ -14282,6 +14315,9 @@ export class Substrate {
 				// The durable read only enriches the board: when context or storage fails, the board's holders alone.
 			}
 		}
+		const recalledRecently =
+			now - (this.recalledAtMs.get(surface) ?? -Infinity) < NUDGE_RECALL_RECENT_MS ||
+			now - (this.recalledSessionAtMs.get(recallSessionKey(surface, sessionId.trim())) ?? -Infinity) < NUDGE_RECALL_RECENT_MS;
 		const own = holders.find((held) => held.surface === surface && held.session_id === sessionId);
 		const goal = own === undefined || own.intent === "" ? undefined : own.intent;
 		const space = spaceForSurface(surface);
@@ -14305,7 +14341,7 @@ export class Substrate {
 			regionClaims: this.dataplane?.runs("swarm") ?? false,
 			// With presence off there is no board to publish to, so none is reported missing.
 			hasWorkBoard: board === null || (own?.items.length ?? 0) > 0,
-			recalledRecently: now - (this.recalledAtMs.get(surface) ?? -Infinity) < NUDGE_RECALL_RECENT_MS,
+			recalledRecently,
 			driftingItem: own?.items.find((item) => item.status === "in_progress" && now - Date.parse(item.since) >= this.config.workDrift.stallMs),
 			// Already ordered due first; only the head is passed, so that order stands.
 			andaCommitments: attention.filter((directive) => directive.kind === "commitment").slice(0, 1).map((directive) => ({ title: directive.text })),
@@ -21200,6 +21236,12 @@ function readSteeringHandle(raw: unknown): string | null | undefined {
 /** NG-169: the calls that count as having recalled memory, and for how long they do. */
 const RECALL_TOOL_NAMES: Readonly<Record<string, true>> = { memory_brief: true, memory_recall: true, memory_search: true };
 const NUDGE_RECALL_RECENT_MS = 30 * 60_000;
+/** NG-169: cap on `recalledSessionAtMs` entries, so sessions creating keys without recall keep the map bounded. */
+const NUDGE_RECALL_MAX = 1024;
+/** NG-169: a session's recall key in `recalledSessionAtMs`; surface fallbacks are keyed by the surface directly. */
+function recallSessionKey(surface: string, sessionId: string): string {
+	return `session\u0000${surface}\u0000${sessionId}`;
+}
 
 // phase-F1:begin
 /** The wire shape of one published holder: its focus, tagged `source: "focus"` so a reader can tell it from a registry row. */

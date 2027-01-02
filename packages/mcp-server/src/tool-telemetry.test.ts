@@ -11,6 +11,19 @@ describe("tool events", () => {
 	test("calls sharing a surface, tool and instant get their own ids", () => {
 		expect(buildToolEvent(report, at).eventId).not.toBe(buildToolEvent(report, at).eventId);
 	});
+	test("never copies sessionId into the event or the row", () => {
+		const secret = "secret-session";
+		const event = buildToolEvent({ ...report, sessionId: secret }, at, "e1");
+		const row = toToolRow(event);
+		expect(event).toEqual({ eventId: "e1", at: "2026-12-29T10:00:00.000Z", surface: "omp", tool: "graph_claim", outcome: "ok", latencyMs: 12 });
+		expect(row).toEqual({ event_id: "e1", at: "2026-12-29 10:00:00.000", surface: "omp", tool: "graph_claim", outcome: "ok", latency_ms: 12 });
+		expect("sessionId" in event).toBe(false);
+		for (const serialized of [JSON.stringify(event), JSON.stringify(row)]) {
+			expect(serialized).not.toContain("sessionId");
+			expect(serialized).not.toContain("session_id");
+			expect(serialized).not.toContain(secret);
+		}
+	});
 	test("parse accepts its own output, drops undeclared fields and refuses a malformed value", () => {
 		const event = buildToolEvent(report, at, "e1");
 		expect(parseToolEvent(JSON.stringify({ ...event, args: { secret: 1 } }))).toEqual(event);

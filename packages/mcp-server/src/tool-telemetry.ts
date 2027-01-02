@@ -33,8 +33,11 @@ export interface ToolTelemetryEvent {
 	latencyMs: number;
 }
 
-/** What the tool door reports about one call. */
-export type ToolCallReport = Pick<ToolTelemetryEvent, "surface" | "tool" | "outcome" | "latencyMs">;
+/**
+ * What the tool door reports about one call.
+ * `sessionId` is in-process only, for recall-nudge suppression, and must never be copied into a `ToolTelemetryEvent`.
+ */
+export type ToolCallReport = Pick<ToolTelemetryEvent, "surface" | "tool" | "outcome" | "latencyMs"> & { readonly sessionId?: string };
 
 /** The event id is random: the calls of one batch share surface, tool and instant, and each is its own row. */
 export function buildToolEvent(report: ToolCallReport, atMs: number, eventId: string = randomUUID()): ToolTelemetryEvent {
