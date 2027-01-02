@@ -12,10 +12,11 @@ function listing(all: readonly FeatureRecord[]) {
 }
 
 /** A tagged-template SQL double over one cursor table. */
-function fakeSql(rows: Map<string, CursorRow>, options: { breakInsert?: boolean; breakDelete?: boolean } = {}): SQL {
+function fakeSql(rows: Map<string, CursorRow>, options: { breakSelect?: boolean; breakInsert?: boolean; breakDelete?: boolean } = {}): SQL {
 	return (async (strings: TemplateStringsArray, ...values: unknown[]) => {
 		const query = strings.join("?");
 		if (query.includes("select record_key, record_updated_at from dataplane_sweep_cursors")) {
+			if (options.breakSelect) throw new Error("cursor read unavailable");
 			const row = rows.get(String(values[0]));
 			return row === undefined ? [] : [{ ...row }];
 		}
@@ -168,5 +169,52 @@ describe("budgetedRotation", () => {
 		expect(rows.size).toBe(2);
 		expect(rows.get(JSON.stringify(["CF-LEDGER-01", 4, null, null, "alpha", 7410]))?.record_key).toBe("b");
 		expect(rows.get(JSON.stringify(["CF-LEDGER-01", 4, null, null, "beta", 7411]))?.record_key).toBe("b");
+	});
+
+	test("a failed cursor read never writes or deletes the durable row and advances in memory", async () => {
+		const all = ["a", "b", "c", "d", "e"].map((key, at) => ({ key, updatedAt: `2026-01-01T00:00:0${at}.000Z` }) as FeatureRecord);
+		const config = { host: "test-host", port: 7410 };
+		const cursorName = JSON.stringify(["CF-LEDGER-01", 4, null, null, "test-host", 7410]);
+		const rows = new Map<string, CursorRow>([[cursorName, { record_key: "b", record_updated_at: "2026-01-01T00:00:01.000Z" }]]);
+		const context = { deps: { sql: fakeSql(rows, { breakSelect: true }), config }, features: { list: listing(all) } } as unknown as Pick<ServerContext, "features" | "deps">;
+		const run = budgetedRotation("CF-LEDGER-01", {}, 4);
+		const handled: string[] = [];
+		const once = async (allowed: number): Promise<void> => {
+			let left = allowed;
+			await run(context, () => left <= 0, async (record) => {
+				left -= 1;
+				handled.push(record.key);
+			});
+		};
+		await once(2);
+		expect(handled).toEqual(["a", "b"]);
+		expect(rows.get(cursorName)?.record_key).toBe("b");
+		// The in-memory cursor still continues after "b", and the completing pass must not delete the unreadable row.
+		await once(9);
+		expect(handled).toEqual(["a", "b", "c", "d", "e"]);
+		expect(rows.get(cursorName)?.record_key).toBe("b");
+	});
+
+	test("without a configured host and port the durable cursor table is never touched", async () => {
+		const all = ["a", "b", "c", "d", "e"].map((key, at) => ({ key, updatedAt: `2026-01-01T00:00:0${at}.000Z` }) as FeatureRecord);
+		const untouched = (async () => {
+			throw new Error("durable cursor table must not be touched without a scope");
+		}) as unknown as SQL;
+		const configs = [undefined, {}, { host: "", port: 7410 }, { host: "test-host" }, { host: 42, port: 7410 }, { host: "test-host", port: Number.NaN }] as unknown[];
+		for (const config of configs) {
+			const context = { deps: { sql: untouched, config }, features: { list: listing(all) } } as unknown as Pick<ServerContext, "features" | "deps">;
+			const run = budgetedRotation("CF-LEDGER-01", {}, 4);
+			const handled: string[] = [];
+			const once = async (allowed: number): Promise<void> => {
+				let left = allowed;
+				await run(context, () => left <= 0, async (record) => {
+					left -= 1;
+					handled.push(record.key);
+				});
+			};
+			await once(2);
+			await once(9);
+			expect(handled).toEqual(["a", "b", "c", "d", "e"]);
+		}
 	});
 });

@@ -33,7 +33,11 @@ export function deadline(deps: Pick<FeatureDeps, "now">, ms: number): () => bool
  * rewind the rotation. Reaching the end clears the in-process cursor and deletes the durable row; if that delete fails,
  * the rotation stays at the last handled record in memory and best-effort rewrites the durable row to it, so this
  * process wraps to the start and a fresh context resumes after that record instead of repeating from a stale row.
- * Without an index database, or when a cursor read or write fails, it falls back to memory per engine.
+ * Without an index database, without a deployment scope (a non-empty string config host and a finite numeric config
+ * port), or when a cursor read or write fails, it falls back to memory per engine. When a durable read fails, that
+ * engine is marked unreadable for this rotation and does no durable writes or deletes at all, even on later runs with an
+ * in-memory cursor, so an unreadable row is never overwritten, rewound or deleted by this process's in-memory position;
+ * a fresh engine after a restart retries the read and recovers once the table is readable again.
  */
 export function budgetedRotation<D = unknown>(
 	feature: FeatureId,
@@ -41,21 +45,30 @@ export function budgetedRotation<D = unknown>(
 	limit: number,
 ): (context: Pick<ServerContext, "features" | "deps">, expired: () => boolean, handle: (record: FeatureRecord<D>) => Promise<unknown>) => Promise<void> {
 	const positions = new WeakMap<FeatureDeps, Cursor>();
+	const unreadable = new WeakSet<FeatureDeps>();
 	return async ({ features, deps }, expired, handle) => {
-		const sql = deps.sql ?? null;
-		const cursorName = JSON.stringify([feature, limit, filter.state ?? null, filter.keyPrefix ?? null, deps.config?.host ?? "", deps.config?.port ?? 0]);
+		const host = deps.config?.host;
+		const port = deps.config?.port;
+		const scoped = typeof host === "string" && host.length > 0 && typeof port === "number" && Number.isFinite(port);
+		const sql = scoped ? (deps.sql ?? null) : null;
+		let durable = sql !== null && !unreadable.has(deps);
+		const cursorName = JSON.stringify([feature, limit, filter.state ?? null, filter.keyPrefix ?? null, host ?? "", port ?? 0]);
 		let after: Cursor | undefined = positions.get(deps);
-		if (sql !== null && after === undefined) {
+		if (durable && sql !== null && after === undefined) {
 			try {
 				const rows = (await sql`select record_key, record_updated_at from dataplane_sweep_cursors where cursor_name = ${cursorName}`) as Array<{ record_key: string; record_updated_at: string | Date }>;
 				const row = rows[0];
 				if (row !== undefined) after = { key: row.record_key, updatedAt: (row.record_updated_at instanceof Date ? row.record_updated_at : new Date(row.record_updated_at)).toISOString() };
+				unreadable.delete(deps);
 			} catch {
-				// Fail open: keep the in-memory cursor when the cursor table cannot be read.
+				// Fail open: keep any in-memory cursor and remember this engine's read failed, so later runs with the same
+				// engine do not touch the durable row (no writes or deletes) either; a fresh engine retries the read.
+				unreadable.add(deps);
+				durable = false;
 			}
 		}
 		const writeDurable = async (next: Cursor): Promise<void> => {
-			if (sql === null) return;
+			if (!durable || sql === null) return;
 			try {
 				await sql`insert into dataplane_sweep_cursors (cursor_name, record_key, record_updated_at) values (${cursorName}, ${next.key}, ${next.updatedAt}::timestamptz) on conflict (cursor_name) do update set record_key = excluded.record_key, record_updated_at = excluded.record_updated_at, updated_at = now()`;
 			} catch {
@@ -75,7 +88,7 @@ export function budgetedRotation<D = unknown>(
 			}
 		}
 		if (handled === undefined || (handled === page.at(-1) && page.length < limit)) {
-			if (sql === null) {
+			if (!durable || sql === null) {
 				positions.delete(deps);
 			} else {
 				try {
