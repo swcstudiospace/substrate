@@ -63,13 +63,30 @@ describe("server receipts", () => {
 		expect(restReport("next_action", { session_id: "s1" })).toBe(true);
 	});
 
-	test("another surface's report and another call id cancel nothing", async () => {
+	test("a report on another surface cancels the held receipt by call id, in either order", async () => {
 		const { store, emitted } = receipts();
 		store.offer(call("toolu_1"));
-		store.reported("codex", harness("toolu_1"));
-		store.reported("omp", harness("toolu_9"));
+		store.reported("claude-code", harness("toolu_1"));
+		store.reported("codex", harness("toolu_2"));
+		store.offer(call("toolu_2"));
 		await store.flush();
-		expect(emitted.map((event) => event.payload?.["call_id"])).toEqual(["toolu_1"]);
+		expect(emitted).toEqual([]);
+	});
+
+	test("another call id or a digest-only report on another surface cancels nothing", async () => {
+		const { store, emitted } = receipts();
+		store.offer(call("toolu_1"));
+		store.reported("codex", harness("toolu_9"));
+		store.offer(call());
+		store.reported("claude-code", harness("toolu_3"));
+		await store.flush();
+		expect(emitted).toHaveLength(2);
+
+		const early = receipts();
+		early.store.reported("claude-code", harness("toolu_3"));
+		early.store.offer(call());
+		await early.store.flush();
+		expect(early.emitted).toHaveLength(1);
 	});
 
 	const member = (tool: string, callId = "own-1", sessionId = "ultrathink:p-1"): EventInput => ({
@@ -94,7 +111,7 @@ describe("server receipts", () => {
 		const { store, emitted } = receipts();
 		store.hold(member("ultrathink_plan"));
 		store.hold(member("ultrathink_plan"));
-		store.reported("codex", { ...harness("toolu_1"), tool: "mcp__ultrathink__ultrathink_plan" });
+		store.reported("codex", { ...harness("toolu_1"), tool: "mcp__swarm__run" });
 		store.reported("omp", { ...harness("toolu_2"), tool: "mcp__ultrathink__ultrathink_status" });
 		store.reported("omp", { ...harness("toolu_3"), tool: "mcp__swarm__plan" });
 		await store.flush();
@@ -116,6 +133,20 @@ describe("server receipts", () => {
 		expect(store.hold({ ...member("swarm_run"), surface: "nobody" as EventInput["surface"] })).toBeNull();
 		await store.flush();
 		expect(emitted).toEqual([]);
+	});
+
+	test("a member's report gives way to a harness report of the same call on another surface (ULTRA-1)", async () => {
+		const held = receipts();
+		expect(held.store.hold(member("ultrathink_plan"))).toBe("held");
+		held.store.reported("claude-code", { ...harness("toolu_1"), tool: "mcp__ultrathink__ultrathink_plan" });
+		await held.store.flush();
+		expect(held.emitted).toEqual([]);
+
+		const early = receipts();
+		early.store.reported("codex", { ...harness("toolu_1"), tool: "mcp__ultrathink__ultrathink_plan" });
+		expect(early.store.hold(member("ultrathink_plan"))).toBe("reported");
+		await early.store.flush();
+		expect(early.emitted).toEqual([]);
 	});
 
 	test("Ultrathink's mount-named Plane report gives way to Omp's report of the same call", async () => {

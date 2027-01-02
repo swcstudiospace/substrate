@@ -1,4 +1,18 @@
 /**
+ * Durable sweep rotation cursors (ADR 0033): migration step 83, opt-in `dataplane`. Each row remembers the last
+ * record a bounded sweep visited so the next sweep resumes after it; derived state rebuilt by later sweeps.
+ */
+export const SWEEP_CURSORS_TABLE_SQL = `
+	create table if not exists dataplane_sweep_cursors (
+		cursor_name       text primary key,
+		record_key        text not null,
+		record_updated_at timestamptz not null,
+		updated_at        timestamptz not null default now()
+	)`;
+
+export const SWEEP_CURSORS_TABLE_DOWN_SQL = `drop table if exists dataplane_sweep_cursors`;
+
+/**
  * The feature engine's tables (ADR 0033): migration step 75, opt-in `dataplane`. Additive DDL, so an older release
  * survives it. The history is append-only and becomes a hypertable at run time where TimescaleDB is installed, which
  * is why its primary key holds the time column; current state stays a plain table for its compare-and-swap.

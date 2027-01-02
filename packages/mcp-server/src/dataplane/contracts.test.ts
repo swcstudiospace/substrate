@@ -56,6 +56,15 @@ describe("normalizeToolName", () => {
 		expect(name("mcp-substrate memory_search foo")).toBe("mcp__substrate__memory_search");
 		expect(name("mcp-swarm run job")).toBe("mcp__swarm__run");
 	});
+	test("names a grouped member shell command by its tool", () => {
+		const name = (command: string) => normalizeToolName("bash", { command });
+		expect(name("mcp-ultrathink-plane plane board")).toBe("mcp__ultrathink-plane__plane_board");
+		expect(name("mcp-agent-realm checkpoint create --force")).toBe("mcp__agent-realm__checkpoint_create");
+		expect(name("mcp-realm skills list")).toBe("mcp__realm__skills_list");
+		expect(name("mcp-swarm swarm plan")).toBe("mcp__swarm__swarm_plan");
+		expect(name("mcp-swarm swarm")).toBe("mcp__swarm__swarm");
+		expect(name("mcp-realm skills --json")).toBe("mcp__realm__skills");
+	});
 	test.each([
 		["bash", "mcp-agent-swarm spawn --x 1", "mcp__agent-swarm__spawn"],
 		["bash", "mcp-agent-realm run-cell", "mcp__agent-realm__run_cell"],
