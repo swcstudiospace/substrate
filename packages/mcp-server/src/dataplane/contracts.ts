@@ -104,6 +104,20 @@ export function ownToolName(member: ContinuumMember | null, tool: string): strin
 
 const SHELL_TOOLS = new Set(["bash", "Bash", "_bash", "shell"]);
 
+/** Group words Omp mounts under a member server; substrate's groups come from SERVED_TOOL_NAMES. */
+const SHELL_GROUPS: Record<string, readonly string[]> = {
+	"ultrathink-plane": ["plane"],
+	ultrathink_plane: ["plane"],
+	ultrathink: ["ultrathink", "plane"],
+	swarm: ["swarm"],
+	"agent-swarm": ["swarm"],
+	realm: ["checkpoint", "skills", "lessons"],
+	"agent-realm": ["checkpoint", "skills", "lessons"],
+	core: ["core", "gsd"],
+	gsd: ["core", "gsd"],
+	"gsd-core": ["core", "gsd"],
+};
+
 /** A harness that mounts MCP servers as shell commands reports the shell tool; name the server tool instead. */
 export function normalizeToolName(tool: string, input: unknown): string {
 	if (!SHELL_TOOLS.has(tool) || input === null || typeof input !== "object") return tool;
@@ -115,10 +129,20 @@ export function normalizeToolName(tool: string, input: unknown): string {
 	if (server === undefined) return tool;
 	if (!/^[a-z][a-z0-9_-]*$/i.test(sub)) return `mcp__${server}__`;
 	let name = sub.replaceAll("-", "_");
-	// Omp also mounts substrate's tools by group (`memory write`); after a served tool, a second word is its argument.
-	if (server === "substrate" && !SERVED_TOOL_NAMES.includes(name)) {
-		const grouped = `${name}_${next.replaceAll("-", "_")}`;
-		if (SERVED_TOOL_NAMES.includes(grouped)) name = grouped;
+	if (server === "substrate") {
+		// Omp also mounts substrate's tools by group (`memory write`); after a served tool, a second word is its argument.
+		if (!SERVED_TOOL_NAMES.includes(name)) {
+			const grouped = `${name}_${next.replaceAll("-", "_")}`;
+			if (SERVED_TOOL_NAMES.includes(grouped)) name = grouped;
+		}
+	} else {
+		// Member servers mount their tools by allowed group (`plane board`); a plain command's next word is its argument.
+		const group = name.toLowerCase();
+		const serverKey = server.toLowerCase();
+		const groups = Object.hasOwn(SHELL_GROUPS, serverKey) ? SHELL_GROUPS[serverKey] : undefined;
+		if (groups?.includes(group) && /^[a-z][a-z0-9_-]*$/i.test(next)) {
+			name = `${group}_${next.replaceAll("-", "_")}`;
+		}
 	}
 	return `mcp__${server}__${name}`;
 }
