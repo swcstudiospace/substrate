@@ -656,7 +656,9 @@ export async function readAnchorChainStatusesSource(env: LedgerEnvRecord, signat
 		const batch = sendable.slice(start, start + ANCHOR_STATUS_BATCH);
 		try {
 			const values = await fetchAnchorStatusBatch(url, batch);
-			batch.forEach((signature, index) => statuses.set(signature, values[index] ?? null));
+			batch.forEach((signature, index) => {
+				statuses.set(signature, values[index] ?? null);
+			});
 		} catch {
 			// A failed batch degrades to per-signature reads; a signature
 			// that still fails is counted and left without a verdict rather
