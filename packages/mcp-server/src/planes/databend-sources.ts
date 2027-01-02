@@ -2,8 +2,10 @@
  * Source reads for the Databend warehouse ETL (`scripts/databend-sync.ts`).
  *
  * This module is the one place outside the ledger client and the index store
- * that names the authoritative stores it reads: the Postgres memory and graph
- * tables, and the ledger's event and anchor tables. It exists so the sync
+ * that names the authoritative stores it reads: the Postgres memory, graph
+ * and document-index tables, the ledger's event and anchor tables, and the
+ * Solana RPC the anchor verification reads (a read-only status lookup; this
+ * module never submits anything to the chain). It exists so the sync
  * script itself never has to name them — the store locks reserve those names
  * for this package, and a script under `scripts/` naming them would trip the
  * lock textually even in a comment.
@@ -447,6 +449,231 @@ export async function readAnchorsSource(env: LedgerEnvRecord, limit: number): Pr
 		`SELECT "period_start", "period_end", "root", "tx_sig", "event_count", "anchored_at" FROM "anchors" ORDER BY "period_start" DESC LIMIT ${limit}`,
 	);
 	return toSourceRows(rows);
+}
+
+/**
+ * Document-index documents (ADR 0029), in (dataset, source_url) order so
+ * offset paging is stable. Columns are the index table's own (dataset,
+ * source_url, document_id, title, commit_sha, sha256, version, model,
+ * chunk_count, updated_at); the chunk text and embedding columns are
+ * deliberately not read — the warehouse mirrors document identity and
+ * shape, not the corpus the index serves. The index has no entity or
+ * relation store (ADR 0029: entity and relation counts are zero on this
+ * backend), so no reader here invents one.
+ */
+export async function readDocIndexDocumentsSource(pgUrl: string, limit: number, offset = 0): Promise<DatabendSourceRow[]> {
+	assertLimit(limit);
+	assertOffset(offset);
+	return pgSelect(
+		pgUrl,
+		`SELECT dataset, source_url, document_id, title, commit_sha, sha256, version, model, chunk_count, updated_at FROM doc_index_documents ORDER BY dataset, source_url LIMIT ${limit} OFFSET ${offset}`,
+	);
+}
+
+/**
+ * Document-index dataset statistics: one row per dataset, aggregated in
+ * Postgres so the chunk table is never row-copied for a rollup.
+ * chunk_count is the documents table's own per-document sum; chunk_rows
+ * counts the chunk table itself, so drift between the two reaches the
+ * warehouse instead of being hidden by it.
+ */
+export async function readDocIndexDatasetStatsSource(pgUrl: string): Promise<DatabendSourceRow[]> {
+	return pgSelect(
+		pgUrl,
+		`SELECT d.dataset AS dataset, count(*) AS document_count, coalesce(sum(d.chunk_count), 0) AS chunk_count, coalesce(c.chunk_rows, 0) AS chunk_rows, coalesce(c.total_content_chars, 0) AS total_content_chars, c.avg_chunk_chars AS avg_chunk_chars, max(d.updated_at) AS newest_doc_updated_at FROM doc_index_documents d LEFT JOIN (SELECT dataset, count(*) AS chunk_rows, sum(length(content)) AS total_content_chars, avg(length(content)) AS avg_chunk_chars FROM doc_index_chunks GROUP BY dataset) c ON c.dataset = d.dataset GROUP BY d.dataset, c.chunk_rows, c.total_content_chars, c.avg_chunk_chars ORDER BY d.dataset`,
+	);
+}
+
+/** One anchor transaction's chain status, shaped from a getSignatureStatuses value entry. */
+export interface AnchorChainStatus {
+	slot: number | null;
+	confirmationStatus: string | null;
+	err: string | null;
+}
+
+const ANCHOR_ERR_TOKEN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+/** Shape one validated scalar of an RPC error: a finite number, or a token
+ * string (Solana error names are identifier-shaped). Anything else is not
+ * a value this warehouse repeats. */
+function anchorErrScalarOf(value: unknown): number | string | null {
+	if (typeof value === "number" && Number.isFinite(value)) return value;
+	if (typeof value === "string" && ANCHOR_ERR_TOKEN.test(value)) return value;
+	return null;
+}
+
+/** Reduce an RPC error to a summary constructed only from validated tokens
+ * and numbers — {"InstructionError":[0,"Custom"]} and {"Custom":6000} keep
+ * their diagnostic shape; free text, hostile keys and deep structures
+ * collapse to the marker. The persisted string is built here, never copied
+ * from the endpoint, so a compromised or hostile RPC cannot persist
+ * crafted strings through the err column (review F-1). */
+/** Prune one nested error record to validated token keys and scalar
+ * values ({"Custom":6001}); null when nothing in it validates. */
+function anchorErrNestedOf(record: Record<string, unknown>): Record<string, unknown> | null {
+	const nested: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(record).slice(0, 4)) {
+		const leaf = anchorErrScalarOf(value);
+		if (ANCHOR_ERR_TOKEN.test(key) && leaf !== null) nested[key] = leaf;
+	}
+	return Object.keys(nested).length > 0 ? nested : null;
+}
+
+export function anchorErrSummaryOf(err: unknown): string | null {
+	if (err === null || err === undefined) return null;
+	const scalar = anchorErrScalarOf(err);
+	if (scalar !== null) return String(scalar);
+	if (Array.isArray(err)) {
+		const items = err.slice(0, 4).map((item) => anchorErrScalarOf(item) ?? (isRecordRow(item) ? anchorErrSummaryOf(item) : null));
+		return items.every((item) => item !== null) ? `[${items.join(",")}]` : "unrecognized_error";
+	}
+	if (isRecordRow(err)) {
+		const shaped: Record<string, unknown> = {};
+		for (const [key, value] of Object.entries(err).slice(0, 8)) {
+			if (!ANCHOR_ERR_TOKEN.test(key)) continue;
+			const leaf = anchorErrScalarOf(value);
+			if (leaf !== null) {
+				shaped[key] = leaf;
+				continue;
+			}
+			if (Array.isArray(value)) {
+				const items = value.slice(0, 4).map((item) => anchorErrScalarOf(item) ?? (isRecordRow(item) ? anchorErrNestedOf(item) : null));
+				if (items.every((item) => item !== null)) shaped[key] = items;
+				continue;
+			}
+			if (isRecordRow(value)) {
+				const nested = anchorErrNestedOf(value);
+				if (nested !== null) shaped[key] = nested;
+			}
+		}
+		return Object.keys(shaped).length > 0 ? JSON.stringify(shaped).slice(0, 200) : "unrecognized_error";
+	}
+	return "unrecognized_error";
+}
+
+/**
+ * Shape one getSignatureStatuses value entry (null when the RPC has never
+ * seen the signature). The error, when present, is reduced to the bounded
+ * validated summary above so the warehouse carries the verdict's reason,
+ * never raw endpoint text.
+ */
+export function anchorChainStatusOf(value: unknown): AnchorChainStatus | null {
+	if (value === null || value === undefined) return null;
+	if (!isRecordRow(value)) return null;
+	const slot = typeof value.slot === "number" && Number.isFinite(value.slot) ? value.slot : null;
+	// The status is validated against the chain's own vocabulary, never
+	// passed through: an out-of-vocabulary string is endpoint text, and it
+	// lands in the bounded marker instead of the column (review F-2/F-4).
+	const rawStatus = typeof value.confirmationStatus === "string" ? value.confirmationStatus : null;
+	const confirmationStatus = rawStatus === null ? null : rawStatus === "processed" || rawStatus === "confirmed" || rawStatus === "finalized" ? rawStatus : "unknown";
+	return { slot, confirmationStatus, err: anchorErrSummaryOf(value.err) };
+}
+
+/**
+ * The warehouse verdict for one anchor: a transaction the chain reports in
+ * error never landed its anchor, however final it is; an unseen signature
+ * is not_found; anything else carries its confirmation status (processed
+ * when the RPC omits it, unknown when the RPC answered outside the chain's
+ * vocabulary).
+ */
+export function anchorVerdictOf(status: AnchorChainStatus | null): string {
+	if (status === null) return "not_found";
+	if (status.err !== null) return "failed";
+	return status.confirmationStatus ?? "processed";
+}
+
+/** Signatures per getSignatureStatuses call. The RPC accepts up to 256, but a
+ * history search over a 256 batch took 19.3s against the public devnet
+ * endpoint where a 64 batch answered in 37ms (measured 2026-12-31), so the
+ * verification batches at 64 and stays far inside its timeout. */
+export const ANCHOR_STATUS_BATCH = 64;
+const SOLANA_RPC_TIMEOUT_MS = 15_000;
+const SOLANA_RPC_MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Read-only chain statuses for anchor signatures, via Solana JSON-RPC
+ * getSignatureStatuses with searchTransactionHistory so finalized anchors
+ * older than the RPC's recent window still answer. Returns null when the
+ * env record carries no SOLANA_RPC_URL (a skip, not a failure); otherwise
+ * the statuses Map (a null value means the RPC has never seen the
+ * signature) plus the count of signatures no verdict could be fetched for.
+ * This reader only ever reads: getSignatureStatuses submits nothing.
+ */
+/** One getSignatureStatuses call for one batch. Throws bounded errors only
+ * (status / code / shape) — response text never enters the message. */
+async function fetchAnchorStatusBatch(url: string, batch: readonly string[]): Promise<Array<AnchorChainStatus | null>> {
+	const response = await fetch(url, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSignatureStatuses", params: [batch, { searchTransactionHistory: true }] }),
+		signal: AbortSignal.timeout(SOLANA_RPC_TIMEOUT_MS),
+	});
+	const text = await readCappedText(response, SOLANA_RPC_MAX_BODY_BYTES);
+	if (!response.ok) throw new Error(`solana rpc failed (http ${response.status})`);
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		throw new Error("solana rpc returned a malformed response");
+	}
+	const body = isRecordRow(parsed) ? parsed : {};
+	if (body.error) {
+		const code = isRecordRow(body.error) && typeof body.error.code === "number" && Number.isFinite(body.error.code) ? body.error.code : null;
+		throw new Error(code === null ? "solana rpc failed (unrecognized error)" : `solana rpc failed (code ${code})`);
+	}
+	const result = isRecordRow(body.result) ? body.result : null;
+	const values = result !== null && Array.isArray(result.value) ? result.value : null;
+	if (values === null) throw new Error("solana rpc returned no value array for getSignatureStatuses");
+	return batch.map((_, index) => anchorChainStatusOf(values[index] ?? null));
+}
+
+/** A Solana signature's wire shape (base58, 32–88 chars). A ledger value
+ * outside it can never be a signature; sending one makes the RPC reject
+ * the whole batch it rides in. */
+const SOLANA_SIGNATURE_SHAPE = /^[1-9A-HJ-NP-Za-km-z]{32,88}$/;
+
+export interface AnchorChainStatusesResult {
+	statuses: Map<string, AnchorChainStatus | null>;
+	/** Signatures never sent (malformed) or whose every fetch failed: no
+	 * verdict exists for them this run, and the caller must not invent one. */
+	failed: number;
+}
+
+export async function readAnchorChainStatusesSource(env: LedgerEnvRecord, signatures: readonly string[]): Promise<AnchorChainStatusesResult | null> {
+	const url = env.SOLANA_RPC_URL?.trim().replace(/\/+$/, "");
+	if (!url) return null;
+	const distinct = [...new Set(signatures.filter((signature) => signature !== ""))];
+	const statuses = new Map<string, AnchorChainStatus | null>();
+	let failed = 0;
+	const sendable: string[] = [];
+	for (const signature of distinct) {
+		// Malformed values are counted, never sent: one bad signature must
+		// not reject the batch it rides in (review F-8).
+		if (SOLANA_SIGNATURE_SHAPE.test(signature)) sendable.push(signature);
+		else failed++;
+	}
+	for (let start = 0; start < sendable.length; start += ANCHOR_STATUS_BATCH) {
+		const batch = sendable.slice(start, start + ANCHOR_STATUS_BATCH);
+		try {
+			const values = await fetchAnchorStatusBatch(url, batch);
+			batch.forEach((signature, index) => {
+				statuses.set(signature, values[index] ?? null);
+			});
+		} catch {
+			// A failed batch degrades to per-signature reads; a signature
+			// that still fails is counted and left without a verdict rather
+			// than stalling or falsifying the rest of the run (F-8).
+			for (const signature of batch) {
+				try {
+					const values = await fetchAnchorStatusBatch(url, [signature]);
+					statuses.set(signature, values[0] ?? null);
+				} catch {
+					failed++;
+				}
+			}
+		}
+	}
+	return { statuses, failed };
 }
 
 /**

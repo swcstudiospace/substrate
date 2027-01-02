@@ -76,7 +76,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		authority: "hindsight",
 		ownedBy: "packages/mcp-server/src/fabric",
 		currents: ["recall.", "telemetry.", "learn.", "alert.recall", "alert.consolidation."],
-		views: ["wh_v_memory_", "wh_v_recall_", "wh_v_contradictions", "wh_v_hindsight_", "wh_v_corpus_", "wh_v_docs_"],
+		views: ["wh_v_memory_", "wh_v_recall_", "wh_v_contradictions", "wh_v_hindsight_", "wh_v_corpus_", "wh_v_docs_", "wh_v_docindex_"],
 		datasets: ["memory_recall_events", "memory_plane_spans"],
 		dashboards: ["memory-fabric", "recall-latency"],
 		topics: ["fabric-telemetry.recall"],
