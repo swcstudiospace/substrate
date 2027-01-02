@@ -63,14 +63,15 @@ describe("server receipts", () => {
 		expect(restReport("next_action", { session_id: "s1" })).toBe(true);
 	});
 
-	test("a report on another surface cancels the held receipt by call id, in either order", async () => {
+	test("a report on another surface never cancels a server receipt, even with the same call id", async () => {
 		const { store, emitted } = receipts();
 		store.offer(call("toolu_1"));
 		store.reported("claude-code", harness("toolu_1"));
 		store.reported("codex", harness("toolu_2"));
 		store.offer(call("toolu_2"));
 		await store.flush();
-		expect(emitted).toEqual([]);
+		expect(emitted).toHaveLength(2);
+		expect(emitted.map((event) => event.surface)).toEqual(["omp", "omp"]);
 	});
 
 	test("another call id or a digest-only report on another surface cancels nothing", async () => {
@@ -147,6 +148,26 @@ describe("server receipts", () => {
 		expect(early.store.hold(member("ultrathink_plan"))).toBe("reported");
 		await early.store.flush();
 		expect(early.emitted).toEqual([]);
+	});
+
+	test("a reused default member call id own-1 does not cancel across surfaces for a different tool or digest", async () => {
+		const otherTool = receipts();
+		expect(otherTool.store.hold(member("ultrathink_plan"))).toBe("held");
+		otherTool.store.reported("claude-code", { ...harness("own-1"), tool: "mcp__ultrathink__ultrathink_status" });
+		await otherTool.store.flush();
+		expect(otherTool.emitted).toEqual([member("ultrathink_plan")]);
+
+		const otherDigest = receipts();
+		expect(otherDigest.store.hold(member("ultrathink_plan"))).toBe("held");
+		otherDigest.store.reported("codex", { ...harness("own-1"), tool: "mcp__ultrathink__ultrathink_plan", args_digest: argsDigest({ text: "another fact" }) });
+		await otherDigest.store.flush();
+		expect(otherDigest.emitted).toEqual([member("ultrathink_plan")]);
+
+		const early = receipts();
+		early.store.reported("claude-code", { ...harness("own-1"), tool: "mcp__ultrathink__ultrathink_status" });
+		expect(early.store.hold(member("ultrathink_plan"))).toBe("held");
+		await early.store.flush();
+		expect(early.emitted).toEqual([member("ultrathink_plan")]);
 	});
 
 	test("Ultrathink's mount-named Plane report gives way to Omp's report of the same call", async () => {

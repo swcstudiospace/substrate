@@ -1,15 +1,17 @@
 /**
  * CDP-158-04: the server's own receipt for an MCP tool call it dispatched or a REST call it audited. A harness that
  * captures the same call reports it with its session and position, so the server holds its receipt for a short time and
- * drops it when the harness's arrives: matched by call id across surfaces where the request named one, else on the same
- * surface by tool and argument digest. A server receipt is not cancelled by a digest-only report on another surface.
+ * drops it when the harness's arrives: matched on the same surface by call id when the request named one, else by tool
+ * and argument digest. A server receipt is never cancelled from another surface: another surface's caller could reuse
+ * or make up the call id.
  * Derived and fail-open: at most `capacity` receipts are held or in flight, and what does not fit is dropped and
  * counted.
  *
  * BD-171-01: a member (Ultrathink, Swarm, Realm, Core) reports its own call too, under a session of its own. Its report
- * is held the same way and gives way to the harness's: matched by call id across surfaces, else by member and own tool
- * name — on the same surface with equal argument digests (a shell-mounted call's harness digest is of the shell input,
- * so it is matched without the digest), and across surfaces only for a member's own report.
+ * is held the same way and gives way to the harness's: on the same surface by equal call id, else by member and own tool
+ * name with equal argument digests (a shell-mounted call's harness digest is of the shell input, so it is matched
+ * without the digest). Across surfaces only a member's own report gives way, and only for the same member, tool and
+ * arguments; call id equality alone never matches across surfaces.
  */
 import { type McpToolCall, PRIVATE_LIVE_TARGET_TOOLS } from "../observe.ts";
 import { normalizeEvent } from "../event.ts";
@@ -57,13 +59,17 @@ interface Held {
 }
 
 function sameCall(own: Identity, harness: Identity): boolean {
-	// One call id names one call wherever the report is made.
-	if (own.callId !== null && own.callId === harness.callId) return true;
-	if (own.member !== harness.member || own.tool !== harness.tool) return false;
-	// On another surface only a member's own report gives way: a server receipt is not matched by digest there.
-	if (own.surface !== harness.surface) return own.minted;
-	// A shell-mounted call shares neither the digest nor, where the request named one, the call id.
-	return harness.shell || ((own.callId === null || own.minted) && own.digest === harness.digest);
+	if (own.surface === harness.surface) {
+		// On one surface an equal call id names one call even where the reporters named its tool differently.
+		if (own.callId !== null && own.callId === harness.callId) return true;
+		if (own.member !== harness.member || own.tool !== harness.tool) return false;
+		// A shell-mounted call shares neither the digest nor, where the request named one, the call id.
+		return harness.shell || ((own.callId === null || own.minted) && own.digest === harness.digest);
+	}
+	// Across surfaces a call id is never enough: another surface could reuse one or make it up. Only a member's own
+	// report gives way to a harness report on another surface, and only for the same member, tool and arguments.
+	if (!own.minted || own.member === null || own.member !== harness.member || own.tool !== harness.tool) return false;
+	return harness.shell || own.digest === harness.digest;
 }
 
 /**

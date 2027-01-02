@@ -12,7 +12,7 @@ function listing(all: readonly FeatureRecord[]) {
 }
 
 /** A tagged-template SQL double over one cursor table. */
-function fakeSql(rows: Map<string, CursorRow>): SQL {
+function fakeSql(rows: Map<string, CursorRow>, options: { breakInsert?: boolean } = {}): SQL {
 	return (async (strings: TemplateStringsArray, ...values: unknown[]) => {
 		const query = strings.join("?");
 		if (query.includes("select record_key, record_updated_at from dataplane_sweep_cursors")) {
@@ -20,6 +20,7 @@ function fakeSql(rows: Map<string, CursorRow>): SQL {
 			return row === undefined ? [] : [{ ...row }];
 		}
 		if (query.includes("insert into dataplane_sweep_cursors")) {
+			if (options.breakInsert) throw new Error("cursor write unavailable");
 			rows.set(String(values[0]), { record_key: String(values[1]), record_updated_at: String(values[2]) });
 			return [];
 		}
@@ -58,7 +59,8 @@ describe("budgetedRotation", () => {
 	test("a durable cursor resumes a rotation in a new context after a restart", async () => {
 		const all = ["a", "b", "c", "d", "e"].map((key, at) => ({ key, updatedAt: `2026-01-01T00:00:0${at}.000Z` }) as FeatureRecord);
 		const rows = new Map<string, CursorRow>();
-		const context = (sql: SQL) => ({ deps: { sql }, features: { list: listing(all) } }) as unknown as Pick<ServerContext, "features" | "deps">;
+		const config = { host: "test-host", port: 7410 };
+		const context = (sql: SQL) => ({ deps: { sql, config }, features: { list: listing(all) } }) as unknown as Pick<ServerContext, "features" | "deps">;
 		const handled: string[] = [];
 
 		let left = 2;
@@ -66,7 +68,7 @@ describe("budgetedRotation", () => {
 			left -= 1;
 			handled.push(record.key);
 		});
-		const cursorName = JSON.stringify(["CF-LEDGER-01", 4, null, null]);
+		const cursorName = JSON.stringify(["CF-LEDGER-01", 4, null, null, "test-host", 7410]);
 		expect(rows.get(cursorName)?.record_key).toBe("b");
 
 		// A fresh rotation over a fresh FeatureDeps stands in for a restarted process; only Postgres carries the cursor.
@@ -84,7 +86,7 @@ describe("budgetedRotation", () => {
 		const failing = (async () => {
 			throw new Error("cursor table unavailable");
 		}) as unknown as SQL;
-		const context = { deps: { sql: failing }, features: { list: listing(all) } } as unknown as Pick<ServerContext, "features" | "deps">;
+		const context = { deps: { sql: failing, config: { host: "test-host", port: 7410 } }, features: { list: listing(all) } } as unknown as Pick<ServerContext, "features" | "deps">;
 		const run = budgetedRotation("CF-LEDGER-01", {}, 4);
 		const handled: string[] = [];
 		const once = async (allowed: number): Promise<void> => {
@@ -97,5 +99,47 @@ describe("budgetedRotation", () => {
 		await once(2);
 		await once(9);
 		expect(handled).toEqual(["a", "b", "c", "d", "e"]);
+	});
+
+	test("a failed cursor write keeps the in-memory cursor ahead of a stale or absent durable row", async () => {
+		const all = ["a", "b", "c", "d", "e"].map((key, at) => ({ key, updatedAt: `2026-01-01T00:00:0${at}.000Z` }) as FeatureRecord);
+		const config = { host: "test-host", port: 7410 };
+		const cursorName = JSON.stringify(["CF-LEDGER-01", 4, null, null, "test-host", 7410]);
+		for (const seed of [undefined, "a"] as const) {
+			const rows = new Map<string, CursorRow>();
+			if (seed !== undefined) rows.set(cursorName, { record_key: seed, record_updated_at: "2026-01-01T00:00:00.000Z" });
+			const context = { deps: { sql: fakeSql(rows, { breakInsert: true }), config }, features: { list: listing(all) } } as unknown as Pick<ServerContext, "features" | "deps">;
+			const run = budgetedRotation("CF-LEDGER-01", {}, 4);
+			const handled: string[] = [];
+			const once = async (allowed: number): Promise<void> => {
+				let left = allowed;
+				await run(context, () => left <= 0, async (record) => {
+					left -= 1;
+					handled.push(record.key);
+				});
+			};
+			await once(2);
+			// The write failed, so the durable row is still absent or stale; the in-memory cursor must still continue after "b".
+			await once(9);
+			expect(handled).toEqual(seed === undefined ? ["a", "b", "c", "d", "e"] : ["b", "c", "d", "e"]);
+		}
+	});
+
+	test("two deployments with different host and port use distinct durable cursor rows", async () => {
+		const all = ["a", "b", "c", "d", "e"].map((key, at) => ({ key, updatedAt: `2026-01-01T00:00:0${at}.000Z` }) as FeatureRecord);
+		const rows = new Map<string, CursorRow>();
+		const context = (config: { host: string; port: number }) => ({ deps: { sql: fakeSql(rows), config }, features: { list: listing(all) } }) as unknown as Pick<ServerContext, "features" | "deps">;
+		const handled: string[] = [];
+		for (const config of [{ host: "alpha", port: 7410 }, { host: "beta", port: 7411 }]) {
+			let left = 2;
+			await budgetedRotation("CF-LEDGER-01", {}, 4)(context(config), () => left <= 0, async (record) => {
+				left -= 1;
+				handled.push(record.key);
+			});
+		}
+		expect(handled).toEqual(["a", "b", "a", "b"]);
+		expect(rows.size).toBe(2);
+		expect(rows.get(JSON.stringify(["CF-LEDGER-01", 4, null, null, "alpha", 7410]))?.record_key).toBe("b");
+		expect(rows.get(JSON.stringify(["CF-LEDGER-01", 4, null, null, "beta", 7411]))?.record_key).toBe("b");
 	});
 });

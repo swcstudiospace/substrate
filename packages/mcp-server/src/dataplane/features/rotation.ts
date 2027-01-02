@@ -27,8 +27,10 @@ export function deadline(deps: Pick<FeatureDeps, "now">, ms: number): () => bool
  * At most `limit` records matching `filter` per call, longest-unchanged first. `handle` runs on them until `expired`, on
  * the first one regardless, and the next call continues after the last one handled, starting over once the end is
  * reached. One record's failure does not stop the others; the first is thrown at the end. The cursor is kept durably in
- * `dataplane_sweep_cursors`, one row per rotation (feature, filter and limit), so a restart resumes after the last
- * handled record. Without an index database, or when a cursor read or write fails, it falls back to memory per engine.
+ * `dataplane_sweep_cursors`, one row per deployment scope (config host and port) and rotation (feature, filter and
+ * limit), so a restart resumes after the last handled record and deployments sharing a database do not collide. An
+ * in-process cursor takes precedence over the durable row, so a failed cursor write cannot let a stale or absent row
+ * rewind the rotation. Without an index database, or when a cursor read or write fails, it falls back to memory per engine.
  */
 export function budgetedRotation<D = unknown>(
 	feature: FeatureId,
@@ -36,20 +38,20 @@ export function budgetedRotation<D = unknown>(
 	limit: number,
 ): (context: Pick<ServerContext, "features" | "deps">, expired: () => boolean, handle: (record: FeatureRecord<D>) => Promise<unknown>) => Promise<void> {
 	const positions = new WeakMap<FeatureDeps, Cursor>();
-	const cursorName = JSON.stringify([feature, limit, filter.state ?? null, filter.keyPrefix ?? null]);
 	return async ({ features, deps }, expired, handle) => {
 		const sql = deps.sql ?? null;
+		const cursorName = JSON.stringify([feature, limit, filter.state ?? null, filter.keyPrefix ?? null, deps.config?.host ?? "", deps.config?.port ?? 0]);
 		let after: Cursor | undefined = positions.get(deps);
-		if (sql !== null) {
+		if (sql !== null && after === undefined) {
 			try {
 				const rows = (await sql`select record_key, record_updated_at from dataplane_sweep_cursors where cursor_name = ${cursorName}`) as Array<{ record_key: string; record_updated_at: string | Date }>;
 				const row = rows[0];
-				after = row === undefined ? undefined : { key: row.record_key, updatedAt: (row.record_updated_at instanceof Date ? row.record_updated_at : new Date(row.record_updated_at)).toISOString() };
+				if (row !== undefined) after = { key: row.record_key, updatedAt: (row.record_updated_at instanceof Date ? row.record_updated_at : new Date(row.record_updated_at)).toISOString() };
 			} catch {
 				// Fail open: keep the in-memory cursor when the cursor table cannot be read.
 			}
 		}
-		const page = await pageAfter(features, feature, filter, limit, after);
+		const page = await pageAfter<D>(features, feature, filter, limit, after);
 		let handled: FeatureRecord<D> | undefined;
 		let failure: unknown;
 		for (const record of page) {
