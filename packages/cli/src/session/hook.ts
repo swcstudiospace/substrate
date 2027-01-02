@@ -35,7 +35,7 @@
  * v1.24 (AW-168-04, NG-169-03). `todo` publishes the list of a Claude Code `TodoWrite` call as the session's work board,
  * and on `SessionEnd` retracts it. `TaskCreate` and `TaskUpdate` name one task each, so the session's list is kept in the
  * worktree's git directory, one file per task, and published whole. A task-file publish converges: after publishing it
- * re-reads the files and republishes while they changed (at most `TASK_PUBLISH_ROUNDS` rounds), so parallel hooks cannot
+ * re-reads the files and republishes while they changed, within the hook's time budget, so parallel hooks cannot
  * leave an older list last. The list outlives `SessionEnd`, so a resumed session
  * publishes it again; `SessionEnd` removes the lists of other sessions unchanged for 7 days. `--steering-session` (or `steering_session_id`, or
  * `STEERING_SESSION_ID`) goes with a publish and a nudge read; `nudges` prints the server's tool nudges as added context
@@ -77,8 +77,6 @@ const MAX_ENTRY_ID = 256;
 const MAX_TRANSCRIPT_PATH = 4096;
 /** A session's task list unchanged this long is removed at another session's `SessionEnd`. */
 const TASK_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-/** The most publishes a task-file change may take to converge on the newest on-disk list. */
-const TASK_PUBLISH_ROUNDS = 4;
 
 export type HookOutcome = (
 	| { status: "checkpointed"; ckpt_id: string; seq: number; created: boolean; ledger: CheckpointResult["server"]["status"] }
@@ -244,7 +242,8 @@ function sameTaskList(a: readonly Todo[], b: readonly Todo[]): boolean {
 /**
  * Publishes a task-file list and converges on the newest on-disk list: parallel `TaskCreate`/`TaskUpdate` hooks can
  * land an older list last, so after each successful publish the files are read again and published while they differ,
- * at most `TASK_PUBLISH_ROUNDS` publish rounds. Returns the last publish's result.
+ * until the list stabilizes or the hook's time budget is spent. A task directory that cannot be read after a publish
+ * is fail-open: the successful publish stands. Returns the last publish's result.
  */
 async function publishTaskList(
 	link: MeshLink,
@@ -253,18 +252,21 @@ async function publishTaskList(
 	dir: string,
 	initialTodos: Todo[],
 	liveSession: string | undefined,
+	deadlineMs: number,
+	clock: Clock,
 ): Promise<boolean> {
 	let todos = initialTodos;
-	let published = false;
-	for (let round = 0; round < TASK_PUBLISH_ROUNDS; round++) {
-		published = await publishWork(link, sessionId, repo, todos, liveSession);
-		if (!published) return false;
-		if (round === TASK_PUBLISH_ROUNDS - 1) break;
-		const fresh = readTaskList(dir);
-		if (sameTaskList(todos, fresh)) break;
+	for (;;) {
+		if (!(await publishWork(link, sessionId, repo, todos, liveSession))) return false;
+		let fresh: Todo[];
+		try {
+			fresh = readTaskList(dir);
+		} catch {
+			return true;
+		}
+		if (sameTaskList(todos, fresh) || clock().getTime() >= deadlineMs) return true;
 		todos = fresh;
 	}
-	return published;
 }
 
 /** Removes the other sessions' task lists last changed before `cutoffMs`. Fail-open: what cannot be read or removed stays. */
@@ -475,7 +477,8 @@ async function meshOutcome(params: HookParams, envelope: Envelope, worktree: str
 		}
 		const dir = await taskDir();
 		const todos = applyTaskChange(dir, envelope.task);
-		return (await publishTaskList(link, sessionId, repo, dir, todos, liveSession)) ? { status: "published" } : { status: "skipped", reason: "the server did not take the work board" };
+		const deadlineMs = params.now().getTime() + (params.timeoutMs ?? HOOK_TIMEOUT_MS);
+		return (await publishTaskList(link, sessionId, repo, dir, todos, liveSession, deadlineMs, params.now)) ? { status: "published" } : { status: "skipped", reason: "the server did not take the work board" };
 	}
 	const text = await fetchNudgeText(link, sessionId, repo, liveSession);
 	return text === null ? { status: "skipped", reason: "no nudge" } : { status: "notice", text: hostReply(event, text) };

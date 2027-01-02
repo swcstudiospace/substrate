@@ -4,7 +4,8 @@
  * stdout. The clock is injected; nothing sleeps.
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { roomNotice } from "../../../mcp-server/src/room-wake.ts";
 import { type Runner, spawnRunner } from "../../../worktree-snapshot/src/index.ts";
@@ -104,12 +105,12 @@ async function hook(r: Rig, stdin: string, ...argv: string[]): Promise<number> {
 const mine = async (r: Rig): Promise<LocalCheckpoint[]> => (await listLocalCheckpoints({ worktree: r.dir })).checkpoints.filter((c) => c.session_id === SESSION);
 
 /** A repository with an origin, and a server that answers the two mesh routes with `reply`. */
-function meshRig(reply: () => Response): { r: Rig; sent: Array<{ url: string; body: unknown }> } {
+function meshRig(reply: (url: string) => Response | Promise<Response>): { r: Rig; sent: Array<{ url: string; body: unknown }> } {
 	const sent: Array<{ url: string; body: unknown }> = [];
 	const r = rig({
 		fetch: async (url, init) => {
 			sent.push({ url, body: JSON.parse(init.body) });
-			return reply();
+			return reply(url);
 		},
 	});
 	git(r.dir, ["remote", "add", "origin", "git@github.com:o/r.git"]);
@@ -142,6 +143,24 @@ describe("session hook todo and nudges", () => {
 		await call("TaskUpdate", { taskId: "1", status: "deleted" }, { success: true, taskId: "1", updatedFields: ["deleted"] });
 		await call("TaskUpdate", { taskId: "7", status: "completed" }, { success: true, taskId: "7", updatedFields: ["status"] });
 		expect(items()).toEqual([["second", "pending"], ["Task #7", "completed"]]);
+	});
+
+	test("a task directory removed after publishing keeps the publish and fails open", async () => {
+		let removed = false;
+		const { r, sent } = meshRig(async (url) => {
+			if (url.endsWith("/presence/publish") && !removed) {
+				removed = true;
+				const taskDir = join(dirname(await resolvePendingDir(r.dir, spawnRunner)), "substrate-tasks", createHash("sha256").update(SESSION).digest("hex"));
+				rmSync(taskDir, { recursive: true, force: true });
+			}
+			return Response.json({ ok: true });
+		});
+		const stdin = envelope(r, { hook_event_name: "PostToolUse", tool_name: "TaskCreate", tool_input: { subject: "first", description: "d" }, tool_response: { task: { id: "1", subject: "first" } } });
+		expect(await hook(r, stdin, "todo")).toBe(EXIT_DONE);
+		expect(removed).toBe(true);
+		expect(sent).toHaveLength(1);
+		expect(r.out).toEqual([]);
+		expect(r.err).toEqual([]);
 	});
 
 	test("SessionEnd retracts the board, keeps the session's tasks for a resume and removes lists unchanged for 7 days", async () => {
