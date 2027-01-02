@@ -993,6 +993,34 @@ describe("migrate", () => {
 		expect(alters()).toHaveLength(5);
 	});
 
+	test("gives a ledger table without a compaction window a weekly one, once, and keeps one already set", async () => {
+		const indexed = liveIndexes({ agent_events: ["id", "session_id", "graph_id"], event_ingest: ["event_id", "graph_id"] });
+		const { sql } = stubFetch((statement) =>
+			statement.includes('SHOW CREATE TABLE "event_ingest"')
+				? records(["Table", "Create Table"], [["event_ingest", `${liveIndexDdl("event_ingest", ["event_id", "graph_id"])} WITH( 'compaction.twcs.time_window' = '1d' )`]])
+				: indexed(statement),
+		);
+		const client = new GreptimeClient(config);
+		expect((await client.migrate()).warnings).toEqual([]);
+		await client.migrate();
+		expect(sql.filter((statement) => statement.includes("compaction"))).toEqual([`ALTER TABLE "agent_events" SET 'compaction.twcs.time_window'='7d'`]);
+	});
+
+	test("a refused compaction window is a warning and is retried by a later migrate", async () => {
+		const indexed = liveIndexes({ agent_events: ["id", "session_id", "graph_id"], event_ingest: ["event_id", "graph_id"] });
+		let refused = true;
+		const { sql } = stubFetch((statement) => (refused && statement.includes("compaction.twcs.time_window") ? new Response("permission denied", { status: 500 }) : indexed(statement)));
+		const client = new GreptimeClient(config);
+		expect((await client.migrate()).warnings).toEqual([
+			expect.stringContaining("agent_events: could not set the compaction window"),
+			expect.stringContaining("event_ingest: could not set the compaction window"),
+		]);
+		refused = false;
+		expect((await client.migrate()).warnings).toEqual([]);
+		await client.migrate();
+		expect(sql.filter((statement) => statement.includes("compaction"))).toHaveLength(4);
+	});
+
 	test("does not ALTER a column whose live line already carries INVERTED INDEX", async () => {
 		const { sql } = stubFetch(liveIndexes({ agent_events: ["session_id"], event_ingest: ["graph_id"] }));
 		const { warnings } = await new GreptimeClient(config).migrate();
@@ -2560,13 +2588,13 @@ describe("capacity (uplift-2 R5)", () => {
 });
 
 describe("opt-in ttl (uplift-2 R5)", () => {
-	/** Migrate stub where each retention table reports its own live ttl. */
+	/** Migrate stub where each retention table reports its own live ttl and already has a compaction window. */
 	function liveTtl(ttls: Partial<Record<"agent_events" | "event_ingest", string>>): { sql: string[] } {
 		return stubFetch((statement) => {
 			const table = /SHOW CREATE TABLE "([^"]+)"/.exec(statement)?.[1];
 			if (table) {
 				const ttl = ttls[table as "agent_events" | "event_ingest"];
-				return records(["Table", "Create Table"], [[table, `... WITH( append_mode = 'true'${ttl ? `, ttl = '${ttl}'` : ""} )`]]);
+				return records(["Table", "Create Table"], [[table, `... WITH( append_mode = 'true', 'compaction.twcs.time_window' = '7d'${ttl ? `, ttl = '${ttl}'` : ""} )`]]);
 			}
 			if (statement.includes("information_schema")) return records(["column_name", "data_type", "semantic_type"], []);
 			return defaultReply(statement);

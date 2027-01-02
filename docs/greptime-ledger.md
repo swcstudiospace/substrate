@@ -305,6 +305,16 @@ Greptime's `INVERTED INDEX` on those columns: new tables get it in the
 process; a failure is a boot warning). An index added to an existing table
 applies to data written and compacted afterwards.
 
+**The ledger tables compact by week.** Greptime infers a compaction window from
+the first data it compacts (2 h on the live ledger) and never merges a window
+holding fewer than four files. The ledger collected more than 400 small files per
+table, and those written before the inverted indexes existed never got one, so
+every lookup scanned them. `migrate()` sets
+`compaction.twcs.time_window = '7d'` on `agent_events` and `event_ingest` when the
+table names no window of its own (an operator's window stands). Greptime compacts
+at the next flush and builds the indexes as it rewrites. A TTL drops whole files,
+so a row can outlive `SUBSTRATE_LEDGER_TTL` by up to 7 days.
+
 **Two concurrent appends in one session cannot fork it (uplift-2 R5).** `prev`
 is still a read-then-write with no sequence column, but `Substrate.emit`
 serialises appends per `session_id` with a promise chain (the pattern
@@ -318,10 +328,10 @@ reports a fork a different process or an older build may have written.
 it leaves the client. It is deny-by-default — only `select`, `insert`, `create`,
 `show`, `describe`, `explain` and `with` — so `UPDATE`, `DELETE`, `DROP`,
 `TRUNCATE`, `RENAME` and every `ALTER` cannot reach the ledger from this process
-at all, with one exception that bypasses the guard for exactly one statement
-shape: `ALTER TABLE "<agent_events|event_ingest>" SET 'ttl'='<validated duration>'`,
-built from a typed table name and a value that has passed the duration check, sent
-only by `migrate()` and only when `SUBSTRATE_LEDGER_TTL` is set (see *Retention*).
+at all, except the fixed statement shapes `migrate()` sends on `agent_events` and
+`event_ingest`, built only from constant table and column names and validated
+values: a missing inverted index, the compaction window, and, only when
+`SUBSTRATE_LEDGER_TTL` is set (see *Retention*), `SET 'ttl'`.
 Batched statements are refused too, since Greptime's HTTP API accepts
 `;`-separated ones and checking only the first verb would leave a way in. The
 guard blanks string literals before reasoning about structure, so an event whose
@@ -1037,6 +1047,10 @@ spans such as `180d`, `4320h`, `1h30m`; no decimals, signs or hex; `forever` and
 value refuses to boot with the reason — a retention that was set but silently
 never applied would be worse. The policy value is `180d`, matching
 `docs/data-planes.md`.
+
+**Expiry lags by up to a week.** The ledger tables compact by week (see *The
+ledger tables compact by week*) and Greptime drops whole files, so a row can stay
+up to 7 days past the TTL.
 
 **What a TTL does to `events_verify`.** Expiry is the server's own asynchronous
 job: rows whose `ts` is older than the TTL are deleted by Greptime, not by this
