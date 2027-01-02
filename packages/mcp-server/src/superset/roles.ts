@@ -20,8 +20,8 @@ export const AGGREGATE_VIEWS = [
 	"wh_v_sync_lag",
 ] as const;
 
-/** Totals too, but each row names a graph or a dataset, so only an operator reads them. */
-export const OPERATOR_VIEWS = ["wh_v_corpus_lag", "wh_v_graph_progress"] as const;
+/** Totals too, but each row names a graph, dataset, surface, member or tool label (caller-reported text), so only an operator reads them. */
+export const OPERATOR_VIEWS = ["wh_v_corpus_lag", "wh_v_graph_progress", "wh_v_tool_calls_daily"] as const;
 
 export type SupersetRole = "substrate_aggregate" | "substrate_operator" | "substrate_service";
 

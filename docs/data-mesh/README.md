@@ -30,7 +30,7 @@ Agents read this registry at runtime with the `mesh_describe` MCP tool (optional
 | `live-steering` | Which sessions are live and what was said to them | Postgres index | `fabric.steering.directive.queued` | steering | none | none | none |
 | `memory-recall` | What is remembered and how recall performs | Hindsight | recall, telemetry, learning and recall alerts | memory, recall, contradictions, corpus, docs | `memory_recall_events`, `memory_plane_spans` | `memory-fabric`, `recall-latency` | `fabric-telemetry.recall` |
 | `cognition` | What the nexus formed, recalled and decided | Anda nexus | `fabric.anda.*` | anda | none | none | none |
-| `agent-activity` | Which tools each surface calls | GreptimeDB ledger | none yet | tool calls, resources | `memory_tool_events` | none | `fabric-telemetry.tool` |
+| `agent-activity` | Which tools each surface calls | GreptimeDB ledger | none yet | tool calls, resources | `memory_tool_events` | `agent-activity` | `fabric-telemetry.tool` |
 | `fabric-health` | Are the currents and warehouse keeping up | NATS | dead letters, lag, sequence, anomaly and view subjects | sync lag, dead-letter trend | none | `fabric-health` | none |
 
 ## Event current contract
@@ -70,8 +70,9 @@ and is not what this rule is about.
 Superset reads warehouse views and ClickHouse copies of telemetry and traces, never an authoritative store. A warehouse
 dataset belongs to the product that owns its view; any other dataset is named in its product's `datasets`. Every dashboard
 also has one owning product, by slug: `ledger` belongs to `ledger-evidence`, `memory-fabric` and `recall-latency` to
-`memory-recall`, and `fabric-health` to `fabric-health`. The assets under
-`infra/superset/assets` are applied by an operator; having them in the repository does not import them.
+`memory-recall`, `fabric-health` to `fabric-health`, and `agent-activity` to `agent-activity`. `memory-fabric` and
+`agent-activity` are operator dashboards not offered by `GET /superset/view` (the guest role reads only aggregate views).
+The assets under `infra/superset/assets` are applied by an operator; having them in the repository does not import them.
 
 ## Gaps
 
