@@ -1410,11 +1410,11 @@ export class GreptimeClient {
 	 * INDEX`, and an index added that way applies to data written and compacted
 	 * afterwards. Then {@link LEDGER_COMPACTION_WINDOW}, unless the table already
 	 * names a window, so Greptime compacts the older files at its next flush.
-	 * Asked once per process, and every failure is a boot warning.
+	 * Every failure is a boot warning; a later call retries until all succeed.
 	 */
 	private async ensureLedgerLayout(warnings: string[]): Promise<void> {
 		if (this.ledgerLayoutChecked) return;
-		this.ledgerLayoutChecked = true;
+		let complete = true;
 		const indexed: ReadonlyArray<readonly [TtlTable, readonly string[]]> = [
 			["agent_events", ["id", "session_id", "graph_id"]],
 			["event_ingest", ["event_id", "graph_id"]],
@@ -1425,6 +1425,7 @@ export class GreptimeClient {
 				rows = await this.sql(`SHOW CREATE TABLE "${table}"`);
 			} catch (cause) {
 				warnings.push(`${table}: could not read its DDL to check inverted indexes and the compaction window: ${String(cause)}`);
+				complete = false;
 				continue;
 			}
 			const ddl = rows
@@ -1448,6 +1449,7 @@ export class GreptimeClient {
 					);
 				} catch (cause) {
 					warnings.push(`${table}: could not add inverted index on ${column}: ${String(cause)}`);
+					complete = false;
 				}
 			}
 			if (/compaction\.twcs\.time_window/i.test(ddl)) continue;
@@ -1455,8 +1457,10 @@ export class GreptimeClient {
 				await this.send(`ALTER TABLE "${table}" SET 'compaction.twcs.time_window'='${LEDGER_COMPACTION_WINDOW}'`, this.timeoutMs, "alter");
 			} catch (cause) {
 				warnings.push(`${table}: could not set the compaction window: ${String(cause)}`);
+				complete = false;
 			}
 		}
+		this.ledgerLayoutChecked = complete;
 	}
 
 	/**

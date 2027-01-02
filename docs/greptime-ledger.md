@@ -1048,6 +1048,10 @@ value refuses to boot with the reason — a retention that was set but silently
 never applied would be worse. The policy value is `180d`, matching
 `docs/data-planes.md`.
 
+**Expiry lags by up to a week.** The ledger tables compact by week (see *The
+ledger tables compact by week*) and Greptime drops whole files, so a row can stay
+up to 7 days past the TTL.
+
 **What a TTL does to `events_verify`.** Expiry is the server's own asynchronous
 job: rows whose `ts` is older than the TTL are deleted by Greptime, not by this
 process. A verified graph whose events have all expired reads as empty; one that

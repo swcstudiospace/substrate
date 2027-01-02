@@ -1006,14 +1006,19 @@ describe("migrate", () => {
 		expect(sql.filter((statement) => statement.includes("compaction"))).toEqual([`ALTER TABLE "agent_events" SET 'compaction.twcs.time_window'='7d'`]);
 	});
 
-	test("a refused compaction window is a warning", async () => {
+	test("a refused compaction window is a warning and is retried by a later migrate", async () => {
 		const indexed = liveIndexes({ agent_events: ["id", "session_id", "graph_id"], event_ingest: ["event_id", "graph_id"] });
-		stubFetch((statement) => (statement.includes("compaction.twcs.time_window") ? new Response("permission denied", { status: 500 }) : indexed(statement)));
-		const { warnings } = await new GreptimeClient(config).migrate();
-		expect(warnings).toEqual([
+		let refused = true;
+		const { sql } = stubFetch((statement) => (refused && statement.includes("compaction.twcs.time_window") ? new Response("permission denied", { status: 500 }) : indexed(statement)));
+		const client = new GreptimeClient(config);
+		expect((await client.migrate()).warnings).toEqual([
 			expect.stringContaining("agent_events: could not set the compaction window"),
 			expect.stringContaining("event_ingest: could not set the compaction window"),
 		]);
+		refused = false;
+		expect((await client.migrate()).warnings).toEqual([]);
+		await client.migrate();
+		expect(sql.filter((statement) => statement.includes("compaction"))).toHaveLength(4);
 	});
 
 	test("does not ALTER a column whose live line already carries INVERTED INDEX", async () => {
